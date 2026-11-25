@@ -35,6 +35,12 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - curve25519-dalek 5.1.0 (RUSTSEC-2026-0620, wrong results on the AVX-512 backend). The 4.1.3 copy that
   ed25519-dalek 2 and the Monero crates still use has no fixed release; it builds that backend only with a nightly
   compiler, and the app is built with stable Rust.
+- Every answer of a node, an indexer or a swap service is read up to a limit of size (32 MiB, 4 MiB for Tezos)
+  instead of whatever the server sends, on all networks; version 2.20.1 did it for Tezos only. A lint now refuses
+  a new call that would read without a limit.
+- The time such an answer takes to arrive is limited too (30 seconds once its head is there). Reading with a size
+  limit had left the timeout applying to each read instead of the whole answer: a server sending it one byte at a
+  time could have kept a send waiting with no word that the transaction was out.
 
 ## [2.20.1] - 2026-11-28
 
