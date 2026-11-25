@@ -284,6 +284,7 @@ pub fn parse_path(path: &str) -> Result<Vec<u32>> {
 /// automated equivalent of the user pressing buttons.
 #[cfg(test)]
 pub(crate) mod speculos {
+    use crate::http_limit::Limited;
     pub const APDU: &str = "127.0.0.1:9999";
     const API: &str = "http://127.0.0.1:5000";
     /// PUBLIC test seed, Speculos's default (`speculos/main.py`).
@@ -293,7 +294,7 @@ pub(crate) mod speculos {
         let events: serde_json::Value =
             reqwest::blocking::get(format!("{API}/events?currentscreenonly=true"))
                 .unwrap()
-                .json()
+                .json_limited()
                 .unwrap();
         events["events"]
             .as_array()

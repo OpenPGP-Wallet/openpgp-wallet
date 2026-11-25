@@ -21,6 +21,7 @@
 //! build.rs). A MoonPay widget key (`pk_…`, `sk_…`) is not a Trade key: it is
 //! ignored, and MoonPay Trade is not offered.
 
+use crate::http_limit::Limited;
 use crate::{evm_sign, external_wallets, tokens, wallet_flow};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
@@ -569,7 +570,7 @@ pub fn quote(
         .map_err(|e| anyhow!("MoonPay Trade injoignable : {}", e.without_url()))?;
     let status = response.status().as_u16();
     let body: Value = response
-        .json()
+        .json_limited()
         .context("réponse de MoonPay Trade illisible")?;
     if status != 200 {
         return Err(api_error(&body, status));
@@ -1131,7 +1132,7 @@ mod tests {
             .query(&params)
             .send()
             .unwrap()
-            .json()
+            .json_limited()
             .unwrap();
         parse_action(&body, from, to, amount).unwrap_or_else(|e| {
             panic!(
@@ -1227,7 +1228,7 @@ mod tests {
                 .query(&action_params(&from, &eth, amount, &sender, USER))
                 .send()
                 .unwrap()
-                .json()
+                .json_limited()
                 .unwrap();
             println!(
                 "{coin} ({sender}) → dépôt {} mémo {} vm {}",
@@ -1278,7 +1279,7 @@ mod tests {
                 .query(&action_params(from, to, amount, sender, recipient))
                 .send()
                 .unwrap()
-                .json()
+                .json_limited()
                 .unwrap();
             match parse_action(&body, from, to, amount) {
                 Ok(quote) => {

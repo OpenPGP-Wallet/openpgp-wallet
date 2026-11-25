@@ -23,6 +23,7 @@
 //! account on portal.li.fi: as long as `INTEGRATOR` is not set, no LI.FI route is
 //! offered.
 
+use crate::http_limit::Limited;
 use crate::{btc_psbt, btc_tx, derivation, eth_rpc, evm_sign, tokens, wallet_flow};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
@@ -299,7 +300,7 @@ pub fn quote(
         bail!("limite de devis LI.FI atteinte (75 toutes les 2 heures sans compte) — réessayez plus tard");
     }
     let q: Value = response
-        .json()
+        .json_limited()
         .context("réponse de devis LI.FI illisible")?;
     if q.get("transactionRequest").is_none() {
         let message = q
@@ -1004,7 +1005,7 @@ pub fn status(tx_hash: &str, from_chain: u64, to_chain: u64) -> Result<String> {
         ])
         .send()
         .context("suivi LI.FI impossible")?
-        .json()
+        .json_limited()
         .context("réponse de suivi LI.FI illisible")?;
     let status = response
         .get("status")

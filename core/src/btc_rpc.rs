@@ -1,4 +1,5 @@
 use crate::btc_tx::Utxo;
+use crate::http_limit::Limited;
 use anyhow::{anyhow, Context, Result};
 use reqwest::blocking::{RequestBuilder, Response};
 use reqwest::StatusCode;
@@ -213,7 +214,7 @@ impl EsploraClient {
         let response = self.request(path, |url| self.client.get(url))?;
         anyhow::ensure!(response.status().is_success(), BITCOIN_REQUEST_REFUSED);
         response
-            .json()
+            .json_limited()
             .with_context(|| format!("réponse esplora {label} illisible"))
     }
 
@@ -337,7 +338,7 @@ impl EsploraClient {
             hex::encode(txid)
         );
         hex::decode(
-            resp.text()
+            resp.text_limited()
                 .context("réponse esplora /tx/hex illisible")?
                 .trim(),
         )
@@ -372,7 +373,7 @@ impl EsploraClient {
                     uncertain |= crate::wallet_flow::server_error_may_have_sent(resp.status());
                 }
                 Ok(resp) => {
-                    let body = resp.text().unwrap_or_default();
+                    let body = resp.text_limited().unwrap_or_default();
                     if body.contains("already") {
                         return Ok(txid);
                     }
@@ -546,12 +547,12 @@ mod tests {
         // transaction outputs"), which is the case for `address`.
         let tip = reqwest::blocking::get(format!("{}/blocks/tip/hash", MAINNET_MIRRORS[1]))
             .unwrap()
-            .text()
+            .text_limited()
             .unwrap();
         let block: serde_json::Value =
             reqwest::blocking::get(format!("{}/block/{tip}/txs", MAINNET_MIRRORS[1]))
                 .unwrap()
-                .json()
+                .json_limited()
                 .unwrap();
         let ordinary = block[1]["vout"][0]["scriptpubkey_address"]
             .as_str()

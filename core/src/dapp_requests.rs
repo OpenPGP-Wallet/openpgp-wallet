@@ -687,6 +687,7 @@ fn typed_risk(typed: &TypedData) -> TypedRisk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http_limit::Limited;
     use serde_json::json;
 
     fn account() -> Account {
@@ -919,7 +920,7 @@ mod tests {
                 .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "getGenesisHash"}))
                 .send()
                 .unwrap()
-                .json()
+                .json_limited()
                 .unwrap();
             let genesis = genesis["result"].as_str().unwrap();
             assert_eq!(&chain["solana:".len()..], &genesis[..32], "{chain}");

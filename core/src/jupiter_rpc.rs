@@ -12,6 +12,7 @@
 //! first signer) is indeed OUR OWN key: a minimal but real safeguard against a
 //! malformed or unexpected response.
 
+use crate::http_limit::Limited;
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -116,7 +117,7 @@ pub fn quote_with_fee(
         .get(&url)
         .send()
         .context("requête de devis Jupiter impossible")?
-        .json()
+        .json_limited()
         .context("réponse de devis Jupiter illisible")?;
 
     if let Some(error) = raw.get("error").and_then(Value::as_str) {
@@ -223,7 +224,7 @@ pub fn build_swap_transaction(quote: &JupiterQuote, user_pubkey: &str) -> Result
         .json(&body)
         .send()
         .context("requête de construction de swap Jupiter impossible")?
-        .json()
+        .json_limited()
         .context("réponse de swap Jupiter illisible")?;
 
     if let Some(error) = response.error {

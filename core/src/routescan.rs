@@ -10,6 +10,7 @@
 //! which makes it unusable; the v2 API allows 180 (see `blockscout`).
 
 use crate::blockscout::{is_swap_method, EvmTx, TokenMove};
+use crate::http_limit::Limited;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -57,8 +58,9 @@ fn get(chain_id: u64, query: &[(&str, &str)]) -> Result<String> {
         .get(format!("{ROUTESCAN_URL}/{chain_id}/etherscan/api"))
         .query(query)
         .send()
-        .and_then(|response| response.text())
-        .map_err(|e| anyhow!("appel Routescan impossible : {}", e.without_url()))
+        .map_err(|e| anyhow!("appel Routescan impossible : {}", e.without_url()))?
+        .text_limited()
+        .map_err(|e| anyhow!("appel Routescan impossible : {e}"))
 }
 
 /// Next page number, `None` after the last one (incomplete page or API limit).

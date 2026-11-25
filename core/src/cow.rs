@@ -18,6 +18,7 @@
 //! amount (network fees included, `feeAmount` = 0) and a minimum buy amount = the
 //! quote's buy amount − partner fee − slippage.
 
+use crate::http_limit::Limited;
 use crate::{evm_sign, tokens, wallet_flow};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -329,7 +330,7 @@ pub fn quote(
         .json(&body)
         .send()
         .context("requête de devis CoW impossible")?
-        .json()
+        .json_limited()
         .context("réponse de devis CoW illisible")?;
     if let Some(error) = response.get("errorType").and_then(Value::as_str) {
         let detail = response
@@ -490,7 +491,7 @@ pub fn upload_app_data(order: &CowOrder) -> Result<()> {
         .send()
         .context("dépôt de l'appData CoW impossible")?;
     let status = response.status();
-    let body: Value = response.json().unwrap_or(Value::Null);
+    let body: Value = response.json_limited().unwrap_or(Value::Null);
     ensure!(
         status.is_success() && body.as_str().is_some_and(|h| h.eq_ignore_ascii_case(&hash)),
         "dépôt de l'appData CoW refusé ({status})"
@@ -592,7 +593,7 @@ pub fn submit(
         .json(&body)
         .send()
         .context("envoi de l'ordre CoW impossible")?
-        .json()
+        .json_limited()
         .context("réponse de CoW illisible")?;
     if let Some(uid) = response.as_str() {
         let expected = order_uid(digest, &owner_bytes, order.valid_to);
@@ -627,7 +628,7 @@ pub fn order_status(network: &str, uid: &str) -> Result<String> {
         .get(format!("{API_BASE}/{api}/api/v1/orders/{uid}"))
         .send()
         .context("lecture de l'ordre CoW impossible")?
-        .json()
+        .json_limited()
         .context("réponse de CoW illisible")?;
     response
         .get("status")
@@ -781,7 +782,7 @@ mod tests {
             .get(format!("{API_BASE}/mainnet/api/v1/app_data/{hash}"))
             .send()
             .unwrap()
-            .json()
+            .json_limited()
             .unwrap();
         assert_eq!(stored["fullAppData"], order.app_data);
     }

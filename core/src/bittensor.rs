@@ -15,6 +15,7 @@
 //! Substrate's test vectors (development accounts).
 
 use crate::history;
+use crate::http_limit::Limited;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use blake2b_simd::Params;
 use frame_metadata::{v14::RuntimeMetadataV14, RuntimeMetadata, RuntimeMetadataPrefixed};
@@ -179,7 +180,7 @@ fn rpc(method: &str, params: Value) -> Result<Value> {
         .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
         .send()
         .map_err(|e| anyhow!("nœud Bittensor injoignable : {}", e.without_url()))?
-        .json()
+        .json_limited()
         .context("réponse du nœud Bittensor illisible")?;
     if let Some(error) = reply.get("error") {
         let message = match (error["message"].as_str(), error["data"].as_str()) {
@@ -881,7 +882,9 @@ pub fn history(address_text: &str, limit: usize) -> Result<Vec<history::TxEntry>
         _ => {}
     }
     parse_transfers(
-        &response.json().context("réponse de Taostats illisible")?,
+        &response
+            .json_limited()
+            .context("réponse de Taostats illisible")?,
         &me,
     )
 }
@@ -1170,7 +1173,7 @@ mod tests {
             .header("Authorization", TAOSTATS_KEY.unwrap())
             .send()
             .unwrap()
-            .json()
+            .json_limited()
             .unwrap();
         let layout = layout().unwrap();
         let (mut hashes, mut amounts) = (0, 0);

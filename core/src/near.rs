@@ -20,6 +20,7 @@
 //!   the actual fee (gas × current price) is much lower.
 
 use crate::history;
+use crate::http_limit::Limited;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
@@ -89,7 +90,9 @@ fn rpc(net: &Network, method: &str, params: Value) -> Result<std::result::Result
                 status.is_success() || status == reqwest::StatusCode::BAD_REQUEST,
                 "nœud NEAR : réponse {status}"
             );
-            response.json().context("réponse du nœud NEAR illisible")
+            response
+                .json_limited()
+                .context("réponse du nœud NEAR illisible")
         })();
         match attempt {
             Ok(value) => return Ok(reply(&value)),
@@ -495,7 +498,7 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
                 if response.status().is_success()
                     || response.status() == reqwest::StatusCode::BAD_REQUEST =>
             {
-                match response.json() {
+                match response.json_limited() {
                     Ok(value) => value,
                     Err(_) => {
                         uncertain = true;
@@ -570,7 +573,7 @@ pub fn history(net: &Network, account: &str, limit: usize) -> Result<Vec<history
         .json(&json!({ "account_id": account }))
         .send()
         .context("index NEAR injoignable")?
-        .json()
+        .json_limited()
         .context("réponse de l'index NEAR illisible")?;
     let mut txs: Vec<(u64, String)> = list["account_txs"]
         .as_array()
@@ -595,7 +598,7 @@ pub fn history(net: &Network, account: &str, limit: usize) -> Result<Vec<history
             .json(&json!({ "tx_hashes": hashes }))
             .send()
             .context("index NEAR injoignable")?
-            .json()
+            .json_limited()
             .context("réponse de l'index NEAR illisible")?;
         for tx in details["transactions"]
             .as_array()

@@ -24,6 +24,7 @@
 //! reward withdrawal. Format verified by a real node (ignored test).
 
 use crate::history;
+use crate::http_limit::Limited;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use bech32::{FromBase32, ToBase32};
 use curve25519_dalek::{EdwardsPoint, Scalar};
@@ -64,7 +65,7 @@ fn koios_get(path: &str) -> Result<Value> {
     let status = response.status();
     ensure!(status.is_success(), "service Cardano : réponse {status}");
     response
-        .json()
+        .json_limited()
         .context("réponse du service Cardano illisible")
 }
 
@@ -77,7 +78,7 @@ fn koios_post(path: &str, body: Value) -> Result<Value> {
     let status = response.status();
     ensure!(status.is_success(), "service Cardano : réponse {status}");
     response
-        .json()
+        .json_limited()
         .context("réponse du service Cardano illisible")
 }
 
@@ -816,7 +817,7 @@ fn submit_full(signed: &Signed) -> Result<std::result::Result<String, String>> {
             crate::wallet_flow::broadcast_failure(e, "service Cardano injoignable", &signed.hash)
         })?;
     let status = response.status();
-    let text = response.text().unwrap_or_default();
+    let text = response.text_limited().unwrap_or_default();
     // Gateway error: maybe sent (see `wallet_flow::maybe_sent`).
     if crate::wallet_flow::server_error_may_have_sent(status) {
         return Err(crate::wallet_flow::maybe_sent(&signed.hash));

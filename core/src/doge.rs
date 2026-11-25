@@ -13,6 +13,7 @@
 //! Transactions are built and signed here: legacy SIGHASH_ALL digest (checked
 //! against Bitcoin Core's vectors), low-S signatures.
 
+use crate::http_limit::Limited;
 use crate::{btc_tx, history};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use k256::ecdsa::signature::hazmat::PrehashSigner;
@@ -60,7 +61,7 @@ fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T> {
     let status = response.status();
     ensure!(status.is_success(), "service Dogecoin : réponse {status}");
     response
-        .json()
+        .json_limited()
         .context("réponse du service Dogecoin illisible")
 }
 
@@ -668,7 +669,7 @@ pub fn broadcast(signed: &Signed) -> Result<String> {
             crate::wallet_flow::broadcast_failure(e, "service Dogecoin injoignable", &signed.txid)
         })?;
     let status = response.status();
-    let body = response.text().unwrap_or_default();
+    let body = response.text_limited().unwrap_or_default();
     // Already received ("transaction already in block chain",
     // "txn-already-in-mempool", "txn-already-known"); not "already spent", which is a
     // real refusal (audit round 33).

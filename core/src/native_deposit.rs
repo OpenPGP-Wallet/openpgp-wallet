@@ -9,6 +9,7 @@
 //! computed here). "DIRECT" signing: SHA-256 of the sign document, ECDSA secp256k1,
 //! low S.
 
+use crate::http_limit::Limited;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::Engine;
 use k256::ecdsa::signature::Signer;
@@ -239,7 +240,7 @@ fn get_json(chain: &NativeChain, path: &str) -> Result<Value> {
         .get(format!("{}{path}", chain.node_base))
         .send()
         .with_context(|| format!("nœud {} injoignable", chain.name))?
-        .json()
+        .json_limited()
         .with_context(|| format!("réponse du nœud {} illisible", chain.name))
 }
 
@@ -300,7 +301,7 @@ pub fn broadcast(chain: &NativeChain, tx: &[u8]) -> Result<String> {
         .json(&request)
         .send()
         .with_context(|| format!("nœud {} injoignable", chain.name))?
-        .json()
+        .json_limited()
         .with_context(|| format!("réponse du nœud {} illisible", chain.name))?;
     let response = &body["tx_response"];
     let code = response["code"]
