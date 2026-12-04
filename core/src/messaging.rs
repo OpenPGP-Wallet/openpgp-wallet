@@ -164,6 +164,35 @@ pub struct CertInfo {
     pub pubkey_armored: String,
 }
 
+/// A certificate's user ID made fit for display. It is written by whoever made the
+/// certificate: control characters (line breaks, NUL…) and invisible or
+/// text-direction characters (which can visually reorder a name or an address) become
+/// spaces, the same set as the native dialogs refuse (RUSTSEC-2026-0614, Sequoia
+/// leaves this to its callers).
+fn displayable_user_id(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            let hazard = c.is_control()
+                || (c.is_whitespace() && c != ' ')
+                || matches!(
+                    c,
+                    '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+                        | '\u{2066}'..='\u{206F}' | '\u{FEFF}'
+                );
+            if hazard {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Readable information about an OpenPGP certificate (the official term for "public
 /// key + identities + signatures"): no private data, fit for display.
 pub fn cert_info(pubkey_armored: &str) -> Result<CertInfo> {
@@ -172,7 +201,8 @@ pub fn cert_info(pubkey_armored: &str) -> Result<CertInfo> {
     let user_id = cert
         .userids()
         .next()
-        .map(|u| String::from_utf8_lossy(u.userid().value()).to_string())
+        .map(|u| displayable_user_id(&String::from_utf8_lossy(u.userid().value())))
+        .filter(|u| !u.is_empty())
         .unwrap_or_else(|| "(sans identité)".to_string());
 
     Ok(CertInfo {
@@ -203,6 +233,22 @@ mod tests {
             writer.finalize().unwrap();
         }
         String::from_utf8(pubkey_armored).unwrap()
+    }
+
+    #[test]
+    fn user_id_is_shown_without_control_or_direction_characters() {
+        // A right-to-left override makes "Alice <moc.evil@x>" read as another address.
+        let armored = test_pubkey_armored("Alice\n<x@evil.com>\u{202E}moc\u{0000} \u{200B}end");
+        let info = cert_info(&armored).unwrap();
+        assert_eq!(info.user_id, "Alice <x@evil.com> moc end");
+        let only_hazards = test_pubkey_armored("\u{202E}\n");
+        assert_eq!(cert_info(&only_hazards).unwrap().user_id, "(sans identité)");
+        assert_eq!(
+            cert_info(&test_pubkey_armored("Bob <bob@example.org>"))
+                .unwrap()
+                .user_id,
+            "Bob <bob@example.org>"
+        );
     }
 
     #[test]
