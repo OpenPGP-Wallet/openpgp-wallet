@@ -5,6 +5,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+## [2.20.2] - 2026-12-04
+
 ### Fixed
 - **Sending ETH, BNB, AVAX or POL to an address that runs code** (Ethereum, Base, BNB Smart Chain, Avalanche,
   Polygon): the gas limit is now estimated, as on Arbitrum, instead of the fixed 21,000. Since EIP-7702 (Pectra,
@@ -12,7 +14,7 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   transfer to it runs that code: with 21,000 gas it failed and the fee was lost (21,220 to 26,248 gas measured on
   Ethereum, 21,227 on Base and BSC). Contracts were affected the same way. When the recipient's code would refuse
   the transfer, the send is now stopped before the confirmation.
-- Dogecoin: when the node refuses a transaction (an input already spent, a fee too low), the app said the
+- Dogecoin: when the node refuses a transaction (for example, an input already spent), the app said the
   connection was lost and the transaction might have gone out. The Bitcore API now returns these refusals with
   HTTP 500 instead of 400; the app reads the node's reason and says the transaction was refused.
 - Zcash: a TEX or unified address written entirely in upper case, the form QR codes use, is accepted, as the
@@ -490,7 +492,8 @@ The app is renamed "PGP Wallet".
 First working proof of concept: a non-custodial Bitcoin, Ethereum and Solana wallet whose master key is
 protected by 2-of-3 Shamir secret sharing and OpenPGP, with no seed phrase.
 
-[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.20.1...HEAD
+[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.20.2...HEAD
+[2.20.2]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.2
 [2.20.1]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.1
 [2.20.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.0
 [2.19.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.19.0
