@@ -5,6 +5,37 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+### Fixed
+- **Sending ETH, BNB, AVAX or POL to an address that runs code** (Ethereum, Base, BNB Smart Chain, Avalanche,
+  Polygon): the gas limit is now estimated, as on Arbitrum, instead of the fixed 21,000. Since EIP-7702 (Pectra,
+  May 2025) an ordinary account can delegate to a contract, as smart accounts such as MetaMask's do, and a plain
+  transfer to it runs that code: with 21,000 gas it failed and the fee was lost (21,220 to 26,248 gas measured on
+  Ethereum, 21,227 on Base and BSC). Contracts were affected the same way. When the recipient's code would refuse
+  the transfer, the send is now stopped before the confirmation.
+- Dogecoin: when the node refuses a transaction (an input already spent, a fee too low), the app said the
+  connection was lost and the transaction might have gone out. The Bitcore API now returns these refusals with
+  HTTP 500 instead of 400; the app reads the node's reason and says the transaction was refused.
+- Zcash: a TEX or unified address written entirely in upper case, the form QR codes use, is accepted, as the
+  November update of ZIP 320 requires. An address whose Bech32 padding is not canonical (nonzero padding bits, or
+  an extra 5-bit group) is refused, so that an address has one written form only; the Zcash library still accepts
+  them (zcash/librustzcash#3223).
+- dApps on Solana: a transaction in the new v1 format (live on Mainnet since 15 September 2026) is refused with
+  that reason. The app called it a "multi-signer transaction". The v1 format is not supported yet.
+
+### Security
+- sequoia-openpgp 2.5.1 (RUSTSEC-2026-0609 to RUSTSEC-2026-0615). Three of these advisories concern signature
+  verification and password-encrypted messages (0609, 0613, 0615): the wallet verifies no OpenPGP signature and
+  never decrypts with a password. Three concern keys imported as contacts: Sequoia now limits armor lines to 4,096
+  characters (0610), offers a strict armor mode the app does not use yet (0611), and rejects RSA keys with
+  exponent 1, under which an encrypted message would be readable by anyone (0612). The wallet's own keys and
+  backups read as before: its secret keys are protected with the iterated S2K, never Argon2, its encrypted shares
+  are binary, and its armored keys have 64-character lines.
+- Contacts: the name of an imported public key is shown without control or text-direction characters (a key could
+  otherwise make its name read as another, the issue behind RUSTSEC-2026-0614).
+- curve25519-dalek 5.1.0 (RUSTSEC-2026-0620, wrong results on the AVX-512 backend). The 4.1.3 copy that
+  ed25519-dalek 2 and the Monero crates still use has no fixed release; it builds that backend only with a nightly
+  compiler, and the app is built with stable Rust.
+
 ## [2.20.1] - 2026-11-28
 
 ### Changed
