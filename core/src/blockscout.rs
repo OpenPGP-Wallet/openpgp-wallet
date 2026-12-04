@@ -16,6 +16,7 @@
 //! (402 "Featured chain … requires one of the following plans: Builder, Business,
 //! Pro").
 
+use crate::http_limit::Limited;
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -227,7 +228,9 @@ impl BlockscoutClient {
                 .send()
                 .context("appel Blockscout impossible")?;
             if !is_challenge(&response) {
-                return response.json().context("réponse Blockscout illisible");
+                return response
+                    .json_limited()
+                    .context("réponse Blockscout illisible");
             }
             blocked_sites()
                 .lock()
@@ -268,7 +271,11 @@ impl BlockscoutClient {
                 header_number(&response, "x-credits-remaining"),
                 header_number(&response, "x-ratelimit-reset"),
             ) {
-                ProReply::Ok => return response.json().context("réponse Blockscout illisible"),
+                ProReply::Ok => {
+                    return response
+                        .json_limited()
+                        .context("réponse Blockscout illisible")
+                }
                 ProReply::RetryAfter(wait) if attempt == 0 => std::thread::sleep(wait),
                 ProReply::RetryAfter(_) | ProReply::Limited => bail!(BLOCKSCOUT_LIMITED),
                 ProReply::Refused => {

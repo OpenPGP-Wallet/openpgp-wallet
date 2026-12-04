@@ -23,6 +23,7 @@
 //! therefore the transactions themselves. The value of each transaction is computed
 //! here, locally.
 
+use crate::http_limit::Limited;
 use anyhow::{anyhow, ensure, Context, Result};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -394,7 +395,11 @@ fn fetch_jupiter_chart(mint: &str, interval: &str, limit: usize) -> Result<Vec<C
         "le service de prix a répondu {}",
         response.status()
     );
-    parse_jupiter_chart(&response.text().context("réponse de prix illisible")?)
+    parse_jupiter_chart(
+        &response
+            .text_limited()
+            .context("réponse de prix illisible")?,
+    )
 }
 
 /// Candles for a tokenized share: Jupiter, otherwise GeckoTerminal.
@@ -434,7 +439,9 @@ fn gecko_pool(mint: &str) -> Result<String> {
         "le service de prix a répondu {}",
         response.status()
     );
-    let body: serde_json::Value = response.json().context("réponse de prix illisible")?;
+    let body: serde_json::Value = response
+        .json_limited()
+        .context("réponse de prix illisible")?;
     let base = format!("solana_{mint}");
     let pool = body["data"]
         .as_array()
@@ -501,7 +508,11 @@ fn fetch_gecko(
         "le service de prix a répondu {}",
         response.status()
     );
-    let candles = parse_gecko_ohlcv(&response.text().context("réponse de prix illisible")?)?;
+    let candles = parse_gecko_ohlcv(
+        &response
+            .text_limited()
+            .context("réponse de prix illisible")?,
+    )?;
     Ok(match start {
         Some(start) => candles
             .into_iter()
@@ -553,7 +564,11 @@ fn fetch_klines(
         "le service de prix a répondu {}",
         response.status()
     );
-    parse_klines(&response.text().context("réponse de prix illisible")?)
+    parse_klines(
+        &response
+            .text_limited()
+            .context("réponse de prix illisible")?,
+    )
 }
 
 /// Kraken candles for `pair`, same parameters as `fetch_klines`: Kraken always
@@ -585,7 +600,11 @@ fn fetch_kraken(
         "le service de prix a répondu {}",
         response.status()
     );
-    let candles = parse_kraken_ohlc(&response.text().context("réponse de prix illisible")?)?;
+    let candles = parse_kraken_ohlc(
+        &response
+            .text_limited()
+            .context("réponse de prix illisible")?,
+    )?;
     Ok(match start {
         Some(start) => candles
             .into_iter()

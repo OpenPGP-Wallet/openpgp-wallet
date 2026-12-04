@@ -10,6 +10,7 @@
 //! "stacking"), fee, and contract addresses (SP....name) rejected; the memo
 //! (required by exchanges) is always shown.
 
+use crate::http_limit::Limited;
 use crate::{btc_tx, history};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use k256::ecdsa::SigningKey;
@@ -65,7 +66,7 @@ fn get(net: &Network, path: &str) -> Result<Value> {
     let status = response.status();
     ensure!(status.is_success(), "service Stacks : réponse {status}");
     response
-        .json()
+        .json_limited()
         .context("réponse du service Stacks illisible")
 }
 
@@ -414,7 +415,7 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
             crate::wallet_flow::broadcast_failure(e, "service Stacks injoignable", &signed.txid)
         })?;
     let status = response.status();
-    let text = response.text().unwrap_or_default();
+    let text = response.text_limited().unwrap_or_default();
     // Gateway error: maybe sent (see `wallet_flow::maybe_sent`).
     if crate::wallet_flow::server_error_may_have_sent(status) {
         return Err(crate::wallet_flow::maybe_sent(&signed.txid));
@@ -604,7 +605,7 @@ mod tests {
             ))
             .send()
             .unwrap()
-            .text()
+            .text_limited()
             .unwrap();
         println!("robinet : {}", &funded[..funded.len().min(120)]);
         let wait_balance = |address: &str, at_least: u64| -> u64 {

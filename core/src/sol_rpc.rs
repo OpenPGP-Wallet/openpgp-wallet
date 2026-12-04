@@ -1,3 +1,4 @@
+use crate::http_limit::Limited;
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use serde_json::{json, Value};
@@ -258,7 +259,7 @@ impl SolRpc {
             let retry_after = header("retry-after").map(Duration::from_secs);
             let too_many = response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
             let parsed: Result<Value> = response
-                .json()
+                .json_limited()
                 .with_context(|| format!("réponse RPC {method} illisible"));
             let too_many = too_many
                 || parsed

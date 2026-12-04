@@ -17,6 +17,7 @@
 //! by staked energy (`getEnergyFee` sun per unit, with a margin), plus bandwidth;
 //! `fee_limit` caps what the network can burn.
 
+use crate::http_limit::Limited;
 use crate::{btc_tx, evm_sign, history};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use k256::ecdsa::SigningKey;
@@ -66,7 +67,9 @@ fn post(path: &str, body: Value) -> Result<Value> {
                 .context("nœud Tron injoignable")?;
             let status = response.status();
             ensure!(status.is_success(), "nœud Tron : réponse {status}");
-            let value: Value = response.json().context("réponse du nœud Tron illisible")?;
+            let value: Value = response
+                .json_limited()
+                .context("réponse du nœud Tron illisible")?;
             // Refusal from the node itself (rate exceeded...): next node.
             ensure!(
                 value.get("Error").is_none(),
@@ -632,7 +635,7 @@ pub fn trc20_history(address: &str, contract: &str, limit: usize) -> Result<Vec<
         .get(url)
         .send()
         .context("nœud Tron injoignable")?
-        .json()
+        .json_limited()
         .context("réponse du nœud Tron illisible")?;
     let mut entries = Vec::new();
     for tx in reply["data"]
@@ -705,7 +708,7 @@ pub fn broadcast(signed: &Signed) -> Result<String> {
             .json(&body)
             .send()
         {
-            Ok(response) if response.status().is_success() => match response.json() {
+            Ok(response) if response.status().is_success() => match response.json_limited() {
                 Ok(value) => value,
                 Err(_) => {
                     uncertain = true;
@@ -786,7 +789,7 @@ pub fn history(address: &str, limit: usize) -> Result<Vec<history::TxEntry>> {
         .get(url)
         .send()
         .context("nœud Tron injoignable")?
-        .json()
+        .json_limited()
         .context("réponse du nœud Tron illisible")?;
     let mut entries = Vec::new();
     for tx in reply["data"]

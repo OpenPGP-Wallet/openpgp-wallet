@@ -8141,6 +8141,7 @@ mod swap_matrix;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http_limit::Limited;
 
     /// Bitcoin recipient of every standard type: accepted from its dust threshold,
     /// refused below it with the minimum in BTC; a testnet address refused on mainnet.
@@ -8339,12 +8340,12 @@ mod tests {
         // Bitcoin: an ordinary address from the latest block (few outputs).
         let tip = reqwest::blocking::get("https://mempool.space/api/blocks/tip/hash")
             .unwrap()
-            .text()
+            .text_limited()
             .unwrap();
         let block: serde_json::Value =
             reqwest::blocking::get(format!("https://mempool.space/api/block/{tip}/txs"))
                 .unwrap()
-                .json()
+                .json_limited()
                 .unwrap();
         let btc = block
             .as_array()

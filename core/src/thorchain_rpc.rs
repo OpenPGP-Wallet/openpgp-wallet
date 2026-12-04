@@ -7,6 +7,7 @@
 //! NEVER rebuilds that format by hand, so there is no risk of a formatting mistake
 //! sending real funds into an invalid swap.
 
+use crate::http_limit::Limited;
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -465,7 +466,7 @@ impl CrossChain {
             ))
             .send()
             .with_context(|| format!("nœud {label} injoignable"))?
-            .text()
+            .text_limited()
             .with_context(|| format!("réponse {label} illisible"))?;
         if body.contains("doesn't exist") {
             return Ok(None);
@@ -474,7 +475,7 @@ impl CrossChain {
             .get(format!("{}/{}/lastblock", self.node_base, self.module))
             .send()
             .with_context(|| format!("nœud {label} injoignable"))?
-            .json()
+            .json_limited()
             .with_context(|| format!("hauteur {label} illisible"))?;
         let current_height = height
             .first()
@@ -499,7 +500,7 @@ impl CrossChain {
             .get(&url)
             .send()
             .with_context(|| format!("état des réseaux {name} illisible"))?
-            .json()
+            .json_limited()
             .with_context(|| format!("état des réseaux {name} illisible"))?;
         Ok(Halts::from_statuses(chains))
     }
@@ -688,7 +689,7 @@ impl CrossChain {
             .get(&url)
             .send()
             .with_context(|| format!("requête de devis {name} impossible"))?
-            .json()
+            .json_limited()
             .with_context(|| format!("réponse de devis {name} illisible"))?;
 
         // Error: `code` + `message` on THORChain, `error` alone on Maya (seen in practice:

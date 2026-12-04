@@ -6,6 +6,7 @@
 //!
 //! Public APIs without a key, in parallel, 6 s at most; no user data is sent.
 
+use crate::http_limit::Limited;
 use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
@@ -31,7 +32,7 @@ fn get(url: &str) -> Option<Value> {
         .user_agent("openpgp-wallet")
         .build()
         .ok()?;
-    client.get(url).send().ok()?.json().ok()
+    client.get(url).send().ok()?.json_limited().ok()
 }
 
 /// Plausible rate (0 to 30%/year): an absurd figure is never shown.

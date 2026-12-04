@@ -7,6 +7,7 @@
 //! Lightweight requests without a key (except SwapKit, with the app's key), in
 //! parallel, 6 s at most each; no user data is sent.
 
+use crate::http_limit::Limited;
 use crate::swap_routes::Protocol;
 use crate::thorchain_rpc::{MAYA, THORCHAIN};
 use serde::Serialize;
@@ -74,7 +75,7 @@ fn responds(probe: &Probe) -> bool {
         Ok(response) if response.status().is_success() => {
             probe.expect.is_empty()
                 || response
-                    .text()
+                    .text_limited()
                     .is_ok_and(|body| body.contains(probe.expect))
         }
         _ => false,

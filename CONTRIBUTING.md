@@ -46,6 +46,9 @@ The project follows the usual Rust conventions and the spirit of
 - Prefer clear, explicit code over clever code. Handle errors with `anyhow` and `?`; do not `unwrap()` or
   `expect()` on anything that comes from the network, a file or the user.
 - Use checked arithmetic (`checked_add`, `checked_mul`…) for amounts: release builds wrap on overflow silently.
+- Read the body of an HTTP answer with `json_limited()` or `text_limited()` (`core/src/http_limit.rs`), which
+  stop at a limit of size and of time. reqwest's own `json()`, `text()` and `bytes()` take whatever the server
+  sends; clippy refuses them (`clippy.toml`).
 - Write comments and documentation in English. Explain **why** something is done, especially when it guards
   against an attack or a real-world failure; cite the specification, the official library or the measurement
   the code relies on.

@@ -1,3 +1,4 @@
+use crate::http_limit::Limited;
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
@@ -74,7 +75,7 @@ impl EthRpc {
             .json(&body)
             .send()
             .with_context(|| format!("appel RPC {method} impossible"))?
-            .json()
+            .json_limited()
             .with_context(|| format!("réponse RPC {method} illisible"))?;
 
         if let Some(err) = resp.get("error") {
@@ -306,7 +307,7 @@ impl EthRpc {
                 )
             })?;
         let resp: Value = response
-            .json()
+            .json_limited()
             .map_err(|_| crate::wallet_flow::maybe_sent(&hash))?;
         if let Some(err) = resp.get("error") {
             if err

@@ -15,6 +15,7 @@
 //! `alchemy_getAssetTransfers`.
 
 use crate::blockscout::{EvmTx, TokenMove};
+use crate::http_limit::Limited;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::sync::{Mutex, OnceLock};
@@ -132,8 +133,8 @@ fn call(params: Value) -> Result<(Vec<Transfer>, Option<String>)> {
         bail!(LIMITED);
     }
     let reply: Value = response
-        .json()
-        .map_err(|e| anyhow!("réponse NodeReal illisible : {}", e.without_url()))?;
+        .json_limited()
+        .map_err(|e| anyhow!("réponse NodeReal illisible : {e}"))?;
     parse_reply(&reply)
 }
 
@@ -580,7 +581,7 @@ mod tests {
                 .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": [hash] }))
                 .send()
                 .unwrap()
-                .json::<Value>()
+                .json_limited::<Value>()
                 .unwrap()["result"]
                 .clone()
         };

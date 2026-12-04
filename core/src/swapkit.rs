@@ -17,6 +17,7 @@
 //! API key read at build time (`partner-keys.env`, see `build.rs`): if missing,
 //! SwapKit is not offered.
 
+use crate::http_limit::Limited;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -406,7 +407,7 @@ fn post(path: &str, body: Value) -> Result<Value> {
         .send()
         .context("SwapKit injoignable")?;
     let status = response.status();
-    let text = response.text().unwrap_or_default();
+    let text = response.text_limited().unwrap_or_default();
     // Never the key in a message (it is not echoed back, but on principle).
     let text = text.replace(key, "<clé>");
     let value: Value =
@@ -716,7 +717,7 @@ pub fn verify(
                 .get(url)
                 .send()
                 .context("NEAR Intents injoignable")?
-                .json()
+                .json_limited()
                 .context("réponse NEAR Intents illisible")?;
             check_near(
                 &status,
@@ -737,7 +738,7 @@ pub fn verify(
                     .get(&url)
                     .send()
                     .context("Chainflip injoignable")?
-                    .json()
+                    .json_limited()
                     .context("réponse Chainflip illisible")?;
                 if status["message"].as_str() == Some("resource not found") {
                     if attempt < 14 {
@@ -1010,7 +1011,7 @@ pub fn status(provider: Provider, channel_id: &str, deposit_address: &str) -> Re
                 .get(format!("{NEAR_STATUS}?depositAddress={deposit_address}"))
                 .send()
                 .context("NEAR Intents injoignable")?
-                .json()
+                .json_limited()
                 .context("réponse NEAR Intents illisible")?;
             near_state(value["status"].as_str().unwrap_or_default())
         }
@@ -1019,7 +1020,7 @@ pub fn status(provider: Provider, channel_id: &str, deposit_address: &str) -> Re
                 .get(format!("{CHAINFLIP_STATUS}/{channel_id}"))
                 .send()
                 .context("Chainflip injoignable")?
-                .json()
+                .json_limited()
                 .context("réponse Chainflip illisible")?;
             chainflip_state(value["state"].as_str().unwrap_or_default())
         }

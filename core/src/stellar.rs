@@ -16,6 +16,7 @@
 //!   (3 min).
 
 use crate::history;
+use crate::http_limit::Limited;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
@@ -70,7 +71,7 @@ fn get(net: &Network, path: &str) -> Result<Option<Value>> {
     ensure!(status.is_success(), "serveur Stellar : réponse {status}");
     Ok(Some(
         response
-            .json()
+            .json_limited()
             .context("réponse du serveur Stellar illisible")?,
     ))
 }
@@ -584,7 +585,7 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
     }
     // Unreadable answer after acceptance, or a gateway error: maybe sent (see
     // `wallet_flow::maybe_sent`).
-    let value: Value = match response.json() {
+    let value: Value = match response.json_limited() {
         Ok(value) => value,
         Err(_) if status.is_success() || crate::wallet_flow::server_error_may_have_sent(status) => {
             return Err(crate::wallet_flow::maybe_sent(&signed.hash))

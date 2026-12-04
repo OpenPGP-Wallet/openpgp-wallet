@@ -18,6 +18,7 @@
 //!   beforehand;
 //! - fee: the network's (`fee`), capped.
 
+use crate::http_limit::Limited;
 use crate::{btc_tx, history};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use k256::ecdsa::signature::hazmat::PrehashSigner;
@@ -84,7 +85,9 @@ fn rpc(net: &Network, method: &str, params: Value) -> Result<Value> {
                 .context("nœud XRP injoignable")?;
             let status = response.status();
             ensure!(status.is_success(), "nœud XRP : réponse {status}");
-            let value: Value = response.json().context("réponse du nœud XRP illisible")?;
+            let value: Value = response
+                .json_limited()
+                .context("réponse du nœud XRP illisible")?;
             let result = value["result"].clone();
             // Node overloaded or not up to date: try the next one.
             if let Some(error) = result["error"]
@@ -471,13 +474,15 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
     let mut last = anyhow!("nœud XRP injoignable");
     for &node in net.nodes {
         let result = match client().post(node).json(&body).send() {
-            Ok(response) if response.status().is_success() => match response.json::<Value>() {
-                Ok(value) => value["result"].clone(),
-                Err(_) => {
-                    uncertain = true;
-                    continue;
+            Ok(response) if response.status().is_success() => {
+                match response.json_limited::<Value>() {
+                    Ok(value) => value["result"].clone(),
+                    Err(_) => {
+                        uncertain = true;
+                        continue;
+                    }
                 }
-            },
+            }
             Ok(response) => {
                 uncertain |= crate::wallet_flow::server_error_may_have_sent(response.status());
                 last = anyhow!("nœud XRP : réponse {}", response.status());

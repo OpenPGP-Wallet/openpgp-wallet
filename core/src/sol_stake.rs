@@ -17,6 +17,7 @@
 //! solana-system-interface), verified by simulation on mainnet (ignored live tests
 //! below).
 
+use crate::http_limit::Limited;
 use crate::sol_rpc::{format_lamports, AccountState, SimulationOutcome, SolRpc};
 use crate::sol_spl::decode_pubkey;
 use crate::sol_tx::{assemble_transaction, build_message, Instruction, SYSTEM_PROGRAM_ID};
@@ -611,7 +612,7 @@ fn stakewiz() -> HashMap<String, Wiz> {
             .ok()?
             .error_for_status()
             .ok()?
-            .json()
+            .json_limited()
             .ok()
     };
     fetch()

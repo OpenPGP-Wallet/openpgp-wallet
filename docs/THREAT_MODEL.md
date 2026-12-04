@@ -113,6 +113,10 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
 ### 5.3 Malicious network services (A3) and network attacker (A5)
 - **Everything over HTTPS** (nodes, indexers, aggregators); a Monero node over `http://` is only accepted on
   the machine itself or the local network (`monero::normalize_node`).
+- **Answers bounded in size and in time**: the body of every HTTP answer is read up to 32 MiB (4 MiB for Tezos)
+  and within 30 seconds, then refused (`http_limit.rs`; a lint forbids the unbounded readers). A server cannot
+  fill the memory, nor hold a send open after accepting it. The Monero, Zcash (gRPC) and WalletConnect
+  (WebSocket) libraries apply their own limits.
 - **Transactions built and signed locally** from checked fields: EVM chain ID set by the app, `pending` nonce,
   gas price shown and then signed as is, fee caps (Monero: 400,000 piconeros per unit of weight; Zcash: ZIP-317
   fees never higher than those shown).

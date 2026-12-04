@@ -9,6 +9,7 @@
 //! `cargo test --lib swap_matrix -- --ignored --nocapture --test-threads=1`
 
 use super::*;
+use crate::http_limit::Limited;
 use crate::swap_routes::{self, Protocol, SwapAsset};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -45,11 +46,12 @@ const BTC_FUNDED: &str = "bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h";
 /// An ordinary funded P2WPKH address (1 to 4 confirmed outputs), found in the
 /// latest block.
 fn btc_funded() -> String {
-    let get =
-        |url: String| -> serde_json::Value { reqwest::blocking::get(url).unwrap().json().unwrap() };
+    let get = |url: String| -> serde_json::Value {
+        reqwest::blocking::get(url).unwrap().json_limited().unwrap()
+    };
     let tip = reqwest::blocking::get("https://mempool.space/api/blocks/tip/hash")
         .unwrap()
-        .text()
+        .text_limited()
         .unwrap();
     for tx in get(format!("https://mempool.space/api/block/{tip}/txs/0"))
         .as_array()
@@ -140,7 +142,7 @@ fn prices(assets: &[SwapAsset]) -> HashMap<&'static str, f64> {
         .user_agent("openpgp-wallet (+https://github.com/OpenPGP-Wallet/openpgp-wallet)")
         .build()
         .unwrap();
-    let body: serde_json::Value = client.get(url).send().unwrap().json().unwrap();
+    let body: serde_json::Value = client.get(url).send().unwrap().json_limited().unwrap();
     assert!(
         body.get("bitcoin").is_some(),
         "prix CoinGecko illisibles : {body}"

@@ -19,6 +19,7 @@
 //! plus `l1Fee` on Base).
 
 use crate::blockscout::{EvmTx, TokenMove};
+use crate::http_limit::Limited;
 use crate::nodereal::{self, Cursor, Transfer};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -153,8 +154,8 @@ fn call(chain_id: u64, body: &Value, cost: u64) -> Result<Value> {
             .map_err(|e| anyhow!("Alchemy injoignable : {}", e.without_url()))?;
         let status = response.status();
         let text = response
-            .text()
-            .map_err(|e| anyhow!("réponse Alchemy illisible : {}", e.without_url()))?;
+            .text_limited()
+            .map_err(|e| anyhow!("réponse Alchemy illisible : {e}"))?;
         let reply: Option<Value> = serde_json::from_str(&text).ok();
         let too_many = status == reqwest::StatusCode::TOO_MANY_REQUESTS;
         if reply.as_ref().is_some_and(throughput_exceeded)

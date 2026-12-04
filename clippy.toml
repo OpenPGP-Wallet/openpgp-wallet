@@ -1,0 +1,13 @@
+# The body of an HTTP answer is read through core/src/http_limit.rs, which stops at a
+# limit of size and of time. reqwest's own readers take whatever the server sends.
+disallowed-methods = [
+    { path = "reqwest::blocking::Response::json", reason = "reads a body of any size: use http_limit::Limited::json_limited" },
+    { path = "reqwest::blocking::Response::text", reason = "reads a body of any size: use http_limit::Limited::text_limited" },
+    { path = "reqwest::blocking::Response::text_with_charset", reason = "reads a body of any size: use http_limit::Limited::text_limited" },
+    { path = "reqwest::blocking::Response::bytes", reason = "reads a body of any size: use http_limit::Limited::bytes_limited" },
+    { path = "reqwest::blocking::Response::copy_to", reason = "reads a body of any size: use http_limit::read" },
+    { path = "reqwest::Response::json", reason = "reads a body of any size: see core/src/http_limit.rs" },
+    { path = "reqwest::Response::text", reason = "reads a body of any size: see core/src/http_limit.rs" },
+    { path = "reqwest::Response::text_with_charset", reason = "reads a body of any size: see core/src/http_limit.rs" },
+    { path = "reqwest::Response::bytes", reason = "reads a body of any size: see core/src/http_limit.rs" },
+]

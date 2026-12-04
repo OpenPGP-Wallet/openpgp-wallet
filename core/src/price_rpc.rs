@@ -5,6 +5,7 @@
 //! Purely informative, for display; plays no part in building or signing a
 //! transaction.
 
+use crate::http_limit::Limited;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -82,7 +83,9 @@ impl PriceRpc {
             "CoinGecko a répondu {} (rate-limit probable si 429 : API gratuite, sans clé)",
             response.status()
         );
-        let resp: CoinGeckoResponse = response.json().context("réponse CoinGecko illisible")?;
+        let resp: CoinGeckoResponse = response
+            .json_limited()
+            .context("réponse CoinGecko illisible")?;
         Ok(Prices {
             eth_usd: resp.ethereum.usd,
             btc_usd: resp.bitcoin.usd,
@@ -110,7 +113,7 @@ impl PriceRpc {
             response.status()
         );
         let raw: Vec<MarketCoinRaw> = response
-            .json()
+            .json_limited()
             .context("réponse CoinGecko (marchés) illisible")?;
         let mut coins: Vec<MarketCoin> = raw
             .into_iter()
@@ -177,7 +180,7 @@ pub fn jupiter_stock_prices(mints: &[&str]) -> Result<Vec<StockPrice>> {
         response.status()
     );
     let body: serde_json::Value = response
-        .json()
+        .json_limited()
         .context("réponse des prix Jupiter illisible")?;
     Ok(mints
         .iter()
