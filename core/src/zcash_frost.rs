@@ -1530,10 +1530,8 @@ pub const RECIPIENT_NO_ORCHARD: &str =
 /// that a FROST account can pay. Shown live under the field as it is typed,
 /// and checked again here before every send.
 pub fn check_recipient(net: Net, to: &str) -> Result<()> {
-    let to = to.trim();
-    zcash_address::ZcashAddress::try_from_encoded(to)
-        .map_err(|_| anyhow!("adresse Zcash invalide"))?;
-    match zcash_keys::address::Address::decode(&net.params(), to) {
+    let (to, _) = crate::zcash::canonical_address(to)?;
+    match zcash_keys::address::Address::decode(&net.params(), &to) {
         None => bail!("cette adresse est sur un autre réseau Zcash"),
         Some(zcash_keys::address::Address::Unified(address)) if address.has_orchard() => Ok(()),
         Some(zcash_keys::address::Address::Unified(_)) => bail!(RECIPIENT_NO_ORCHARD),
@@ -1559,8 +1557,7 @@ pub fn send_prepare(
         bail!(NOT_CONFIRMED);
     }
     check_recipient(net, to)?;
-    let recipient = zcash_address::ZcashAddress::try_from_encoded(to.trim())
-        .map_err(|_| anyhow!("adresse Zcash invalide"))?;
+    let (_, recipient) = crate::zcash::canonical_address(to)?;
     let memo = memo
         .filter(|text| !text.is_empty())
         .map(|text| {

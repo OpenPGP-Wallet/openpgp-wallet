@@ -140,10 +140,91 @@ impl TryFromAddress for Recipient {
 
 const SHIELDED_REFUSED: &str = "envoi vers une adresse Zcash protégée (zs…, u1…) pas encore pris en charge — utilisez une adresse transparente t1…";
 
+/// A Zcash address as typed, pasted or scanned, in its canonical text, with its
+/// decoding. Every Zcash send reads its recipient through this.
+///
+/// - An address written entirely in upper case (TEX, unified: the form a QR code's
+///   alphanumeric mode uses) is read in lower case, as ZIP 320 and BIP 173 require.
+///   `zcash_address` refuses it as is. The lower case form is tried only when the
+///   text as given does not decode, so a Base58 address (t1…, t3…) is never changed.
+/// - A Bech32 or Bech32m address (Sapling, unified, TEX) must end its data with at
+///   most 4 padding bits, all zero (BIP 173, restated by ZIP 320). `zcash_address`
+///   still accepts nonzero padding bits and an extra 5-bit group (librustzcash
+///   #3223), which would give one address several written forms.
+///
+/// The address is not required to encode back to the same text: a ZIP 316
+/// revision 2 address with the `tu` prefix and no transparent receiver is valid,
+/// and the library writes it back with `zu`.
+pub fn canonical_address(input: &str) -> Result<(String, ZcashAddress)> {
+    let trimmed = input.trim();
+    let (text, parsed) = match ZcashAddress::try_from_encoded(trimmed) {
+        Ok(parsed) => (trimmed.to_string(), parsed),
+        Err(_) if !trimmed.bytes().any(|b| b.is_ascii_lowercase()) => {
+            let lower = trimmed.to_ascii_lowercase();
+            let parsed = ZcashAddress::try_from_encoded(&lower)
+                .map_err(|_| anyhow!("adresse Zcash invalide"))?;
+            (lower, parsed)
+        }
+        Err(_) => bail!("adresse Zcash invalide"),
+    };
+    if parsed.clone().convert::<Bech32Encoded>().is_ok() {
+        ensure!(bech32_padding_is_canonical(&text), "adresse Zcash invalide");
+    }
+    Ok((text, parsed))
+}
+
+/// The address kinds written in Bech32 or Bech32m: Sapling, unified, TEX.
+struct Bech32Encoded;
+
+impl TryFromAddress for Bech32Encoded {
+    type Error = std::convert::Infallible;
+
+    fn try_from_sapling(
+        _net: NetworkType,
+        _data: [u8; 43],
+    ) -> Result<Self, ConversionError<Self::Error>> {
+        Ok(Self)
+    }
+
+    fn try_from_unified(
+        _net: NetworkType,
+        _data: zcash_address::unified::Address,
+    ) -> Result<Self, ConversionError<Self::Error>> {
+        Ok(Self)
+    }
+
+    fn try_from_tex(
+        _net: NetworkType,
+        _data: [u8; 20],
+    ) -> Result<Self, ConversionError<Self::Error>> {
+        Ok(Self)
+    }
+}
+
+/// BIP 173: the data is carried in 5-bit groups, and an incomplete group at the end
+/// "MUST be 4 bits or less, MUST be all zeroes". `text` is a Bech32 or Bech32m string
+/// that already passed its checksum (6 characters after the data).
+fn bech32_padding_is_canonical(text: &str) -> bool {
+    const CHARSET: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    let Some((_, data)) = text.rsplit_once('1') else {
+        return false;
+    };
+    let Some(groups) = data.len().checked_sub(6) else {
+        return false;
+    };
+    let padding = groups * 5 % 8;
+    let last = data.as_bytes()[..groups]
+        .last()
+        .and_then(|c| CHARSET.iter().position(|x| x == c));
+    match last {
+        Some(value) => padding <= 4 && value & ((1 << padding) - 1) == 0,
+        None => false,
+    }
+}
+
 /// Recipient entered by the user: a mainnet t1…, t3… or tex1… address.
 pub fn parse_recipient(address: &str) -> Result<Recipient> {
-    let parsed = ZcashAddress::try_from_encoded(address.trim())
-        .map_err(|_| anyhow!("adresse Zcash invalide"))?;
+    let (_, parsed) = canonical_address(address)?;
     parsed
         .convert_if_network::<Recipient>(NetworkType::Main)
         .map_err(|e| match e {
@@ -1085,6 +1166,67 @@ mod tests {
             .to_string()
             .contains("autre réseau"));
         assert!(parse_recipient("t1notanaddress").is_err());
+    }
+
+    /// ZIP 320's decoding rules (2026-11-18), with its official vector
+    /// (zcash-test-vectors `zip_0320.json`, first row): an all-uppercase address is
+    /// read as its lower case form; mixed case, a Bech32 (not Bech32m) checksum and an
+    /// extra padding group are refused. The library accepted the last one, decoded to
+    /// the same key hash (librustzcash #3223), and refused the first.
+    #[test]
+    fn zip320_decoding_rules() {
+        let tex = "tex10wur2u9clts5dcpu2vc6qg93uzyj7cca2xm732";
+        let hash: [u8; 20] = hex::decode("7bb83570b8fae146e03c5331a020b1e0892f631d")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(parse_recipient(tex).unwrap(), Recipient::P2pkh(hash));
+        assert_eq!(
+            parse_recipient("t1V9mnyk5Z5cTNMCkLbaDwSskgJZucTLdgW").unwrap(),
+            Recipient::P2pkh(hash)
+        );
+        let upper = tex.to_ascii_uppercase();
+        assert_eq!(parse_recipient(&upper).unwrap(), Recipient::P2pkh(hash));
+        assert_eq!(canonical_address(&upper).unwrap().0, tex);
+        for refused in [
+            "tex10wur2u9CLTS5DCPU2VC6QG93UZYJ7CCA2XM732", // mixed case
+            "tex10wur2u9clts5dcpu2vc6qg93uzyj7ccal6tj5g", // Bech32 checksum
+            "tex10wur2u9clts5dcpu2vc6qg93uzyj7ccaq9meuxg", // 5 padding bits
+            "tex10wur2u9clts5dcpu2vc6qg93uzyj7ccuepdfd",  // 19 bytes
+        ] {
+            assert!(parse_recipient(refused).is_err(), "{refused}");
+        }
+        // A Base58 address keeps its case: upper-casing it breaks it.
+        assert!(parse_recipient("T1V9MNYK5Z5CTNMCKLBADWSSKGJZUCTLDGW").is_err());
+    }
+
+    /// The BIP 173 padding rule on the other Bech32 kinds, which the library does
+    /// not apply (librustzcash #3223). Sapling: 43 bytes of 0x11 (69 groups, 1
+    /// padding bit). Unified: the first mainnet address of the official
+    /// unified_address.json vectors (zcash-test-vectors).
+    #[test]
+    fn bech32_padding_rule_on_sapling_and_unified_addresses() {
+        let sapling =
+            "zs1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zx3shhc";
+        let unified = "u1l8xunezsvhq8fgzfl7404m450nwnd76zshscn6nfys7vyz2ywyh4cc5daaq0c7q2su5lqfh23sp7fkf3kt27ve5948mzpfdvckzaect2jtte308mkwlycj2u0eac077wu70vqcetkxf";
+        for good in [sapling, unified] {
+            assert_eq!(canonical_address(good).unwrap().0, good);
+            assert_eq!(
+                canonical_address(&good.to_ascii_uppercase()).unwrap().0,
+                good
+            );
+        }
+        for refused in [
+            // Padding bit set.
+            "zs1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3rm8yz22",
+            "u1l8xunezsvhq8fgzfl7404m450nwnd76zshscn6nfys7vyz2ywyh4cc5daaq0c7q2su5lqfh23sp7fkf3kt27ve5948mzpfdvckzaect2jtte308mkwlycj2u0eac077wu70vp90lrmm",
+            // An extra 5-bit group: 6 padding bits.
+            "zs1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zqdl5j9k",
+            "u1l8xunezsvhq8fgzfl7404m450nwnd76zshscn6nfys7vyz2ywyh4cc5daaq0c7q2su5lqfh23sp7fkf3kt27ve5948mzpfdvckzaect2jtte308mkwlycj2u0eac077wu70vqqu0csrk",
+        ] {
+            assert!(ZcashAddress::try_from_encoded(refused).is_ok(), "library: {refused}");
+            assert!(canonical_address(refused).is_err(), "{refused}");
+        }
     }
 
     /// Fees identical to the official ZIP-317 rule.
