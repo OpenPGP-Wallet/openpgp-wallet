@@ -167,6 +167,10 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("montant trop grand", "amount too large"),
     ("mint invalide", "invalid mint"),
     ("fonds insuffisants pour ce montant et les frais du réseau", "insufficient funds for this amount and the network fee"),
+    (
+        "le destinataire est un contrat qui refuserait ce virement — envoi refusé",
+        "the recipient is a contract that would refuse this transfer: not sent",
+    ),
     ("limite de gas trop basse pour un virement", "gas limit too low for a transfer"),
     ("réponse de l'oracle de frais inattendue", "unexpected answer from the fee oracle"),
     ("frais de publication annoncés anormalement élevés", "abnormally high posting fee announced"),
