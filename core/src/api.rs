@@ -1991,6 +1991,13 @@ impl EvmFee {
 /// Fees for a native transfer of `value` wei (`data`: a contract call, empty for a
 /// plain transfer) from `from`: the node's gas price (capped), a fixed or estimated
 /// gas limit (+20%, bounded), and OP Stack posting fees where applicable (+25%).
+///
+/// The fixed gas limit only holds for a recipient without code. A plain transfer to
+/// an address with code runs that code: a contract (a Safe, a provider's deposit
+/// contract), or since EIP-7702 an ordinary account delegated to one (smart accounts,
+/// such as MetaMask's). With 21,000 gas such a transfer runs out of gas and the fee
+/// is lost: measured on 2026-12-03, 21,220 to 26,248 gas for delegated accounts on
+/// Ethereum, 21,227 on Base and BSC. The gas limit is then estimated, as for a call.
 pub fn evm_fee_for_confirmation(
     network: &wallet_flow::EvmNetwork,
     from: &[u8; 20],
@@ -2001,9 +2008,19 @@ pub fn evm_fee_for_confirmation(
     let rpc = eth_rpc::EthRpc::new(network.rpc);
     let gas_price = rpc.gas_price()?;
     check_evm_gas_price(network, gas_price)?;
-    let gas_limit = match (network.transfer_gas, data.is_empty()) {
-        (Some(fixed), true) => fixed,
-        _ => {
+    let fixed = match (network.transfer_gas, data.is_empty()) {
+        (Some(fixed), true) if rpc.code(&derivation::format_address(to))?.is_empty() => Some(fixed),
+        _ => None,
+    };
+    let gas_limit = match fixed {
+        Some(fixed) => fixed,
+        None => {
+            // The zero address stands in for an unknown sender only where the gas limit
+            // is fixed (`evm_transfer_fee_for_confirmation`); an estimate needs the real one.
+            anyhow::ensure!(
+                from != &[0u8; 20],
+                "adresse d'envoi inconnue : déverrouillez le portefeuille"
+            );
             // Estimate refused for lack of funds: a clear message rather than the node's raw
             // error, which depends on its software ("insufficient funds" on Arbitrum, "EVM
             // error: OutOfFunds" on OP Mainnet, seen with a zero balance).
@@ -2018,6 +2035,10 @@ pub fn evm_fee_for_confirmation(
                     let text = format!("{e:#}");
                     if text.contains("insufficient funds") || text.contains("OutOfFunds") {
                         anyhow::anyhow!("fonds insuffisants pour ce montant et les frais du réseau")
+                    } else if data.is_empty() && text.contains("revert") {
+                        anyhow::anyhow!(
+                            "le destinataire est un contrat qui refuserait ce virement — envoi refusé"
+                        )
                     } else {
                         e
                     }
@@ -9759,6 +9780,52 @@ mod tests {
             assert!(fee.gas_limit >= 21_000, "{}", net.id);
             assert_eq!(fee.l1_fee > 0, net.op_stack_l1_fee, "{} : frais L1", net.id);
         }
+    }
+
+    /// A plain transfer to an address with code (a contract, or an account delegated
+    /// with EIP-7702) is estimated: 21,000 gas would run out. WETH takes ETH sent to
+    /// it through its fallback (a deposit); the delegated account is found live in the
+    /// latest Ethereum blocks (type 4 transactions, code 0xef0100…); 0x…dEaD has no
+    /// code and keeps the fixed 21,000. Read-only.
+    /// `cargo test -- --ignored evm_fee_estimates_a_recipient_with_code --nocapture`
+    #[test]
+    #[ignore]
+    fn evm_fee_estimates_a_recipient_with_code() {
+        let from = "0x28C6c06298d514Db089934071355E5743bf21d60"; // public hot wallet (read-only)
+        let net = wallet_flow::evm_network("evm_mainnet").unwrap();
+        let fee =
+            |to: &str| evm_transfer_fee_for_confirmation(net, Some(from), to, "0.001").unwrap();
+
+        assert_eq!(
+            fee("0x000000000000000000000000000000000000dEaD").gas_limit,
+            21_000
+        );
+        let weth = fee("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2");
+        println!("WETH : gas {}", weth.gas_limit);
+        assert!(weth.gas_limit > 21_000);
+
+        let rpc = eth_rpc::EthRpc::new(net.rpc);
+        let head = rpc.call("eth_blockNumber", serde_json::json!([])).unwrap();
+        let head =
+            u64::from_str_radix(head.as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
+        let delegated = (0..60).find_map(|back| {
+            let block = rpc
+                .call(
+                    "eth_getBlockByNumber",
+                    serde_json::json!([format!("0x{:x}", head - back), true]),
+                )
+                .ok()?;
+            block["transactions"].as_array()?.iter().find_map(|tx| {
+                let from = tx["from"].as_str()?;
+                (tx["type"] == "0x4" && rpc.code(from).ok()?.starts_with(&[0xef, 0x01, 0x00]))
+                    .then(|| from.to_string())
+            })
+        });
+        let delegated =
+            delegated.expect("aucun compte délégué EIP-7702 dans les 60 derniers blocs");
+        let fee = fee(&delegated);
+        println!("{delegated} (délégué EIP-7702) : gas {}", fee.gas_limit);
+        assert!(fee.gas_limit > 21_000);
     }
 
     /// Every contract in the token registry, reread on ITS blockchain: symbol and

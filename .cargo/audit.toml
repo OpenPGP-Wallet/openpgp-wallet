@@ -5,7 +5,7 @@
 # (subtraction, division, Montgomery multiplication) could branch on secret data.
 # Ignored only because no fix reaches this dependency tree yet: there is no fixed
 # 0.5 release, and crypto-bigint 0.5.5 comes from k256 0.13 (Bitcoin, EVM and
-# Zcash keys), from Sequoia's cx448 (still on 0.5 in sequoia-openpgp 2.4.2) and
+# Zcash keys), from Sequoia's cx448 (still on 0.5 in sequoia-openpgp 2.5.1) and
 # from the Monero crates (monero-ed25519). Exploiting it needs an attacker able to
 # measure the timing or microarchitectural behavior of these operations on the
 # device. Listed in the v2.15.0 release notes. Remove this entry once k256,
@@ -20,4 +20,14 @@
 # so an attacker would need to write that folder, i.e. already control the
 # user's account. Remove this entry once zcash_client_sqlite moves to rusqlite
 # 0.41 or later.
-ignore = ["RUSTSEC-2026-0387", "RUSTSEC-2026-0459"]
+#
+# RUSTSEC-2026-0620, curve25519-dalek < 5.1.0: the AVX-512 backend can compute a
+# wrong scalar multiplication on an attacker-chosen point. Only curve25519-dalek
+# 4.1.3 is still listed (5.x is on the fixed 5.1.0); it comes from ed25519-dalek 2
+# (Solana and other Ed25519 keys) and from the Monero crates, and no 4.x release
+# carries the fix. In 4.1.3 the AVX-512 backend exists only when the crate is built
+# with a nightly compiler; this app is built with stable Rust only (CI and release
+# builds), with no target-cpu or target-feature flag, so that code is never
+# compiled. Remove this entry once ed25519-dalek and the Monero crates are on
+# curve25519-dalek 5.1.0 or later.
+ignore = ["RUSTSEC-2026-0387", "RUSTSEC-2026-0459", "RUSTSEC-2026-0620"]

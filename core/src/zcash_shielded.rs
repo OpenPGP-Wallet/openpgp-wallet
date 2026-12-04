@@ -505,7 +505,7 @@ pub fn parse_shielded_address(address: &str) -> Result<()> {
         address.trim().starts_with("u1"),
         "adresse Zcash protégée invalide (u1… attendue)"
     );
-    let parsed = check_recipient(address)?;
+    let (_, parsed) = check_recipient(address)?;
     anyhow::ensure!(
         parsed.can_receive_as(PoolType::ORCHARD),
         "adresse Zcash protégée invalide (u1… attendue)"
@@ -932,10 +932,11 @@ pub fn shield(
 }
 
 /// Can the recipient receive without Sapling (transparent, or a unified address
-/// with an Orchard receiver)?
-pub fn check_recipient(address: &str) -> Result<zcash_address::ZcashAddress> {
-    let parsed = zcash_address::ZcashAddress::try_from_encoded(address.trim())
-        .map_err(|_| anyhow!("adresse Zcash invalide"))?;
+/// with an Orchard receiver)? Returns the address as read (see
+/// `zcash::canonical_address`: trimmed, in lower case if it was typed in upper case)
+/// and its decoding.
+pub fn check_recipient(address: &str) -> Result<(String, zcash_address::ZcashAddress)> {
+    let (text, parsed) = zcash::canonical_address(address)?;
     anyhow::ensure!(
         parsed.can_receive_as(PoolType::ORCHARD) || parsed.can_receive_as(PoolType::TRANSPARENT),
         "adresse Zcash Sapling seule (zs…) pas prise en charge — demandez une adresse u1… ou t1…"
@@ -944,9 +945,9 @@ pub fn check_recipient(address: &str) -> Result<zcash_address::ZcashAddress> {
     // transparent receiver), which other wallets may hand out; the app's own stay u1.
     let mainnet = ["u1", "zu1", "tu1", "t1", "t3", "tex1"]
         .iter()
-        .any(|prefix| address.trim().starts_with(prefix));
+        .any(|prefix| text.starts_with(prefix));
     anyhow::ensure!(mainnet, "adresse Zcash d'un autre réseau (test) — refusée");
-    Ok(parsed)
+    Ok((text, parsed))
 }
 
 /// Sends `amount` zatoshis from the profile's shielded funds to `to`: same steps as
@@ -959,7 +960,9 @@ pub fn send(
     confirm: impl FnOnce(&SpendSummary) -> bool,
     seed: impl FnOnce() -> Result<zeroize::Zeroizing<Vec<u8>>>,
 ) -> Result<Option<String>> {
-    let recipient = check_recipient(to)?;
+    let (text, recipient) = check_recipient(to)?;
+    // From here, the address as read (trimmed, lower case if typed in upper case).
+    let to = text.as_str();
     let mut db = open(data_dir)?;
     let account = find_account(&db, profile)?
         .context("fonds protégés pas encore prêts (synchronisation en cours)")?;
@@ -1064,7 +1067,9 @@ fn max_proposal(
 /// Maximum amount that can be sent from the profile's shielded funds (to `to`, or
 /// to its own address for an estimate: same shielded fees).
 pub fn max_amount(data_dir: &Path, profile: u32, to: &str) -> Result<u64> {
-    let recipient = check_recipient(to)?;
+    let (text, recipient) = check_recipient(to)?;
+    // From here, the address as read (trimmed, lower case if typed in upper case).
+    let to = text.as_str();
     let mut db = open_existing(data_dir)?
         .context("fonds protégés pas encore prêts (synchronisation en cours)")?;
     let account = find_account(&db, profile)?
@@ -1082,7 +1087,9 @@ pub fn send_max(
     confirm: impl FnOnce(&SpendSummary) -> bool,
     seed: impl FnOnce() -> Result<zeroize::Zeroizing<Vec<u8>>>,
 ) -> Result<Option<String>> {
-    let recipient = check_recipient(to)?;
+    let (text, recipient) = check_recipient(to)?;
+    // From here, the address as read (trimmed, lower case if typed in upper case).
+    let to = text.as_str();
     let mut db = open(data_dir)?;
     let account = find_account(&db, profile)?
         .context("fonds protégés pas encore prêts (synchronisation en cours)")?;
