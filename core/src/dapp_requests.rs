@@ -439,6 +439,14 @@ fn prepare_solana_transaction(
     let tx = base64::engine::general_purpose::STANDARD
         .decode(encoded.trim())
         .context("transaction base64 invalide")?;
+    // Transaction format v1 (SIMD-0385, live on Mainnet since 2026-09-15) starts with its
+    // version byte (0x81) and puts the signatures at the end. This app does not read it
+    // yet: refused with its own reason (read as the older format, 0x81 looks like 129
+    // signers).
+    anyhow::ensure!(
+        !tx.first().is_some_and(|b| b & 0x80 != 0),
+        "transaction Solana au format v1 : pas encore prise en charge — refusée"
+    );
     let (_, message) = jupiter_rpc::split_single_signer_transaction(&tx).map_err(|_| {
         anyhow!("transaction à plusieurs signataires : non prise en charge — refusée")
     })?;
@@ -686,6 +694,27 @@ mod tests {
             evm: "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23".to_string(),
             solana: "9waCLiN9G99f1GXMVBQqifbPMwGMYvJZFUHywRCQPG5F".to_string(),
         }
+    }
+
+    /// A v1 transaction (first bytes of a real Jupiter v1 swap message) is refused for
+    /// its format, before any network call.
+    #[test]
+    fn a_v1_solana_transaction_is_refused_for_its_format() {
+        use base64::Engine;
+        let mut tx = vec![0x81, 0x01, 0x00, 0x0c];
+        tx.resize(990, 0);
+        let params =
+            json!({ "transaction": base64::engine::general_purpose::STANDARD.encode(&tx) });
+        let error = match prepare(
+            "solana_signTransaction",
+            &params,
+            SOLANA_MAINNET,
+            &account(),
+        ) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("v1 transaction accepted"),
+        };
+        assert!(error.contains("format v1"), "{error}");
     }
 
     #[test]

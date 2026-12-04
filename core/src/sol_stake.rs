@@ -1364,7 +1364,7 @@ mod tests {
         let tx = rpc
             .call(
                 "getTransaction",
-                json!([entries[0].id, {"encoding": "json", "maxSupportedTransactionVersion": 0}]),
+                json!([entries[0].id, {"encoding": "json", "maxSupportedTransactionVersion": 1}]),
             )
             .unwrap();
         let payer = tx
