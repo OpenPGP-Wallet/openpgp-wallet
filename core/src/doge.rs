@@ -679,13 +679,37 @@ pub fn broadcast(signed: &Signed) -> Result<String> {
     {
         return Ok(signed.txid.clone());
     }
-    if crate::wallet_flow::server_error_may_have_sent(status) {
+    if crate::wallet_flow::server_error_may_have_sent(status) && !node_refused(&body) {
         return Err(crate::wallet_flow::maybe_sent(&signed.txid));
     }
     bail!(
         "transaction Dogecoin refusée : {}",
         body.chars().take(200).collect::<String>()
     )
+}
+
+/// Does Bitcore's answer carry the node's own refusal? Since late November 2026
+/// Bitcore answers every refusal with HTTP 500 (it used to be 400), so the status
+/// alone would read "Missing inputs" or "TX decode failed" as "maybe sent" (seen on
+/// 2026-12-04). These are the node's reject reasons (Dogecoin Core,
+/// `sendrawtransaction`): the transaction was examined and not accepted. An answer
+/// without one of them stays "maybe sent".
+fn node_refused(body: &str) -> bool {
+    [
+        "Missing inputs",
+        "TX decode failed",
+        "fee not met",
+        "insufficient priority",
+        "dust",
+        "absurdly-high-fee",
+        "bad-txns",
+        "script-verify-flag",
+        "non-final",
+        "txn-mempool-conflict",
+        "too-long-mempool-chain",
+    ]
+    .iter()
+    .any(|reason| body.contains(reason))
 }
 
 // --- History -----------------------------------------------------------------------
@@ -922,6 +946,19 @@ mod tests {
             vout: 0,
             value,
         }
+    }
+
+    /// The node's refusal is a refusal; a bare server error stays "maybe sent". The
+    /// first two answers were read from Bitcore on 2026-12-04, both with HTTP 500; the
+    /// others are written by hand.
+    #[test]
+    fn node_refusals_are_told_apart_from_server_errors() {
+        assert!(node_refused("Missing inputs"));
+        assert!(node_refused("TX decode failed"));
+        assert!(node_refused("66: min relay fee not met"));
+        assert!(!node_refused(""));
+        assert!(!node_refused("Internal Server Error"));
+        assert!(!node_refused("<html><body>502 Bad Gateway</body></html>"));
     }
 
     #[test]
