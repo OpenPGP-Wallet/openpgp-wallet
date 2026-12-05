@@ -912,15 +912,53 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ),
     ("déverrouillage biométrique non activé sur cet appareil", "biometric unlock is not enabled on this device"),
     ("métadonnées de la clé biométrique corrompues", "biometric key metadata corrupted"),
-    (
-        "vérification post-ré-chiffrement du coffre : le mot de passe existant ne fonctionne plus, activation annulée",
-        "post-re-encryption vault check: the existing password no longer works, activation cancelled",
-    ),
-    (
-        "vérification post-ré-chiffrement du coffre : le mot de passe existant ne fonctionne plus, désactivation annulée",
-        "post-re-encryption vault check: the existing password no longer works, deactivation cancelled",
-    ),
     ("secret biométrique scellé introuvable", "sealed biometric secret not found"),
+    ("secret biométrique de taille inattendue", "biometric secret of unexpected size"),
+    (
+        "vérification du coffre Windows Hello : contenu différent, activation annulée",
+        "Windows Hello vault check: different content, activation cancelled",
+    ),
+    (
+        "vérification du coffre Windows Hello : contenu différent",
+        "Windows Hello vault check: different content",
+    ),
+    ("écriture du coffre Windows Hello", "writing the Windows Hello vault"),
+    (
+        "écriture du coffre Windows Hello en attente de conversion",
+        "writing the Windows Hello vault that awaits its conversion",
+    ),
+    // core/src/vault.rs + core/src/api.rs (device vault)
+    (
+        "mot de passe incorrect, ou coffre de l'appareil endommagé",
+        "incorrect password, or damaged device vault",
+    ),
+    (
+        "déverrouillage biométrique impossible : ce coffre ne s'ouvre pas avec la clé Windows Hello (réactivez Windows Hello avec le mot de passe)",
+        "biometric unlock impossible: this vault does not open with the Windows Hello key (enable Windows Hello again with the password)",
+    ),
+    ("coffre de l'appareil illisible", "unreadable device vault"),
+    ("coffre de l'appareil : coûts Argon2 refusés", "device vault: Argon2 costs refused"),
+    (
+        "coffre de l'appareil : secret de taille inattendue",
+        "device vault: secret of unexpected size",
+    ),
+    ("chiffrement du coffre de l'appareil impossible", "could not encrypt the device vault"),
+    ("lecture du coffre de l'appareil", "reading the device vault"),
+    ("écriture du coffre de l'appareil", "writing the device vault"),
+    ("vérification du nouveau coffre de l'appareil", "checking the new device vault"),
+    (
+        "vérification du nouveau coffre de l'appareil : contenu différent",
+        "new device vault check: different content",
+    ),
+    ("suppression de l'ancien coffre impossible", "could not remove the old vault"),
+    (
+        "écriture du secret de l'appareil impossible (coffre OS indisponible)",
+        "could not write the device secret (OS credential store unavailable)",
+    ),
+    (
+        "suppression du fichier du secret de l'appareil impossible",
+        "could not remove the device secret file",
+    ),
     ("aucun compte USDC trouvé pour cette adresse (solde 0)", "no USDC account found for this address (balance 0)"),
     ("frais + rent dépasse la capacité représentable", "fee + rent exceeds the representable range"),
     // core/src/wallet_flow.rs (parse_usdc_to_micros)
@@ -1085,9 +1123,47 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             "transaction refused by the server: ",
         ),
         ("diffusion impossible : ", "broadcast impossible: "),
+        (
+            "coffre de l'appareil : coûts Argon2 invalides (",
+            "device vault: invalid Argon2 costs (",
+        ),
+        ("coffre de l'appareil : Argon2 (", "device vault: Argon2 ("),
+        ("aléa indisponible : ", "randomness unavailable: "),
     ] {
         if let Some(rest) = msg.strip_prefix(fr) {
             return Some(format!("{en}{rest}"));
+        }
+    }
+    // The device secret or private key that cannot be reached (never a wrong password).
+    for (fr, en) in [
+        (
+            "secret de l'appareil introuvable (ni coffre OS, ni fichier)",
+            "device secret not found (neither in the OS credential store nor in a file)",
+        ),
+        (
+            "clé privée de l'appareil introuvable (ni coffre OS, ni fichier)",
+            "device private key not found (neither in the OS credential store nor in a file)",
+        ),
+    ] {
+        if let Some(detail) = msg.strip_prefix(fr) {
+            let detail = detail.replacen(" (coffre OS : ", " (OS credential store: ", 1);
+            return Some(format!("{en}{detail}"));
+        }
+    }
+    // A biometric file that cannot be read or removed.
+    for file in [
+        "device_vault_biometric.bin",
+        "device_vault_biometric.asc",
+        "device_biometric_sealed_secret.bin",
+        "device_biometric_key_meta.json",
+        "device_biometric_pubkey.asc",
+        "device_biometric_privkey.asc",
+    ] {
+        if msg == format!("lecture de {file}") {
+            return Some(format!("reading {file}"));
+        }
+        if msg == format!("suppression de {file} impossible") {
+            return Some(format!("could not remove {file}"));
         }
     }
     if let Some(amount) = msg
@@ -13741,6 +13817,87 @@ mod tests {
     /// Every USB backup message exists in the code and has its English translation
     /// (messages with a share number or file name: translated by
     /// `translate_dynamic_error`).
+    #[test]
+    fn device_vault_messages_all_have_a_translation() {
+        use openpgp_wallet_core::vault;
+        let sources = [
+            include_str!("../../../core/src/vault.rs"),
+            include_str!("../../../core/src/api.rs"),
+        ];
+        for message in [
+            vault::WRONG_PASSWORD,
+            vault::WRONG_BIOMETRIC_SECRET,
+            "coffre de l'appareil illisible",
+            "coffre de l'appareil : coûts Argon2 refusés",
+            "coffre de l'appareil : secret de taille inattendue",
+            "chiffrement du coffre de l'appareil impossible",
+            "lecture du coffre de l'appareil",
+            "écriture du coffre de l'appareil",
+            "vérification du nouveau coffre de l'appareil",
+            "vérification du nouveau coffre de l'appareil : contenu différent",
+            "suppression de l'ancien coffre impossible",
+            "écriture du secret de l'appareil impossible (coffre OS indisponible)",
+            "suppression du fichier du secret de l'appareil impossible",
+            "secret biométrique de taille inattendue",
+            "vérification du coffre Windows Hello : contenu différent, activation annulée",
+            "vérification du coffre Windows Hello : contenu différent",
+            "écriture du coffre Windows Hello",
+            "écriture du coffre Windows Hello en attente de conversion",
+        ] {
+            assert!(
+                sources.iter().any(|s| s.contains(message)),
+                "message absent du code : {message}"
+            );
+            assert!(
+                EXACT_ERROR_TRANSLATIONS
+                    .iter()
+                    .any(|(fr, _)| *fr == message),
+                "sans traduction : {message}"
+            );
+        }
+        // The messages of the OpenPGP vault's re-encryption went away with it.
+        assert!(
+            !EXACT_ERROR_TRANSLATIONS
+                .iter()
+                .any(|(fr, _)| fr.starts_with("vérification post-ré-chiffrement")),
+            "message retiré du code"
+        );
+        for (message, english) in [
+            (
+                "secret de l'appareil introuvable (ni coffre OS, ni fichier)",
+                "device secret not found (neither in the OS credential store nor in a file)",
+            ),
+            (
+                "secret de l'appareil introuvable (ni coffre OS, ni fichier) (coffre OS : x)",
+                "device secret not found (neither in the OS credential store nor in a file) (OS credential store: x)",
+            ),
+            (
+                "clé privée de l'appareil introuvable (ni coffre OS, ni fichier)",
+                "device private key not found (neither in the OS credential store nor in a file)",
+            ),
+            (
+                "coffre de l'appareil : coûts Argon2 invalides (x)",
+                "device vault: invalid Argon2 costs (x)",
+            ),
+            ("coffre de l'appareil : Argon2 (x)", "device vault: Argon2 (x)"),
+            ("aléa indisponible : x", "randomness unavailable: x"),
+            (
+                "lecture de device_vault_biometric.bin",
+                "reading device_vault_biometric.bin",
+            ),
+            (
+                "suppression de device_vault_biometric.asc impossible",
+                "could not remove device_vault_biometric.asc",
+            ),
+        ] {
+            assert_eq!(
+                translate_dynamic_error(message).as_deref(),
+                Some(english),
+                "{message}"
+            );
+        }
+    }
+
     #[test]
     fn usb_backup_messages_all_have_a_translation() {
         let sources = [

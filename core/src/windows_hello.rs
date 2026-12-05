@@ -6,9 +6,10 @@
 //! wrapper: DPAPI decrypts for any process running in the same Windows session,
 //! without ever going through Windows Hello again.
 //!
-//! The secret sealed here serves as the passphrase of a dedicated PGP identity
-//! ("device_biometric", see api.rs): this module knows nothing about the wallet,
-//! the vault or PGP, only "seal a secret" / "get it back after verification".
+//! The secret sealed here is the key of the biometric vault (see `vault.rs` and
+//! `api.rs`; up to 2.20.2 it was the passphrase of a dedicated PGP identity,
+//! "device_biometric"). This module knows nothing about the wallet or the vault,
+//! only "seal a secret" / "get it back after verification".
 //!
 //! The prompt's behavior (really triggered, clean failure on cancel, barrier held
 //! from another process, survives a reboot) must be validated by hand with

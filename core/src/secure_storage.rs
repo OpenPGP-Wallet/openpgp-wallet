@@ -29,6 +29,14 @@ pub fn entry_username(data_dir: &Path) -> String {
     format!("device_privkey_{}", hex::encode(&hash[..16]))
 }
 
+/// The entry of the device secret that the vault's key needs after 2.20.2 (see
+/// `vault.rs`), next to the private key's entry and isolated per `data_dir` the same
+/// way.
+pub fn vault_secret_username(data_dir: &Path) -> String {
+    let hash = Sha256::digest(data_dir.to_string_lossy().as_bytes());
+    format!("device_vault_secret_{}", hex::encode(&hash[..16]))
+}
+
 /// Injectable abstraction for tests, the same pattern as
 /// `SecretSealer`/`WindowsHelloSealer` for biometric unlock (see `api.rs`): tests
 /// use an in-memory vault instead of the real OS vault, so they never pollute the

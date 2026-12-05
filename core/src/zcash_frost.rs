@@ -13,11 +13,12 @@
 //!   card shows without unlocking. The seat (share, `sk`, pairing keys) is
 //!   encrypted with XChaCha20-Poly1305 under a key that needs both the wallet's
 //!   seed and the device password, stretched with Argon2id (see [`SeatUnlock`]).
-//!   The seed alone is not enough: it is kept in a vault encrypted to a
-//!   Curve25519 key, which a quantum computer could break, so `sk` would
-//!   otherwise be reachable through public-key encryption after all
-//!   (zcash/zips#1432, Storage and transmission). Seats written before the
-//!   password was needed are converted the next time the password is given.
+//!   The seed alone is not enough. Up to 2.20.2 it was kept in a vault
+//!   encrypted to a Curve25519 key, which a quantum computer could break, and
+//!   copies of such a vault may still exist: `sk` would otherwise be reachable
+//!   through public-key encryption after all (zcash/zips#1432, Storage and
+//!   transmission). Seats written before the password was needed are converted
+//!   the next time the password is given.
 //! - A send is proposed, turned into a PCZT, signed with the co-signer over QR
 //!   codes, then proved, extracted and broadcast here.
 
@@ -367,9 +368,10 @@ impl Drop for Seat {
     }
 }
 
-/// What opens a seat: the wallet's seed and the device password. The seed
-/// comes out of a vault encrypted to a Curve25519 key; the password, stretched
-/// with Argon2id, keeps the seat closed to anyone who can only break that key.
+/// What opens a seat: the wallet's seed and the device password. Up to 2.20.2
+/// the seed came out of a vault encrypted to a Curve25519 key, and copies of
+/// such a vault may remain; the password, stretched with Argon2id, keeps the
+/// seat closed to anyone who can only break that key.
 pub struct SeatUnlock<'a> {
     pub seed: &'a [u8],
     pub password: &'a str,
@@ -454,7 +456,7 @@ fn seat_key(seed: &[u8], net: Net) -> Zeroizing<[u8; 32]> {
 
 /// The key of a version 2 seat: the seed's key ([`seat_key`]) over the
 /// password stretched with Argon2id. Without the password, breaking the
-/// vault's Curve25519 key gives the seed but not this key.
+/// Curve25519 key of an old vault gives the seed but not this key.
 fn seat_key_v2(
     unlock: &SeatUnlock,
     net: Net,

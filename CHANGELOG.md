@@ -5,6 +5,30 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+### Security
+- **The device vault no longer rests on an elliptic curve.** Until now the wallet's master secret was kept on
+  the device as an OpenPGP message for the device's Curve25519 key, the key whose public half is the
+  certificate you give to your correspondents. The password only locked that key. Whoever copied the vault
+  file and could one day work out a private key from a public one (a large quantum computer, a weakness found
+  in the curve) would have read it without the password. The vault is now encrypted with XChaCha20-Poly1305
+  under a key that needs both your password, stretched with Argon2id (64 MiB, 3 passes), and a random secret
+  kept in the Windows Credential Manager. No public-key encryption is involved.
+- Nothing changes in use: same password, nothing new to write down, no new prompt. An existing wallet is
+  converted at its next unlock with the password; the old vault is deleted once the new one has been read
+  back. If the conversion cannot finish, the wallet opens as before and the conversion is tried again at the
+  next unlock.
+- Windows Hello: its vault is encrypted directly under the secret the TPM releases, without the second
+  OpenPGP identity it used. An existing activation is converted at the next Windows Hello unlock, with
+  nothing to enable again. This path still rests on the TPM's RSA-2048 key: unlike the password path, it is
+  not protected against an adversary able to break RSA.
+- The device's OpenPGP key is now only the key of your encrypted messages. If it is lost, the wallet still
+  opens; before, a lost key meant a restore from the backup kit.
+- Unchanged: the backup kit and its USB drives, the device certificate, encrypted messages.
+- Limits. A wallet that is only ever opened with Windows Hello keeps its old vault until the password is
+  typed once: a send is enough. A copy of the old vault made before this update (a disk image, a backup of
+  the app's data folder) stays what it was: an update cannot change a file it does not hold. And 2.20.2 or
+  older cannot open a wallet once it is converted.
+
 ## [2.20.2] - 2026-12-04
 
 ### Fixed

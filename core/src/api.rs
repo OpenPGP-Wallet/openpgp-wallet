@@ -18,8 +18,8 @@ use crate::{
     bittensor, btc_rpc, cardano, cow, dapp_requests, derivation, doge, entropy, eth_rpc, eth_tx,
     evm_sign, history, jupiter_rpc, lifi, memory_guard, monero, moonpay_trade, native_deposit,
     near, pgp_engine, secure_storage, shamir, sol_rpc, sol_spl, sol_stake, sol_tx, stacks, stellar,
-    tezos, thorchain_rpc, tokens, tron, wallet_birthday, wallet_flow, xrp, zcash, zcash_frost,
-    zcash_shielded,
+    tezos, thorchain_rpc, tokens, tron, vault, wallet_birthday, wallet_flow, xrp, zcash,
+    zcash_frost, zcash_shielded,
 };
 use anyhow::{Context, Result};
 use openpgp::armor;
@@ -32,21 +32,48 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
+// The "device" OpenPGP identity: the certificate the user hands to correspondents
+// and the key that reads their messages (see `decrypt_incoming_message`). Until
+// 2.20.x it also opened the vault.
 const DEVICE_PUBKEY_FILE: &str = "device_pubkey.asc";
 const DEVICE_PRIVKEY_FILE: &str = "device_privkey.asc";
+
+// The vault after 2.20.2 (see `vault.rs`): the master entropy under symmetric
+// encryption only. The password vault is opened by the device password and the
+// device secret, which the OS credential store keeps (in `DEVICE_VAULT_SECRET_FILE`
+// only when that store is unavailable).
+const DEVICE_PASSWORD_VAULT_FILE: &str = "device_vault_password.bin";
+const DEVICE_VAULT_SECRET_FILE: &str = "device_vault_secret.hex";
+
+// The vault of wallets created up to 2.20.2: the master entropy as an OpenPGP
+// message for the "device" identity (and for the "device_biometric" one when
+// Windows Hello was enabled). The password only locked the identity's private key,
+// and its public half is not a secret: whoever copies this file and can break
+// Curve25519 reads the master entropy without the password. Still read; replaced
+// by the password vault at the first unlock with the password, then deleted (see
+// `finish_password_upgrade`).
 const DEVICE_VAULT_FILE: &str = "device_vault.asc";
 const BACKUP_IDENTITIES: [&str; 3] = ["backup_a", "backup_b", "backup_c"];
 
 // Biometric unlock (Windows Hello/TPM, see windows_hello.rs and
-// enroll_biometric_unlock below): a SECOND PGP identity, alongside "device"
-// (password, unchanged), whose private key is protected by a hardware-sealed
-// random secret rather than a human password. The vault (`DEVICE_VAULT_FILE`) is
-// then encrypted for both identities at once (see
-// `pgp_engine::encrypt_share_multi`): either private key decrypts it on its own.
-const DEVICE_BIOMETRIC_PUBKEY_FILE: &str = "device_biometric_pubkey.asc";
-const DEVICE_BIOMETRIC_PRIVKEY_FILE: &str = "device_biometric_privkey.asc";
+// enroll_biometric_unlock below): a path IN ADDITION to the password. A second
+// vault holds the master entropy under the random secret that the TPM seals
+// (`DEVICE_BIOMETRIC_SEALED_SECRET_FILE`) and only releases after a Windows Hello
+// check.
+const DEVICE_BIOMETRIC_VAULT_FILE: &str = "device_vault_biometric.bin";
 const DEVICE_BIOMETRIC_SEALED_SECRET_FILE: &str = "device_biometric_sealed_secret.bin";
 const DEVICE_BIOMETRIC_KEY_META_FILE: &str = "device_biometric_key_meta.json";
+// Enrollments from 2.20.2 or older: a second OpenPGP identity, "device_biometric",
+// whose private key had the sealed secret as its passphrase, and for which
+// `DEVICE_VAULT_FILE` was encrypted too. Still read; replaced by the biometric
+// vault at the first Windows Hello unlock, then deleted (see
+// `finish_biometric_upgrade`).
+const DEVICE_BIOMETRIC_PUBKEY_FILE: &str = "device_biometric_pubkey.asc";
+const DEVICE_BIOMETRIC_PRIVKEY_FILE: &str = "device_biometric_privkey.asc";
+// A wallet whose password path was converted while Windows Hello had not been used
+// since: the master entropy as an OpenPGP message for "device_biometric" alone, so
+// that Windows Hello keeps working until its own conversion.
+const LEGACY_BIOMETRIC_VAULT_FILE: &str = "device_vault_biometric.asc";
 
 const UNLOCK_ATTEMPTS_FILE: &str = "unlock_attempts.json";
 /// Number of consecutive failures tolerated before a delay starts applying.
@@ -870,9 +897,8 @@ fn with_device_privkey_path_in<T>(
 
 /// A wallet created before the move to the OS vault (2026-09-25): its "device"
 /// private key had stayed in a file, and nothing moved it (seen on a real wallet).
-/// Called after a SUCCESSFUL unlock (the file is then known to be good): the key is
-/// written to the OS vault, read back and compared, and only then is the file
-/// deleted. One copy at a time: if the file cannot be deleted, the vault entry is
+/// Called after a SUCCESSFUL unlock: the key is written to the OS vault, read back
+/// and compared, and only then is the file deleted. One copy at a time: if the file cannot be deleted, the vault entry is
 /// removed and the migration will be retried at the next unlock. No effect if the
 /// key is already in the vault or if the vault is unavailable; a failure always
 /// leaves the wallet in its previous state.
@@ -918,6 +944,228 @@ fn remove_device_privkey(data_dir: &Path) -> Result<()> {
             .context("suppression du fichier de clé privée de l'appareil impossible")?;
     }
     Ok(())
+}
+
+// --- The device vault (see `vault.rs`) and its device secret --------------------
+
+/// Deletes `path`; absent is already done.
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Stores a new device secret: in the OS credential store, read back and compared;
+/// in a file next to the vault ONLY when the store is unavailable (creating,
+/// restoring or converting a wallet is never blocked because of it, the same rule
+/// as `write_device_privkey`). That file is no better hidden than the vault: the
+/// password, stretched with Argon2id, is then what protects the master entropy.
+fn write_device_vault_secret(
+    data_dir: &Path,
+    store: &dyn secure_storage::KeyStore,
+    secret: &[u8; vault::SECRET_KEY_LEN],
+) -> Result<()> {
+    let username = secure_storage::vault_secret_username(data_dir);
+    let text = Zeroizing::new(hex::encode(secret));
+    let file = data_dir.join(DEVICE_VAULT_SECRET_FILE);
+    let stored = store.write(&username, &text).is_ok()
+        && matches!(store.read(&username), Ok(Some(read)) if read.as_str() == text.as_str());
+    if stored {
+        // One copy at a time. A file that cannot be deleted only holds an older
+        // secret: readers try the store's first (see `read_device_vault_secrets`).
+        let _ = std::fs::remove_file(&file);
+        return Ok(());
+    }
+    // An entry left by an earlier vault would otherwise be tried first, for nothing.
+    let _ = store.remove(&username);
+    crate::durable::write_synced(&file, text.as_bytes())
+        .context("écriture du secret de l'appareil impossible (coffre OS indisponible)")
+}
+
+/// The device secrets to try: the OS credential store's, then the fallback file's.
+/// One in practice. Both only when a store failure left an older copy behind, which
+/// is why a reader tries each of them rather than trusting the first (see
+/// `open_password_vault`): a stale entry must never lock the user out of a vault
+/// whose real secret is right there.
+///
+/// `KeyMaterialUnavailable` when there is none: like a private key that cannot be
+/// reached, never a wrong password.
+fn read_device_vault_secrets(
+    data_dir: &Path,
+    store: &dyn secure_storage::KeyStore,
+) -> Result<Vec<Zeroizing<[u8; vault::SECRET_KEY_LEN]>>> {
+    fn decode(text: &str) -> Option<Zeroizing<[u8; vault::SECRET_KEY_LEN]>> {
+        let mut secret = Zeroizing::new([0u8; vault::SECRET_KEY_LEN]);
+        hex::decode_to_slice(text.trim(), secret.as_mut_slice()).ok()?;
+        Some(secret)
+    }
+    let username = secure_storage::vault_secret_username(data_dir);
+    let from_store = store.read(&username);
+    let mut secrets: Vec<Zeroizing<[u8; vault::SECRET_KEY_LEN]>> = Vec::new();
+    if let Ok(Some(text)) = &from_store {
+        secrets.extend(decode(text));
+    }
+    if let Ok(text) =
+        std::fs::read_to_string(data_dir.join(DEVICE_VAULT_SECRET_FILE)).map(Zeroizing::new)
+    {
+        if let Some(secret) = decode(&text) {
+            if !secrets
+                .iter()
+                .any(|known| known.as_slice() == secret.as_slice())
+            {
+                secrets.push(secret);
+            }
+        }
+    }
+    if secrets.is_empty() {
+        let detail = match &from_store {
+            Err(e) => format!(" (coffre OS : {e:#})"),
+            _ => String::new(),
+        };
+        return Err(anyhow::Error::new(KeyMaterialUnavailable(format!(
+            "secret de l'appareil introuvable (ni coffre OS, ni fichier){detail}"
+        ))));
+    }
+    Ok(secrets)
+}
+
+/// Deletes the device secret wherever it lives (OS credential store and file).
+/// Best-effort on the store, an error if the file exists but cannot be deleted,
+/// like `remove_device_privkey`.
+fn remove_device_vault_secret(data_dir: &Path) -> Result<()> {
+    let _ = active_key_store().remove(&secure_storage::vault_secret_username(data_dir));
+    remove_if_present(&data_dir.join(DEVICE_VAULT_SECRET_FILE))
+        .context("suppression du fichier du secret de l'appareil impossible")
+}
+
+/// Opens a password vault with each device secret known (see
+/// `read_device_vault_secrets`).
+fn open_password_vault(
+    data_dir: &Path,
+    store: &dyn secure_storage::KeyStore,
+    file: &[u8],
+    device_password: &str,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let mut failure = None;
+    for secret in &read_device_vault_secrets(data_dir, store)? {
+        match vault::open_password(file, device_password, secret) {
+            Ok(master_entropy) => return Ok(master_entropy),
+            Err(e) => failure = Some(e),
+        }
+    }
+    Err(failure.unwrap_or_else(|| anyhow::anyhow!(vault::WRONG_PASSWORD)))
+}
+
+/// Writes the password vault of `master_entropy`, with a NEW device secret. Only
+/// for a wallet that has no password vault yet (conversion) or whose vault is being
+/// replaced (creation, restore): the device secret of an existing vault is
+/// overwritten.
+///
+/// The vault only takes its name once the secret, read back from where it was
+/// stored, opens it. A crash before that leaves the previous state (see `durable`).
+fn write_password_vault(
+    data_dir: &Path,
+    store: &dyn secure_storage::KeyStore,
+    master_entropy: &[u8],
+    device_password: &str,
+) -> Result<()> {
+    let secret = vault::new_device_secret()?;
+    let file = vault::seal_password(master_entropy, device_password, &secret)?;
+    write_device_vault_secret(data_dir, store, &secret)?;
+    let reopened = open_password_vault(data_dir, store, &file, device_password)
+        .context("vérification du nouveau coffre de l'appareil")?;
+    anyhow::ensure!(
+        reopened.as_slice() == master_entropy,
+        "vérification du nouveau coffre de l'appareil : contenu différent"
+    );
+    let path = data_dir.join(DEVICE_PASSWORD_VAULT_FILE);
+    crate::durable::replace(&path, &path.with_extension("bin.tmp"), &file)
+        .context("écriture du coffre de l'appareil")
+}
+
+/// What the device password opens: the password vault, or the OpenPGP vault of a
+/// wallet from 2.20.2 or older that has not been converted yet.
+enum PasswordPath {
+    Vault(Vec<u8>),
+    Legacy(Vec<u8>),
+}
+
+/// The password vault whenever there is one: an OpenPGP vault left next to it (a
+/// conversion interrupted before its last step) is never read again.
+fn read_password_path(data_dir: &Path) -> Result<PasswordPath> {
+    match std::fs::read(data_dir.join(DEVICE_PASSWORD_VAULT_FILE)) {
+        Ok(file) => Ok(PasswordPath::Vault(file)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::read(data_dir.join(DEVICE_VAULT_FILE))
+                .map(PasswordPath::Legacy)
+                .context("coffre local introuvable")
+        }
+        Err(e) => Err(e).context("lecture du coffre de l'appareil"),
+    }
+}
+
+/// After a successful unlock with the password: brings a wallet from 2.20.2 or older
+/// to the password vault, then deletes its OpenPGP vault. Nothing to do, and two
+/// file lookups, for a wallet already converted.
+///
+/// Each step leaves a state that unlocks, and the function picks up where an
+/// earlier call stopped:
+/// 1. the password vault is written and verified (`write_password_vault`);
+/// 2. if Windows Hello is enabled and not converted yet, the master entropy is kept
+///    for its identity alone (`keep_legacy_biometric_path`);
+/// 3. the OpenPGP vault is deleted.
+///
+/// The caller treats a failure as "later": the wallet is unlocked either way.
+fn finish_password_upgrade(
+    data_dir: &Path,
+    store: &dyn secure_storage::KeyStore,
+    master_entropy: &[u8],
+    device_password: &str,
+) -> Result<()> {
+    if !data_dir.join(DEVICE_PASSWORD_VAULT_FILE).exists() {
+        write_password_vault(data_dir, store, master_entropy, device_password)?;
+    }
+    let legacy = data_dir.join(DEVICE_VAULT_FILE);
+    if legacy.exists() {
+        keep_legacy_biometric_path(data_dir, master_entropy)?;
+        remove_if_present(&legacy).context("suppression de l'ancien coffre impossible")?;
+    }
+    Ok(())
+}
+
+/// Windows Hello was enabled up to 2.20.2 and has not been used since: the secret
+/// that would open a biometric vault is sealed in the TPM, out of reach without a
+/// Windows Hello check, so that path cannot be converted here. Rather than asking
+/// the user to enable Windows Hello again, the master entropy is written once more
+/// as an OpenPGP message for the "device_biometric" identity ALONE. The next
+/// Windows Hello unlock converts it and deletes it (`finish_biometric_upgrade`).
+///
+/// Until then that one file keeps the weakness the conversion removes, for whoever
+/// also copies the identity's key file.
+fn keep_legacy_biometric_path(data_dir: &Path, master_entropy: &[u8]) -> Result<()> {
+    let kept = data_dir.join(LEGACY_BIOMETRIC_VAULT_FILE);
+    if !biometric_unlock_enrolled(data_dir)
+        || data_dir.join(DEVICE_BIOMETRIC_VAULT_FILE).exists()
+        || kept.exists()
+    {
+        return Ok(());
+    }
+    // The private key file holds the certificate too: enough to encrypt for it if the
+    // public key file is gone. Neither left: that enrollment could not unlock anyway.
+    let Ok(certificate) = std::fs::read(data_dir.join(DEVICE_BIOMETRIC_PUBKEY_FILE))
+        .or_else(|_| std::fs::read(data_dir.join(DEVICE_BIOMETRIC_PRIVKEY_FILE)))
+    else {
+        return Ok(());
+    };
+    let message = encrypt_with_armored_pubkey(
+        master_entropy,
+        &data_dir.join("tmp_device_biometric_pub.asc"),
+        &certificate,
+        None,
+    )?;
+    crate::durable::replace(&kept, &kept.with_extension("asc.tmp"), &message)
+        .context("écriture du coffre Windows Hello en attente de conversion")
 }
 
 /// Minimum length of a new device password, in characters.
@@ -1000,7 +1248,7 @@ pub fn create_wallet(data_dir: &Path, device_password: &str) -> Result<CreateWal
     // shortly before now (see `wallet_birthday`).
     wallet_birthday::record_created(data_dir)?;
 
-    // 1. The device's local vault.
+    // 1. The device's OpenPGP identity (certificate and messages), then its vault.
     let (device_pub, device_priv) = generate_pgp_identity("device", device_password)?;
     // Found during an independent audit (not just `cargo test`): unlike the entropy,
     // the seed and the passwords, the PGP private key freshly generated here was never
@@ -1010,13 +1258,12 @@ pub fn create_wallet(data_dir: &Path, device_password: &str) -> Result<CreateWal
     let device_priv = Zeroizing::new(device_priv);
     std::fs::write(data_dir.join(DEVICE_PUBKEY_FILE), &device_pub)?;
     write_device_privkey(data_dir, &device_priv)?;
-    let vault = encrypt_with_armored_pubkey(
+    write_password_vault(
+        data_dir,
+        active_key_store(),
         &master_entropy,
-        &data_dir.join("tmp_device_pub.asc"),
-        &device_pub,
-        None,
+        device_password,
     )?;
-    std::fs::write(data_dir.join(DEVICE_VAULT_FILE), &vault)?;
     // A leftover failure counter (e.g. a file left behind by a `reset_wallet` that
     // partly failed, or manual file tampering) must never make a freshly created vault
     // start out "on hold".
@@ -1186,12 +1433,10 @@ pub fn restore_wallet(
 /// replaces the device's "device" identity (unlike `create_wallet`, it does not
 /// even require that no vault exists; see its own docs, this is the "original
 /// device lost" scenario) WITHOUT ever invalidating an existing biometric
-/// enrollment, which refers to the OLD "device" identity. The new
-/// `device_vault.asc` is only encrypted for the new identity, never for the old
-/// "device_biometric" one, so a biometric unlock after restoring would fail
-/// cleanly, but would still show as enabled (`biometric_unlock_enrolled` only
-/// checks that the files exist) and would leave the old device's TPM key orphaned
-/// forever.
+/// enrollment, which belongs to the OLD wallet. A biometric unlock after restoring
+/// would fail cleanly, but would still show as enabled (`biometric_unlock_enrolled`
+/// only checks that the files exist) and would leave the old device's TPM key
+/// orphaned forever.
 fn restore_wallet_with(
     data_dir: &Path,
     new_device_password: &str,
@@ -1219,31 +1464,29 @@ fn restore_wallet_with(
     // the recovered seed if the user recreates them with the same indexes.
     save_profiles(data_dir, std::slice::from_ref(&default_profile))?;
 
+    // Any biometric enrollment belonged to the OLD wallet (see this function's docs):
+    // removed BEFORE the new vault is written, so that no interruption can leave it
+    // next to the new wallet. Best-effort, like the equivalent cleanup in
+    // `disable_biometric_unlock_with`.
+    try_remove_existing_biometric_enrollment(data_dir, sealer);
+    for file in BIOMETRIC_FILES {
+        let _ = std::fs::remove_file(data_dir.join(file));
+    }
+
     let (device_pub, device_priv) = generate_pgp_identity("device", new_device_password)?;
     let device_priv = Zeroizing::new(device_priv); // see the equivalent comment in create_wallet
     std::fs::write(data_dir.join(DEVICE_PUBKEY_FILE), &device_pub)?;
     write_device_privkey(data_dir, &device_priv)?;
-    let vault = encrypt_with_armored_pubkey(
+    write_password_vault(
+        data_dir,
+        active_key_store(),
         &recovered,
-        &data_dir.join("tmp_device_pub.asc"),
-        &device_pub,
-        None,
+        new_device_password,
     )?;
-    std::fs::write(data_dir.join(DEVICE_VAULT_FILE), &vault)?;
-
-    // Any biometric enrollment referred to the OLD "device" identity: it can never be
-    // valid again once `device_vault.asc` has been replaced above (see this function's
-    // docs). Best-effort, like the equivalent cleanup in
-    // `disable_biometric_unlock_with`.
-    try_remove_existing_biometric_enrollment(data_dir, sealer);
-    for file in [
-        DEVICE_BIOMETRIC_PUBKEY_FILE,
-        DEVICE_BIOMETRIC_PRIVKEY_FILE,
-        DEVICE_BIOMETRIC_SEALED_SECRET_FILE,
-        DEVICE_BIOMETRIC_KEY_META_FILE,
-    ] {
-        let _ = std::fs::remove_file(data_dir.join(file));
-    }
+    // The OpenPGP vault of the old wallet, if it had never been converted: the old
+    // password must not open anything here any more.
+    remove_if_present(&data_dir.join(DEVICE_VAULT_FILE))
+        .context("suppression de l'ancien coffre impossible")?;
 
     // Proving possession of 2 backup shares is a far stronger proof of identity than a
     // password; any anti-brute-force lock built up on the old password (before the
@@ -1305,8 +1548,10 @@ fn remove_with_retry(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// `true` when this device holds a wallet: its password vault, or the OpenPGP vault
+/// of a wallet from 2.20.2 or older that has not been converted yet.
 pub fn device_vault_exists(data_dir: &Path) -> bool {
-    data_dir.join(DEVICE_VAULT_FILE).exists()
+    data_dir.join(DEVICE_PASSWORD_VAULT_FILE).exists() || data_dir.join(DEVICE_VAULT_FILE).exists()
 }
 
 /// Reads the device's public key (certificate) for display/sharing: used by the
@@ -1329,11 +1574,12 @@ pub fn read_device_pubkey_armored(data_dir: &Path) -> Result<String> {
 /// door, with unlimited attempts, for guessing THAT password, making the lock
 /// already in place on `unlock_wallet`/`send_*` useless.
 ///
-/// The key that decrypts these messages is ALSO the one that decrypts the vault:
-/// the contents of `device_vault.asc`, pasted here as a "message", would give back
-/// the master entropy. Until audit round 22, the only protection was that 32 random
-/// bytes almost never form valid UTF-8 text: a probability, not a guarantee. It is
-/// now refused explicitly.
+/// Up to 2.20.2 the key that decrypts these messages was ALSO the one that decrypted
+/// the vault: the contents of `device_vault.asc`, pasted here as a "message", would
+/// give back the master entropy. Until audit round 22, the only protection was that
+/// 32 random bytes almost never form valid UTF-8 text: a probability, not a
+/// guarantee. It is refused explicitly, and the refusal stays for a copy of such a
+/// vault made before its conversion (see `finish_password_upgrade`).
 pub fn decrypt_incoming_message(
     data_dir: &Path,
     device_password: &str,
@@ -1377,12 +1623,12 @@ fn reset_wallet_with(data_dir: &Path, sealer: &dyn SecretSealer) -> Result<()> {
     try_remove_existing_biometric_enrollment(data_dir, sealer);
     for file in [
         DEVICE_PUBKEY_FILE,
+        DEVICE_PASSWORD_VAULT_FILE,
         DEVICE_VAULT_FILE,
-        DEVICE_BIOMETRIC_PUBKEY_FILE,
-        DEVICE_BIOMETRIC_PRIVKEY_FILE,
-        DEVICE_BIOMETRIC_SEALED_SECRET_FILE,
-        DEVICE_BIOMETRIC_KEY_META_FILE,
-    ] {
+    ]
+    .into_iter()
+    .chain(BIOMETRIC_FILES)
+    {
         let path = data_dir.join(file);
         if path.exists() {
             std::fs::remove_file(&path)
@@ -1390,6 +1636,7 @@ fn reset_wallet_with(data_dir: &Path, sealer: &dyn SecretSealer) -> Result<()> {
         }
     }
     remove_device_privkey(data_dir)?;
+    remove_device_vault_secret(data_dir)?;
     // Best-effort: a new vault must start with a clean failure counter.
     reset_unlock_attempts(data_dir);
     Ok(())
@@ -1417,21 +1664,33 @@ fn unlock_seed(data_dir: &Path, device_password: &str) -> Result<Zeroizing<Vec<u
 
     // The lock only counts wrong passwords, not a missing vault (otherwise querying a
     // device with no wallet would build up an artificial counter).
-    let vault =
-        std::fs::read(data_dir.join(DEVICE_VAULT_FILE)).context("coffre local introuvable")?;
+    let path = read_password_path(data_dir)?;
     enforce_unlock_lockout(data_dir)?;
-    let result = with_device_privkey_path(data_dir, |privkey_path| {
-        pgp_engine::decrypt_share(&vault, privkey_path, device_password)
-    });
+    let result = match &path {
+        PasswordPath::Vault(file) => {
+            open_password_vault(data_dir, active_key_store(), file, device_password)
+        }
+        PasswordPath::Legacy(message) => with_device_privkey_path(data_dir, |privkey_path| {
+            pgp_engine::decrypt_share(message, privkey_path, device_password)
+        })
+        .map(Zeroizing::new),
+    };
     match result {
         Ok(seed) => {
             reset_unlock_attempts(data_dir);
             migrate_device_privkey_to_store(data_dir, active_key_store());
-            Ok(Zeroizing::new(seed))
+            // A wallet from 2.20.2 or older moves to the password vault here, where the
+            // password is known. Never blocks the unlock: retried at the next one.
+            if let Err(e) =
+                finish_password_upgrade(data_dir, active_key_store(), &seed, device_password)
+            {
+                eprintln!("coffre : conversion reportée au prochain déverrouillage ({e:#})");
+            }
+            Ok(seed)
         }
         Err(e) => {
             // Only a real decryption failure (wrong password) counts: an unreachable private
-            // key is not a password attempt, see `KeyMaterialUnavailable`.
+            // key or device secret is not a password attempt, see `KeyMaterialUnavailable`.
             if !is_key_material_unavailable(&e) {
                 record_unlock_failure(data_dir);
             }
@@ -1531,13 +1790,29 @@ fn try_remove_existing_biometric_enrollment(data_dir: &Path, sealer: &dyn Secret
     }
 }
 
+/// Every file of the Windows Hello path, current and from 2.20.2 or older.
+const BIOMETRIC_FILES: [&str; 6] = [
+    DEVICE_BIOMETRIC_VAULT_FILE,
+    LEGACY_BIOMETRIC_VAULT_FILE,
+    DEVICE_BIOMETRIC_PUBKEY_FILE,
+    DEVICE_BIOMETRIC_PRIVKEY_FILE,
+    DEVICE_BIOMETRIC_SEALED_SECRET_FILE,
+    DEVICE_BIOMETRIC_KEY_META_FILE,
+];
+
+/// The secret Windows Hello seals, as the key of a biometric vault.
+fn biometric_vault_key(secret: &[u8]) -> Result<&[u8; vault::SECRET_KEY_LEN]> {
+    secret
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("secret biométrique de taille inattendue"))
+}
+
 /// Enables biometric unlock IN ADDITION to the existing password, never instead of
-/// it: re-encrypts `device_vault.asc` for TWO recipients (the existing "device"
-/// identity, unchanged, + a new "device_biometric" identity whose passphrase is a
-/// random 256-bit secret sealed by the TPM, see `windows_hello::enroll`). Requires
-/// the device's current password (same anti-brute-force lock as the other sensitive
-/// actions, through `unlock_seed`): enabling this second path is a security action,
-/// not just a convenience.
+/// it: writes a second vault, the biometric one (see `vault.rs`), under a random
+/// 256-bit secret sealed by the TPM (see `windows_hello::enroll`). The password
+/// vault is not touched. Requires the device's current password (same
+/// anti-brute-force lock as the other sensitive actions, through `unlock_seed`):
+/// enabling this second path is a security action, not just a convenience.
 ///
 /// Re-enrolling when an enrollment already exists replaces it cleanly (the old TPM
 /// key is deleted best-effort) rather than requiring a prior
@@ -1558,10 +1833,6 @@ fn enroll_biometric_unlock_with(
     try_remove_existing_biometric_enrollment(data_dir, sealer);
 
     let secret = Zeroizing::new(entropy::generate_master_entropy());
-    let biometric_passphrase = Zeroizing::new(hex::encode(&secret[..]));
-    let (bio_pub, bio_priv) = generate_pgp_identity("device_biometric", &biometric_passphrase)?;
-    let bio_priv = Zeroizing::new(bio_priv); // see the equivalent comment in create_wallet
-
     let (key_name, sealed_blob) = sealer.enroll(&secret)?;
 
     // From here on, the TPM key really exists (see `windows_hello::enroll`). If a
@@ -1569,15 +1840,7 @@ fn enroll_biometric_unlock_with(
     // (`DEVICE_BIOMETRIC_KEY_META_FILE`) that would let it be found later: without
     // this explicit cleanup, it would stay orphaned in the TPM forever, invisible to
     // `try_remove_existing_biometric_enrollment` on a future attempt.
-    let result = finish_enroll(
-        data_dir,
-        device_password,
-        &master_entropy,
-        &bio_pub,
-        &bio_priv,
-        &key_name,
-        &sealed_blob,
-    );
+    let result = finish_enroll(data_dir, &master_entropy, &secret, &key_name, &sealed_blob);
     if result.is_err() {
         let _ = sealer.remove(&key_name);
     }
@@ -1586,33 +1849,25 @@ fn enroll_biometric_unlock_with(
 
 fn finish_enroll(
     data_dir: &Path,
-    device_password: &str,
     master_entropy: &[u8],
-    bio_pub: &[u8],
-    bio_priv: &[u8],
+    secret: &[u8],
     key_name: &str,
     sealed_blob: &[u8],
 ) -> Result<()> {
-    let device_pub = std::fs::read(data_dir.join(DEVICE_PUBKEY_FILE))
-        .context("lecture de la clé publique de l'appareil")?;
-    let new_vault = pgp_engine::encrypt_share_multi(master_entropy, &[&device_pub, bio_pub])?;
-
-    // Write-verify-rename: the existing password must be able to decrypt the NEW vault
-    // before the old one is ever overwritten. Otherwise, a malformed new vault would
-    // break the only unlock path that existed before this call.
-    let tmp_vault_path = data_dir.join("tmp_device_vault_new.asc");
+    let key = biometric_vault_key(secret)?;
+    let new_vault = vault::seal_biometric(master_entropy, key)?;
+    // Write-verify-rename: the new vault must open with the secret just sealed before
+    // it replaces the one of an earlier enrollment.
+    anyhow::ensure!(
+        vault::open_biometric(&new_vault, key)?.as_slice() == master_entropy,
+        "vérification du coffre Windows Hello : contenu différent, activation annulée"
+    );
+    let vault_path = data_dir.join(DEVICE_BIOMETRIC_VAULT_FILE);
+    let tmp_vault_path = vault_path.with_extension("bin.tmp");
     // Flushed to the disk: this file takes the vault's name below (see `durable`).
     crate::durable::write_synced(&tmp_vault_path, &new_vault)?;
     let _guard = TempFileGuard(&tmp_vault_path);
-    with_device_privkey_path(data_dir, |privkey_path| pgp_engine::decrypt_share(&new_vault, privkey_path, device_password))
-        .context("vérification post-ré-chiffrement du coffre : le mot de passe existant ne fonctionne plus, activation annulée")?;
 
-    std::fs::write(data_dir.join(DEVICE_BIOMETRIC_PUBKEY_FILE), bio_pub)?;
-    std::fs::write(data_dir.join(DEVICE_BIOMETRIC_PRIVKEY_FILE), bio_priv)?;
-    std::fs::write(
-        data_dir.join(DEVICE_BIOMETRIC_SEALED_SECRET_FILE),
-        sealed_blob,
-    )?;
     let created_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -1625,15 +1880,38 @@ fn finish_enroll(
         data_dir.join(DEVICE_BIOMETRIC_KEY_META_FILE),
         serde_json::to_string(&meta)?,
     )?;
-    std::fs::rename(&tmp_vault_path, data_dir.join(DEVICE_VAULT_FILE))?; // last step, atomic
+    std::fs::rename(&tmp_vault_path, &vault_path)?; // atomic
+
+    // Last: this file is what shows Windows Hello as enabled
+    // (`biometric_unlock_enrolled`), so a failure above never leaves it shown as
+    // enabled for the first time with nothing behind it.
+    std::fs::write(
+        data_dir.join(DEVICE_BIOMETRIC_SEALED_SECRET_FILE),
+        sealed_blob,
+    )?;
+    // What an enrollment from 2.20.2 or older left. Best-effort: the new enrollment is
+    // complete, and the next Windows Hello unlock deletes them again.
+    remove_legacy_biometric_files(data_dir);
     reset_biometric_unlock_attempts(data_dir);
     Ok(())
 }
 
-/// Disables biometric unlock: goes back to a vault protected by the password alone
-/// (as before it was ever enabled), deletes the TPM key (best-effort) and the
-/// biometric files. Requires the device password, never the biometrics themselves,
-/// to disable it.
+/// The OpenPGP side of a Windows Hello enrollment from 2.20.2 or older: the vault
+/// kept for it alone and the two key files of its identity. Without the key files,
+/// nothing can read the part of `DEVICE_VAULT_FILE` that was encrypted for it.
+fn remove_legacy_biometric_files(data_dir: &Path) {
+    for file in [
+        LEGACY_BIOMETRIC_VAULT_FILE,
+        DEVICE_BIOMETRIC_PUBKEY_FILE,
+        DEVICE_BIOMETRIC_PRIVKEY_FILE,
+    ] {
+        let _ = std::fs::remove_file(data_dir.join(file));
+    }
+}
+
+/// Disables biometric unlock: deletes the biometric vault, the TPM key
+/// (best-effort) and the other biometric files. The password vault is not touched.
+/// Requires the device password, never the biometrics themselves, to disable it.
 pub fn disable_biometric_unlock(data_dir: &Path, device_password: &str) -> Result<()> {
     disable_biometric_unlock_with(data_dir, device_password, &WindowsHelloSealer)
 }
@@ -1643,30 +1921,21 @@ fn disable_biometric_unlock_with(
     device_password: &str,
     sealer: &dyn SecretSealer,
 ) -> Result<()> {
-    let master_entropy = unlock_seed(data_dir, device_password)?;
-    let _entropy_lock = memory_guard::lock(&master_entropy);
+    // Proves the password. For a wallet from 2.20.2 or older this is also where the
+    // password path leaves the OpenPGP vault (see `unlock_seed`).
+    drop(unlock_seed(data_dir, device_password)?);
 
-    let device_pub = std::fs::read(data_dir.join(DEVICE_PUBKEY_FILE))
-        .context("lecture de la clé publique de l'appareil")?;
-    let tmp_pub_path = data_dir.join("tmp_device_pub_disable.asc");
-    let new_vault = encrypt_with_armored_pubkey(&master_entropy, &tmp_pub_path, &device_pub, None)?;
-
-    let tmp_vault_path = data_dir.join("tmp_device_vault_disable.asc");
-    crate::durable::write_synced(&tmp_vault_path, &new_vault)?;
-    let _guard = TempFileGuard(&tmp_vault_path);
-    with_device_privkey_path(data_dir, |privkey_path| pgp_engine::decrypt_share(&new_vault, privkey_path, device_password))
-        .context("vérification post-ré-chiffrement du coffre : le mot de passe existant ne fonctionne plus, désactivation annulée")?;
-    std::fs::rename(&tmp_vault_path, data_dir.join(DEVICE_VAULT_FILE))?;
-
+    // The vaults of this path first: they are what holds the master entropy. If one
+    // cannot be deleted, nothing else is, and Windows Hello still shows as enabled,
+    // so that the user can try again.
+    for file in [DEVICE_BIOMETRIC_VAULT_FILE, LEGACY_BIOMETRIC_VAULT_FILE] {
+        remove_if_present(&data_dir.join(file))
+            .with_context(|| format!("suppression de {file} impossible"))?;
+    }
     if let Ok(meta) = read_biometric_meta(data_dir) {
         let _ = sealer.remove(&meta.key_name);
     }
-    for file in [
-        DEVICE_BIOMETRIC_PUBKEY_FILE,
-        DEVICE_BIOMETRIC_PRIVKEY_FILE,
-        DEVICE_BIOMETRIC_SEALED_SECRET_FILE,
-        DEVICE_BIOMETRIC_KEY_META_FILE,
-    ] {
+    for file in BIOMETRIC_FILES {
         let _ = std::fs::remove_file(data_dir.join(file));
     }
     reset_biometric_unlock_attempts(data_dir);
@@ -1678,13 +1947,61 @@ fn disable_biometric_unlock_with(
 /// so one never waits on the other.
 static BIOMETRIC_UNLOCK_MUTEX: Mutex<()> = Mutex::new(());
 
+/// What Windows Hello opens: the biometric vault, or for an enrollment made up to
+/// 2.20.2 an OpenPGP message for the "device_biometric" identity.
+enum BiometricPath {
+    Vault(Vec<u8>),
+    Legacy(Vec<u8>),
+}
+
+/// The biometric vault whenever there is one; then the OpenPGP vault kept for
+/// Windows Hello alone (`keep_legacy_biometric_path`); then the OpenPGP vault of a
+/// wallet whose password path has not been converted either.
+fn read_biometric_path(data_dir: &Path) -> Result<BiometricPath> {
+    let read = |file: &str| match std::fs::read(data_dir.join(file)) {
+        Ok(content) => Ok(Some(content)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("lecture de {file}")),
+    };
+    if let Some(file) = read(DEVICE_BIOMETRIC_VAULT_FILE)? {
+        return Ok(BiometricPath::Vault(file));
+    }
+    if let Some(message) = read(LEGACY_BIOMETRIC_VAULT_FILE)? {
+        return Ok(BiometricPath::Legacy(message));
+    }
+    read(DEVICE_VAULT_FILE)?
+        .map(BiometricPath::Legacy)
+        .context("coffre local introuvable")
+}
+
+/// After a successful Windows Hello unlock: brings an enrollment from 2.20.2 or older
+/// to the biometric vault, with the secret the TPM just released, then deletes its
+/// OpenPGP files. No new Windows Hello prompt and no new TPM key. Nothing to do,
+/// and a few file lookups, for an enrollment already converted.
+///
+/// The caller treats a failure as "later": the wallet is unlocked either way.
+fn finish_biometric_upgrade(data_dir: &Path, master_entropy: &[u8], secret: &[u8]) -> Result<()> {
+    let vault_path = data_dir.join(DEVICE_BIOMETRIC_VAULT_FILE);
+    if !vault_path.exists() {
+        let key = biometric_vault_key(secret)?;
+        let file = vault::seal_biometric(master_entropy, key)?;
+        anyhow::ensure!(
+            vault::open_biometric(&file, key)?.as_slice() == master_entropy,
+            "vérification du coffre Windows Hello : contenu différent"
+        );
+        crate::durable::replace(&vault_path, &vault_path.with_extension("bin.tmp"), &file)
+            .context("écriture du coffre Windows Hello")?;
+    }
+    remove_legacy_biometric_files(data_dir);
+    Ok(())
+}
+
 fn unlock_seed_biometric(data_dir: &Path, sealer: &dyn SecretSealer) -> Result<Zeroizing<Vec<u8>>> {
     let _serialize = BIOMETRIC_UNLOCK_MUTEX
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    let vault =
-        std::fs::read(data_dir.join(DEVICE_VAULT_FILE)).context("coffre local introuvable")?;
+    let path = read_biometric_path(data_dir)?;
     enforce_biometric_unlock_lockout(data_dir)?;
     let meta = read_biometric_meta(data_dir)?;
     let sealed_blob = std::fs::read(data_dir.join(DEVICE_BIOMETRIC_SEALED_SECRET_FILE))
@@ -1702,12 +2019,25 @@ fn unlock_seed_biometric(data_dir: &Path, sealer: &dyn SecretSealer) -> Result<Z
             return Err(e);
         }
     };
-    let passphrase = Zeroizing::new(hex::encode(&secret[..]));
-    let privkey_path = data_dir.join(DEVICE_BIOMETRIC_PRIVKEY_FILE);
-    match pgp_engine::decrypt_share(&vault, &privkey_path.to_string_lossy(), &passphrase) {
+    let result = match &path {
+        BiometricPath::Vault(file) => {
+            biometric_vault_key(&secret).and_then(|key| vault::open_biometric(file, key))
+        }
+        BiometricPath::Legacy(message) => {
+            let passphrase = Zeroizing::new(hex::encode(&secret[..]));
+            let privkey_path = data_dir.join(DEVICE_BIOMETRIC_PRIVKEY_FILE);
+            pgp_engine::decrypt_share(message, &privkey_path.to_string_lossy(), &passphrase)
+                .map(Zeroizing::new)
+        }
+    };
+    match result {
         Ok(seed) => {
             reset_biometric_unlock_attempts(data_dir);
-            Ok(Zeroizing::new(seed))
+            // Never blocks the unlock: retried at the next one.
+            if let Err(e) = finish_biometric_upgrade(data_dir, &seed, &secret) {
+                eprintln!("coffre Windows Hello : conversion reportée ({e:#})");
+            }
+            Ok(seed)
         }
         Err(e) => {
             record_biometric_unlock_failure(data_dir);
@@ -8462,7 +8792,7 @@ mod tests {
         assert!(!dir.exists());
 
         let created = create_wallet(&dir, "un mot de passe de test bien assez long").unwrap();
-        let vault = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+        let vault = std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap();
         let [b1, b2, _] = &created.backups[..] else {
             panic!("3 parts attendues")
         };
@@ -8476,7 +8806,10 @@ mod tests {
         assert!(refused
             .err()
             .is_some_and(|e| e.to_string().contains("trop court")));
-        assert_eq!(std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap(), vault);
+        assert_eq!(
+            std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap(),
+            vault
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8970,8 +9303,8 @@ mod tests {
     // --- Biometric unlock --------------------------------------------------
     //
     // `FakeSealer` does NO real sealing (the "sealed" blob is the secret in the
-    // clear): what is tested here is the orchestration in api.rs (files, re-encrypting
-    // the vault, anti-brute-force lock), not the NCrypt/TPM cryptography itself; see
+    // clear): what is tested here is the orchestration in api.rs (files, the biometric
+    // vault, anti-brute-force lock), not the NCrypt/TPM cryptography itself; see
     // `windows_hello.rs` and the manual spike for that part, which cannot be
     // automated.
     struct FakeSealer {
@@ -9042,10 +9375,10 @@ mod tests {
         let password = "un mot de passe de test bien assez long";
         create_wallet(&dir, password).expect("création du wallet");
 
-        // Breaks reading the device's public key (deleted) to force a failure AFTER the
+        // A folder where the key's metadata file goes: writing it fails, AFTER the
         // sealer has already "created" its key, the only moment a cleanup is needed (see
         // enroll_biometric_unlock_with).
-        std::fs::remove_file(dir.join(DEVICE_PUBKEY_FILE)).unwrap();
+        std::fs::create_dir(dir.join(DEVICE_BIOMETRIC_KEY_META_FILE)).unwrap();
 
         let sealer = TrackingSealer {
             removed: std::cell::Cell::new(false),
@@ -9055,6 +9388,15 @@ mod tests {
             sealer.removed.get(),
             "la clé du scelleur doit être nettoyée après un échec post-enrôlement"
         );
+        // Nothing of the failed enrollment is left: not shown as enabled, no biometric
+        // vault, no temporary file holding one.
+        assert!(!biometric_unlock_enrolled(&dir));
+        assert!(!dir.join(DEVICE_BIOMETRIC_VAULT_FILE).exists());
+        assert!(!dir
+            .join(DEVICE_BIOMETRIC_VAULT_FILE)
+            .with_extension("bin.tmp")
+            .exists());
+        assert!(unlock_wallet(&dir, password).is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10789,6 +11131,10 @@ mod tests {
     /// Audit round 22: the vault itself, armored and pasted into "decrypt a message"
     /// (same device key), must be refused explicitly, not just by the luck of the UTF-8
     /// check. A real message goes through.
+    ///
+    /// After 2.20.2 only a wallet from before has such a vault, and its conversion
+    /// deletes it. A copy made earlier still decrypts under the device key, which stays
+    /// the key of the messages: the refusal is kept for that copy.
     #[test]
     fn decrypt_incoming_message_refuses_the_wallet_vault_itself() {
         let dir = std::env::temp_dir().join(format!(
@@ -10796,9 +11142,8 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let password = "un mot de passe de test bien assez long";
-        create_wallet(&dir, password).expect("création du wallet");
+        create_legacy_wallet(&dir, password);
 
         let vault = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
         let mut armored = Vec::new();
@@ -10807,12 +11152,18 @@ mod tests {
             std::io::Write::write_all(&mut writer, &vault).unwrap();
             writer.finalize().unwrap();
         }
-        let err = decrypt_incoming_message(&dir, password, std::str::from_utf8(&armored).unwrap())
-            .unwrap_err();
-        assert!(
-            err.to_string().contains("coffre du portefeuille"),
-            "{err:#}"
-        );
+        // Twice: the first call converts the wallet (the OpenPGP vault is deleted from
+        // the device), the second runs on the converted wallet with the earlier copy.
+        for _ in 0..2 {
+            let err =
+                decrypt_incoming_message(&dir, password, std::str::from_utf8(&armored).unwrap())
+                    .unwrap_err();
+            assert!(
+                err.to_string().contains("coffre du portefeuille"),
+                "{err:#}"
+            );
+            assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        }
 
         let pubkey = read_device_pubkey_armored(&dir).unwrap();
         let message = crate::messaging::encrypt_message(&[pubkey], "bonjour").unwrap();
@@ -10915,10 +11266,10 @@ mod tests {
         );
     }
 
-    /// Guard from audit round 20: an unreachable private key (here, removed from the
-    /// vault with no fallback file) must NEVER count as a failed password attempt; even
-    /// with the RIGHT password repeated well past the threshold, the lock must not kick
-    /// in.
+    /// Guard from audit round 20: key material that cannot be reached (here, the
+    /// device secret removed from the OS store with no fallback file) must NEVER count
+    /// as a failed password attempt; even with the RIGHT password repeated well past
+    /// the threshold, the lock must not kick in.
     #[test]
     fn unreachable_key_material_does_not_count_toward_the_password_lockout() {
         let dir = std::env::temp_dir().join(format!(
@@ -10930,10 +11281,10 @@ mod tests {
         let password = "un mot de passe de test bien assez long";
         create_wallet(&dir, password).expect("création du wallet");
         active_key_store()
-            .remove(&secure_storage::entry_username(&dir))
+            .remove(&secure_storage::vault_secret_username(&dir))
             .unwrap();
         assert!(
-            !dir.join(DEVICE_PRIVKEY_FILE).exists(),
+            !dir.join(DEVICE_VAULT_SECRET_FILE).exists(),
             "aucun fichier de repli pour ce test"
         );
 
@@ -11485,7 +11836,7 @@ mod tests {
     }
 
     #[test]
-    fn enroll_biometric_unlock_adds_a_second_recipient_without_breaking_the_existing_password() {
+    fn enroll_biometric_unlock_adds_a_second_vault_without_touching_the_password_vault() {
         let dir =
             std::env::temp_dir().join(format!("pgp_wallet_enroll_bio_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -11493,9 +11844,25 @@ mod tests {
         let password = "un mot de passe de test bien assez long";
         create_wallet(&dir, password).expect("création du wallet");
         let before = initial_addresses_for(&dir, password);
+        let password_vault = std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap();
 
         enroll_biometric_unlock_with(&dir, password, &FakeSealer { fail_enroll: false })
             .expect("activation de la biométrie");
+        assert!(dir.join(DEVICE_BIOMETRIC_VAULT_FILE).exists());
+        assert_eq!(
+            std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap(),
+            password_vault,
+            "l'activation ne réécrit pas le coffre du mot de passe"
+        );
+        // No OpenPGP identity or vault for Windows Hello any more.
+        for file in [
+            DEVICE_VAULT_FILE,
+            LEGACY_BIOMETRIC_VAULT_FILE,
+            DEVICE_BIOMETRIC_PUBKEY_FILE,
+            DEVICE_BIOMETRIC_PRIVKEY_FILE,
+        ] {
+            assert!(!dir.join(file).exists(), "{file} ne devrait pas exister");
+        }
 
         let after = unlock_wallet(&dir, password)
             .expect("le mot de passe doit toujours déverrouiller le coffre");
@@ -11572,7 +11939,7 @@ mod tests {
     }
 
     #[test]
-    fn disable_biometric_unlock_returns_the_vault_to_single_recipient_and_removes_the_four_files() {
+    fn disable_biometric_unlock_removes_the_biometric_vault_and_its_files() {
         let dir = std::env::temp_dir().join(format!(
             "pgp_wallet_bio_disable_test_{}",
             std::process::id()
@@ -11584,22 +11951,23 @@ mod tests {
         enroll_biometric_unlock_with(&dir, password, &FakeSealer { fail_enroll: false })
             .expect("activation de la biométrie");
         assert!(biometric_unlock_enrolled(&dir));
+        let password_vault = std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap();
 
         disable_biometric_unlock_with(&dir, password, &FakeSealer { fail_enroll: false })
             .expect("désactivation de la biométrie");
 
         assert!(!biometric_unlock_enrolled(&dir));
-        for file in [
-            DEVICE_BIOMETRIC_PUBKEY_FILE,
-            DEVICE_BIOMETRIC_PRIVKEY_FILE,
-            DEVICE_BIOMETRIC_SEALED_SECRET_FILE,
-            DEVICE_BIOMETRIC_KEY_META_FILE,
-        ] {
+        for file in BIOMETRIC_FILES {
             assert!(
                 !dir.join(file).exists(),
                 "{file} devrait avoir été supprimé"
             );
         }
+        assert_eq!(
+            std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap(),
+            password_vault,
+            "la désactivation ne réécrit pas le coffre du mot de passe"
+        );
         assert!(
             unlock_wallet(&dir, password).is_ok(),
             "le mot de passe doit toujours fonctionner après désactivation"
@@ -11645,7 +12013,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let password = "un mot de passe de test bien assez long";
         create_wallet(&dir, password).expect("création du wallet");
-        let vault_before = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+        let vault_before = std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap();
 
         assert!(enroll_biometric_unlock_with(
             &dir,
@@ -11654,7 +12022,7 @@ mod tests {
         )
         .is_err());
 
-        let vault_after = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+        let vault_after = std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap();
         assert_eq!(
             vault_before, vault_after,
             "un mauvais mot de passe ne doit jamais toucher au coffre"
@@ -11677,20 +12045,694 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let password = "un mot de passe de test bien assez long";
         create_wallet(&dir, password).expect("création du wallet");
-        let vault_before = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+        let vault_before = std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap();
 
         assert!(
             enroll_biometric_unlock_with(&dir, password, &FakeSealer { fail_enroll: true })
                 .is_err()
         );
 
-        let vault_after = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+        let vault_after = std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap();
         assert_eq!(
             vault_before, vault_after,
             "un échec du scelleur ne doit jamais toucher au coffre"
         );
         assert!(!biometric_unlock_enrolled(&dir));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- The vault after 2.20.2 and wallets from before -------------------------
+    //
+    // `create_legacy_wallet` and `enroll_legacy_biometric` rebuild what 2.20.x wrote,
+    // so that the conversion runs on the real shape of an older wallet: an OpenPGP
+    // vault for the "device" identity, encrypted again for "device" and
+    // "device_biometric" when Windows Hello was enabled.
+
+    const TEST_PASSWORD: &str = "un mot de passe de test bien assez long";
+
+    fn fresh_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("pgp_wallet_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// The wallet as 2.20.x created it. Returns its master entropy.
+    fn create_legacy_wallet(dir: &Path, password: &str) -> Vec<u8> {
+        std::fs::create_dir_all(dir).unwrap();
+        let master_entropy = entropy::generate_master_entropy();
+        let profile = Profile {
+            index: 0,
+            label: DEFAULT_PROFILE_LABEL.to_string(),
+            archived: false,
+        };
+        save_profiles(dir, std::slice::from_ref(&profile)).unwrap();
+        let (device_pub, device_priv) = generate_pgp_identity("device", password).unwrap();
+        std::fs::write(dir.join(DEVICE_PUBKEY_FILE), &device_pub).unwrap();
+        write_device_privkey(dir, &device_priv).unwrap();
+        let vault = encrypt_with_armored_pubkey(
+            &master_entropy,
+            &dir.join("tmp_device_pub.asc"),
+            &device_pub,
+            None,
+        )
+        .unwrap();
+        std::fs::write(dir.join(DEVICE_VAULT_FILE), vault).unwrap();
+        master_entropy
+    }
+
+    /// Windows Hello as 2.20.x enabled it, on a wallet from `create_legacy_wallet`.
+    fn enroll_legacy_biometric(dir: &Path, master_entropy: &[u8], sealer: &dyn SecretSealer) {
+        let secret = entropy::generate_master_entropy();
+        let (bio_pub, bio_priv) =
+            generate_pgp_identity("device_biometric", &hex::encode(&secret)).unwrap();
+        let (key_name, sealed_blob) = sealer.enroll(&secret).unwrap();
+        let device_pub = std::fs::read(dir.join(DEVICE_PUBKEY_FILE)).unwrap();
+        let vault = pgp_engine::encrypt_share_multi(
+            master_entropy,
+            &[device_pub.as_slice(), bio_pub.as_slice()],
+        )
+        .unwrap();
+        std::fs::write(dir.join(DEVICE_VAULT_FILE), vault).unwrap();
+        std::fs::write(dir.join(DEVICE_BIOMETRIC_PUBKEY_FILE), &bio_pub).unwrap();
+        std::fs::write(dir.join(DEVICE_BIOMETRIC_PRIVKEY_FILE), &bio_priv).unwrap();
+        std::fs::write(dir.join(DEVICE_BIOMETRIC_SEALED_SECRET_FILE), &sealed_blob).unwrap();
+        let meta = BiometricKeyMeta {
+            key_name,
+            created_unix: 0,
+        };
+        std::fs::write(
+            dir.join(DEVICE_BIOMETRIC_KEY_META_FILE),
+            serde_json::to_string(&meta).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn evm_of(master_entropy: &[u8]) -> String {
+        derive_addresses(master_entropy, 0).unwrap().evm
+    }
+
+    fn biometric_evm(dir: &Path) -> String {
+        unlock_wallet_biometric_with(dir, &FakeSealer { fail_enroll: false })
+            .expect("déverrouillage Windows Hello")
+            .into_iter()
+            .find(|p| p.profile.index == 0)
+            .unwrap()
+            .addresses
+            .unwrap()
+            .evm
+    }
+
+    /// Every regular file of the data folder, by name.
+    fn files_of(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().unwrap().is_file())
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// What someone who has the device's private key in the clear reads from a copy of
+    /// the data folder: the stand-in for "can break the curve of the device key" (the
+    /// public half is the certificate the user hands out). The key is taken with its
+    /// password here only because the test cannot break a curve.
+    fn read_with_the_device_key(
+        dir: &Path,
+        files: &[(String, Vec<u8>)],
+        password: &str,
+    ) -> Vec<Vec<u8>> {
+        let key = active_key_store()
+            .read(&secure_storage::entry_username(dir))
+            .unwrap()
+            .expect("clé de l'appareil dans le coffre OS");
+        files
+            .iter()
+            .filter_map(|(_, content)| {
+                decrypt_with_armored_privkey(
+                    content,
+                    &dir.join("tmp_attacker_key.asc"),
+                    key.as_bytes(),
+                    password,
+                )
+                .ok()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_new_wallet_has_a_password_vault_and_no_openpgp_vault() {
+        let dir = fresh_dir("vault_v2_new");
+        create_wallet(&dir, TEST_PASSWORD).expect("création du wallet");
+        assert!(device_vault_exists(&dir));
+        assert!(dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        // The device secret is in the OS store, not in the folder.
+        assert!(!dir.join(DEVICE_VAULT_SECRET_FILE).exists());
+        assert!(active_key_store()
+            .read(&secure_storage::vault_secret_username(&dir))
+            .unwrap()
+            .is_some());
+
+        let master_entropy = unlock_seed(&dir, TEST_PASSWORD).unwrap();
+        // No file of the folder holds the master entropy, in bytes or in hex, and
+        // none gives it to the device key.
+        let files = files_of(&dir);
+        let hex_entropy = hex::encode(&master_entropy[..]);
+        for (name, content) in &files {
+            assert!(
+                !content.windows(8).any(|w| w == &master_entropy[..8]),
+                "{name}"
+            );
+            assert!(
+                !String::from_utf8_lossy(content).contains(&hex_entropy[..16]),
+                "{name}"
+            );
+        }
+        assert!(read_with_the_device_key(&dir, &files, TEST_PASSWORD).is_empty());
+
+        // A wrong password: the vault's own message, and one failure counted.
+        let err = unlock_wallet(&dir, "pas le bon mot de passe du tout")
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), vault::WRONG_PASSWORD);
+        assert_eq!(read_unlock_attempts(&dir).consecutive_failures, 1);
+        assert_eq!(
+            evm_of(&master_entropy),
+            initial_addresses_for(&dir, TEST_PASSWORD).evm
+        );
+        assert_eq!(read_unlock_attempts(&dir).consecutive_failures, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reason for the change. Before: the OpenPGP vault and the device key give
+    /// the master entropy. After the first unlock: no file of the folder does, and
+    /// the password vault needs the device secret, which is not in the folder.
+    #[test]
+    fn after_conversion_the_device_key_reads_nothing_from_the_data_folder() {
+        let dir = fresh_dir("vault_v2_device_key");
+        let master_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        let before = files_of(&dir);
+        assert_eq!(
+            read_with_the_device_key(&dir, &before, TEST_PASSWORD),
+            vec![master_entropy.clone()],
+            "avant : le coffre OpenPGP s'ouvre avec la clé de l'appareil"
+        );
+
+        assert_eq!(
+            initial_addresses_for(&dir, TEST_PASSWORD).evm,
+            evm_of(&master_entropy)
+        );
+
+        let after = files_of(&dir);
+        assert!(
+            read_with_the_device_key(&dir, &after, TEST_PASSWORD).is_empty(),
+            "après : plus aucun fichier ne s'ouvre avec la clé de l'appareil"
+        );
+        // The password vault alone, with the right password but without the device
+        // secret, does not open.
+        let password_vault = std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap();
+        assert!(vault::open_password(&password_vault, TEST_PASSWORD, &[0u8; 32]).is_err());
+        assert!(!after
+            .iter()
+            .any(|(name, _)| name == DEVICE_VAULT_SECRET_FILE));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wallet_from_before_is_converted_at_the_first_unlock_with_the_password() {
+        let dir = fresh_dir("vault_v2_convert");
+        let master_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        assert!(device_vault_exists(&dir));
+        let legacy = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+
+        // A wrong password converts nothing.
+        assert!(unlock_wallet(&dir, "pas le bon mot de passe du tout").is_err());
+        assert_eq!(std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap(), legacy);
+        assert!(!dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
+        assert_eq!(read_unlock_attempts(&dir).consecutive_failures, 1);
+
+        assert_eq!(
+            initial_addresses_for(&dir, TEST_PASSWORD).evm,
+            evm_of(&master_entropy)
+        );
+        assert!(dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        assert!(!dir.join(LEGACY_BIOMETRIC_VAULT_FILE).exists());
+        assert!(device_vault_exists(&dir));
+
+        // From the password vault now: same wallet, same password, same refusals.
+        assert_eq!(
+            unlock_seed(&dir, TEST_PASSWORD).unwrap().as_slice(),
+            master_entropy
+        );
+        let err = unlock_wallet(&dir, "pas le bon mot de passe du tout")
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), vault::WRONG_PASSWORD);
+        // The device identity is the same one: its messages still decrypt.
+        let pubkey = read_device_pubkey_armored(&dir).unwrap();
+        let message = crate::messaging::encrypt_message(&[pubkey], "bonjour").unwrap();
+        assert_eq!(
+            decrypt_incoming_message(&dir, TEST_PASSWORD, &message).unwrap(),
+            "bonjour"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A conversion that cannot be written never blocks the unlock, leaves the old
+    /// vault whole, and is done at the next unlock.
+    #[test]
+    fn a_conversion_that_fails_leaves_the_wallet_as_it_was_and_is_retried() {
+        let dir = fresh_dir("vault_v2_retry");
+        let master_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        let legacy = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+        // A folder where the vault's temporary file goes: it cannot be written.
+        let obstacle = dir
+            .join(DEVICE_PASSWORD_VAULT_FILE)
+            .with_extension("bin.tmp");
+        std::fs::create_dir(&obstacle).unwrap();
+
+        assert_eq!(
+            initial_addresses_for(&dir, TEST_PASSWORD).evm,
+            evm_of(&master_entropy)
+        );
+        assert!(!dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
+        assert_eq!(std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap(), legacy);
+
+        std::fs::remove_dir(&obstacle).unwrap();
+        assert_eq!(
+            initial_addresses_for(&dir, TEST_PASSWORD).evm,
+            evm_of(&master_entropy)
+        );
+        assert!(dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A conversion interrupted after the password vault was written (power cut
+    /// before the old vault was deleted): the password vault is the one read, and
+    /// the old vault goes at the next unlock.
+    #[test]
+    fn a_conversion_interrupted_before_its_last_step_is_finished_at_the_next_unlock() {
+        let dir = fresh_dir("vault_v2_interrupted");
+        let master_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        let legacy = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+        unlock_wallet(&dir, TEST_PASSWORD).unwrap();
+        let password_vault = std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap();
+        std::fs::write(dir.join(DEVICE_VAULT_FILE), &legacy).unwrap();
+
+        // A wrong password does not fall back to the old vault, and deletes nothing.
+        let err = unlock_wallet(&dir, "pas le bon mot de passe du tout")
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), vault::WRONG_PASSWORD);
+        assert!(dir.join(DEVICE_VAULT_FILE).exists());
+
+        assert_eq!(
+            initial_addresses_for(&dir, TEST_PASSWORD).evm,
+            evm_of(&master_entropy)
+        );
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        assert_eq!(
+            std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap(),
+            password_vault,
+            "le coffre du mot de passe n'est pas réécrit, ni son secret remplacé"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows Hello enabled up to 2.20.2, the password used first: the password path
+    /// is converted, Windows Hello keeps working without being enabled again, and is
+    /// converted at its own next unlock. No OpenPGP vault is left at the end.
+    #[test]
+    fn windows_hello_from_before_survives_the_password_conversion_then_converts_itself() {
+        let dir = fresh_dir("vault_v2_bio_password_first");
+        let sealer = FakeSealer { fail_enroll: false };
+        let master_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        enroll_legacy_biometric(&dir, &master_entropy, &sealer);
+        let evm = evm_of(&master_entropy);
+
+        assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, evm);
+        assert!(dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        assert!(
+            dir.join(LEGACY_BIOMETRIC_VAULT_FILE).exists(),
+            "Windows Hello garde un coffre à lui en attendant sa conversion"
+        );
+        assert!(biometric_unlock_enrolled(&dir));
+        // The vault kept for Windows Hello is for its identity alone: the device key
+        // reads nothing.
+        assert!(read_with_the_device_key(&dir, &files_of(&dir), TEST_PASSWORD).is_empty());
+        // Another unlock with the password changes nothing to it.
+        let kept = std::fs::read(dir.join(LEGACY_BIOMETRIC_VAULT_FILE)).unwrap();
+        unlock_wallet(&dir, TEST_PASSWORD).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join(LEGACY_BIOMETRIC_VAULT_FILE)).unwrap(),
+            kept
+        );
+
+        assert_eq!(biometric_evm(&dir), evm);
+        assert!(dir.join(DEVICE_BIOMETRIC_VAULT_FILE).exists());
+        for file in [
+            DEVICE_VAULT_FILE,
+            LEGACY_BIOMETRIC_VAULT_FILE,
+            DEVICE_BIOMETRIC_PUBKEY_FILE,
+            DEVICE_BIOMETRIC_PRIVKEY_FILE,
+        ] {
+            assert!(
+                !dir.join(file).exists(),
+                "{file} devrait avoir été supprimé"
+            );
+        }
+        assert!(biometric_unlock_enrolled(&dir));
+        // Both paths, from the two vaults.
+        assert_eq!(biometric_evm(&dir), evm);
+        assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, evm);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The other order: Windows Hello used first. Its path is converted with the
+    /// secret the TPM just released; the old vault waits for the password.
+    #[test]
+    fn windows_hello_used_first_converts_its_path_and_the_password_follows() {
+        let dir = fresh_dir("vault_v2_bio_first");
+        let sealer = FakeSealer { fail_enroll: false };
+        let master_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        enroll_legacy_biometric(&dir, &master_entropy, &sealer);
+        let evm = evm_of(&master_entropy);
+
+        assert_eq!(biometric_evm(&dir), evm);
+        assert!(dir.join(DEVICE_BIOMETRIC_VAULT_FILE).exists());
+        assert!(!dir.join(DEVICE_BIOMETRIC_PUBKEY_FILE).exists());
+        assert!(!dir.join(DEVICE_BIOMETRIC_PRIVKEY_FILE).exists());
+        assert!(
+            dir.join(DEVICE_VAULT_FILE).exists(),
+            "le mot de passe n'a pas encore servi : son coffre attend"
+        );
+        assert!(!dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
+        assert!(device_vault_exists(&dir));
+        assert_eq!(biometric_evm(&dir), evm);
+
+        assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, evm);
+        assert!(dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        assert!(
+            !dir.join(LEGACY_BIOMETRIC_VAULT_FILE).exists(),
+            "Windows Hello est déjà converti : rien à garder pour lui"
+        );
+        assert_eq!(biometric_evm(&dir), evm);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Enabling, then disabling Windows Hello on a wallet from before: each goes
+    /// through the password, so each leaves no OpenPGP vault behind.
+    #[test]
+    fn enabling_or_disabling_windows_hello_on_a_wallet_from_before_converts_it() {
+        let sealer = FakeSealer { fail_enroll: false };
+
+        let dir = fresh_dir("vault_v2_enroll_legacy");
+        let master_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        enroll_biometric_unlock_with(&dir, TEST_PASSWORD, &sealer).expect("activation");
+        assert!(dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
+        assert!(dir.join(DEVICE_BIOMETRIC_VAULT_FILE).exists());
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        assert!(!dir.join(LEGACY_BIOMETRIC_VAULT_FILE).exists());
+        assert_eq!(biometric_evm(&dir), evm_of(&master_entropy));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = fresh_dir("vault_v2_disable_legacy");
+        let master_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        enroll_legacy_biometric(&dir, &master_entropy, &sealer);
+        disable_biometric_unlock_with(&dir, TEST_PASSWORD, &sealer).expect("désactivation");
+        assert!(!biometric_unlock_enrolled(&dir));
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        for file in BIOMETRIC_FILES {
+            assert!(
+                !dir.join(file).exists(),
+                "{file} devrait avoir été supprimé"
+            );
+        }
+        assert!(unlock_wallet_biometric_with(&dir, &sealer).is_err());
+        assert_eq!(
+            initial_addresses_for(&dir, TEST_PASSWORD).evm,
+            evm_of(&master_entropy)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Re-enabling Windows Hello over an enrollment from before replaces it whole.
+    #[test]
+    fn enabling_windows_hello_again_replaces_an_enrollment_from_before() {
+        let dir = fresh_dir("vault_v2_reenroll_legacy");
+        let sealer = FakeSealer { fail_enroll: false };
+        let master_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        enroll_legacy_biometric(&dir, &master_entropy, &sealer);
+        enroll_biometric_unlock_with(&dir, TEST_PASSWORD, &sealer).expect("activation");
+        for file in [
+            DEVICE_VAULT_FILE,
+            LEGACY_BIOMETRIC_VAULT_FILE,
+            DEVICE_BIOMETRIC_PUBKEY_FILE,
+            DEVICE_BIOMETRIC_PRIVKEY_FILE,
+        ] {
+            assert!(
+                !dir.join(file).exists(),
+                "{file} devrait avoir été supprimé"
+            );
+        }
+        assert_eq!(biometric_evm(&dir), evm_of(&master_entropy));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The secret Windows Hello releases is not the one the biometric vault was
+    /// written with (a TPM key replaced behind the app's back): refused with a message
+    /// that says what to do, counted like any failed check, and the password still
+    /// works.
+    #[test]
+    fn a_biometric_vault_refuses_another_secret() {
+        struct OtherSecretSealer;
+        impl SecretSealer for OtherSecretSealer {
+            fn enroll(&self, secret: &[u8]) -> Result<(String, Vec<u8>)> {
+                Ok(("fake-tpm-key".to_string(), secret.to_vec()))
+            }
+            fn unlock(&self, _key_name: &str, _sealed_blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+                Ok(Zeroizing::new(vec![0x5a; 32]))
+            }
+            fn remove(&self, _key_name: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+        let dir = fresh_dir("vault_v2_bio_other_secret");
+        create_wallet(&dir, TEST_PASSWORD).unwrap();
+        enroll_biometric_unlock_with(&dir, TEST_PASSWORD, &FakeSealer { fail_enroll: false })
+            .unwrap();
+        let err = unlock_wallet_biometric_with(&dir, &OtherSecretSealer)
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), vault::WRONG_BIOMETRIC_SECRET);
+        assert_eq!(read_biometric_unlock_attempts(&dir).consecutive_failures, 1);
+        assert!(unlock_wallet(&dir, TEST_PASSWORD).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A restore over a wallet from before, Windows Hello enabled: the new vault
+    /// only, under the new password; nothing of the old wallet opens any more.
+    #[test]
+    fn restore_over_a_wallet_from_before_leaves_only_the_new_password_vault() {
+        let sealer = FakeSealer { fail_enroll: false };
+        // The wallet to bring back, and its kit.
+        let source = fresh_dir("vault_v2_restore_source");
+        let created = create_wallet(&source, TEST_PASSWORD).unwrap();
+        let [b1, b2, _] = &created.backups[..] else {
+            panic!("3 parts attendues")
+        };
+
+        let dir = fresh_dir("vault_v2_restore_target");
+        let old_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        enroll_legacy_biometric(&dir, &old_entropy, &sealer);
+        let new_password = "un autre mot de passe, bien assez long aussi";
+        let restored = restore_wallet_with(
+            &dir,
+            new_password,
+            (&b1.encrypted_share, &b1.privkey_armored, &b1.passphrase),
+            (&b2.encrypted_share, &b2.privkey_armored, &b2.passphrase),
+            &sealer,
+        )
+        .expect("restauration");
+        assert_eq!(restored.evm, created.addresses.evm);
+        assert_ne!(restored.evm, evm_of(&old_entropy));
+        assert!(dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        for file in BIOMETRIC_FILES {
+            assert!(
+                !dir.join(file).exists(),
+                "{file} devrait avoir été supprimé"
+            );
+        }
+        assert!(!biometric_unlock_enrolled(&dir));
+        assert!(unlock_wallet(&dir, TEST_PASSWORD).is_err());
+        assert_eq!(
+            initial_addresses_for(&dir, new_password).evm,
+            created.addresses.evm
+        );
+        let _ = std::fs::remove_dir_all(&source);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reset leaves none of the vault's files, nor its secret in the OS store, and
+    /// the device takes a new wallet.
+    #[test]
+    fn reset_removes_the_password_vault_and_its_device_secret() {
+        let dir = fresh_dir("vault_v2_reset");
+        let sealer = FakeSealer { fail_enroll: false };
+        create_wallet(&dir, TEST_PASSWORD).unwrap();
+        enroll_biometric_unlock_with(&dir, TEST_PASSWORD, &sealer).unwrap();
+        reset_wallet_with(&dir, &sealer).expect("réinitialisation");
+        assert!(!device_vault_exists(&dir));
+        for file in [
+            DEVICE_PASSWORD_VAULT_FILE,
+            DEVICE_VAULT_SECRET_FILE,
+            DEVICE_VAULT_FILE,
+            DEVICE_PUBKEY_FILE,
+        ]
+        .into_iter()
+        .chain(BIOMETRIC_FILES)
+        {
+            assert!(
+                !dir.join(file).exists(),
+                "{file} devrait avoir été supprimé"
+            );
+        }
+        assert!(active_key_store()
+            .read(&secure_storage::vault_secret_username(&dir))
+            .unwrap()
+            .is_none());
+        assert!(active_key_store()
+            .read(&secure_storage::entry_username(&dir))
+            .unwrap()
+            .is_none());
+        create_wallet(&dir, TEST_PASSWORD).expect("nouveau wallet après réinitialisation");
+        assert!(unlock_wallet(&dir, TEST_PASSWORD).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The wallet no longer needs the device's OpenPGP private key: without it the
+    /// vault opens, and only the messages cannot be read. Up to 2.20.2 a lost key
+    /// meant a restore from the backup kit.
+    #[test]
+    fn the_vault_opens_without_the_device_private_key() {
+        let dir = fresh_dir("vault_v2_no_private_key");
+        create_wallet(&dir, TEST_PASSWORD).unwrap();
+        let pubkey = read_device_pubkey_armored(&dir).unwrap();
+        let message = crate::messaging::encrypt_message(&[pubkey], "bonjour").unwrap();
+        active_key_store()
+            .remove(&secure_storage::entry_username(&dir))
+            .unwrap();
+        assert!(unlock_wallet(&dir, TEST_PASSWORD).is_ok());
+        let err = decrypt_incoming_message(&dir, TEST_PASSWORD, &message).unwrap_err();
+        assert!(is_key_material_unavailable(&err), "{err:#}");
+        // And a wallet from before, whose vault that key opens: unreachable, never
+        // counted as a wrong password.
+        let legacy = fresh_dir("vault_v2_legacy_no_private_key");
+        create_legacy_wallet(&legacy, TEST_PASSWORD);
+        active_key_store()
+            .remove(&secure_storage::entry_username(&legacy))
+            .unwrap();
+        for _ in 0..(MAX_FREE_ATTEMPTS + 3) {
+            let err = unlock_wallet(&legacy, TEST_PASSWORD).err().unwrap();
+            assert!(is_key_material_unavailable(&err), "{err:#}");
+        }
+        assert!(enforce_unlock_lockout(&legacy).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&legacy);
+    }
+
+    /// An OS credential store that fails every call.
+    struct DownKeyStore;
+
+    impl secure_storage::KeyStore for DownKeyStore {
+        fn write(&self, _username: &str, _secret: &str) -> Result<()> {
+            Err(anyhow::anyhow!("coffre OS indisponible (simulé)"))
+        }
+        fn read(&self, _username: &str) -> Result<Option<Zeroizing<String>>> {
+            Err(anyhow::anyhow!("coffre OS indisponible (simulé)"))
+        }
+        fn remove(&self, _username: &str) -> Result<()> {
+            Err(anyhow::anyhow!("coffre OS indisponible (simulé)"))
+        }
+    }
+
+    /// Without an OS store the device secret goes to a file, and the vault is written
+    /// and opened all the same: a wallet is never refused for that.
+    #[test]
+    fn the_device_secret_falls_back_to_a_file_when_the_os_store_is_down() {
+        let dir = fresh_dir("vault_v2_store_down");
+        std::fs::create_dir_all(&dir).unwrap();
+        let master_entropy = entropy::generate_master_entropy();
+        write_password_vault(&dir, &DownKeyStore, &master_entropy, TEST_PASSWORD).unwrap();
+        assert!(dir.join(DEVICE_VAULT_SECRET_FILE).exists());
+        let file = std::fs::read(dir.join(DEVICE_PASSWORD_VAULT_FILE)).unwrap();
+        assert_eq!(
+            open_password_vault(&dir, &DownKeyStore, &file, TEST_PASSWORD)
+                .unwrap()
+                .as_slice(),
+            master_entropy
+        );
+        assert_eq!(
+            open_password_vault(
+                &dir,
+                &DownKeyStore,
+                &file,
+                "pas le bon mot de passe du tout"
+            )
+            .unwrap_err()
+            .to_string(),
+            vault::WRONG_PASSWORD
+        );
+
+        // The store comes back holding the secret of an EARLIER vault: tried first,
+        // it fails, and the file's secret opens the vault.
+        let store = secure_storage::InMemoryKeyStore::default();
+        secure_storage::KeyStore::write(
+            &store,
+            &secure_storage::vault_secret_username(&dir),
+            &hex::encode([0x11u8; 32]),
+        )
+        .unwrap();
+        assert_eq!(
+            open_password_vault(&dir, &store, &file, TEST_PASSWORD)
+                .unwrap()
+                .as_slice(),
+            master_entropy
+        );
+
+        // No secret anywhere: key material unavailable, not a wrong password.
+        std::fs::remove_file(dir.join(DEVICE_VAULT_SECRET_FILE)).unwrap();
+        let err = open_password_vault(&dir, &DownKeyStore, &file, TEST_PASSWORD).unwrap_err();
+        assert!(is_key_material_unavailable(&err), "{err:#}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new secret written to the store replaces the fallback file: one copy.
+    #[test]
+    fn a_device_secret_stored_in_the_os_store_leaves_no_file() {
+        let dir = fresh_dir("vault_v2_one_copy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = secure_storage::InMemoryKeyStore::default();
+        write_device_vault_secret(&dir, &DownKeyStore, &[1u8; 32]).unwrap();
+        assert!(dir.join(DEVICE_VAULT_SECRET_FILE).exists());
+        write_device_vault_secret(&dir, &store, &[2u8; 32]).unwrap();
+        assert!(!dir.join(DEVICE_VAULT_SECRET_FILE).exists());
+        let secrets = read_device_vault_secrets(&dir, &store).unwrap();
+        assert_eq!(secrets.len(), 1);
+        assert_eq!(secrets[0].as_slice(), [2u8; 32]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
