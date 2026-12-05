@@ -21,6 +21,10 @@
 //!   the next time the password is given.
 //! - A send is proposed, turned into a PCZT, signed with the co-signer over QR
 //!   codes, then proved, extracted and broadcast here.
+//! - Member 1 can be saved in a backup file that the wallet's seed opens
+//!   ([`backup_file`], frost-zec's draft version 2 of the member backup). After
+//!   the loss of this device, a wallet restored from the same seed recovers
+//!   the old account from that file, in place of member 3's kit.
 
 use anyhow::{anyhow, bail, Context, Result};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -723,6 +727,17 @@ fn load_seat_slot(
     slot: Slot,
     unlock: &SeatUnlock,
 ) -> Result<(Pairing, Member)> {
+    let (pairing, member, _) = load_seat_parts(data_dir, net, slot, unlock)?;
+    Ok((pairing, member))
+}
+
+/// Everything a seat holds: the pairing, the member, and the group's `sk`.
+fn load_seat_parts(
+    data_dir: &Path,
+    net: Net,
+    slot: Slot,
+    unlock: &SeatUnlock,
+) -> Result<(Pairing, Member, Zeroizing<[u8; 32]>)> {
     let plaintext = open_seat_file(data_dir, net, slot, unlock)?;
     let seat: Seat = serde_json::from_slice(&plaintext).context("siège FROST illisible")?;
     let pairing = Pairing::from_bytes(&Zeroizing::new(hex::decode(&seat.pairing)?))
@@ -752,6 +767,7 @@ fn load_seat_slot(
             fvk,
             network: net.network_type(),
         },
+        sk,
     ))
 }
 
@@ -1039,7 +1055,8 @@ pub fn setup_finish(
     }
     let messages = wire::decode_payload(payload)?;
     // In a recovery, the co-signer's keys come after its description of the
-    // old account, which member 3 must match before anything else is done.
+    // old account, which the restored member must match before anything else
+    // is done.
     let restored = match recovery {
         Some((input, _)) => {
             if old_account(data_dir, net)?.is_some() {
@@ -1051,12 +1068,16 @@ pub fn setup_finish(
             let (_, info) = open_one_message(&messages[0], &pairing, kind::GROUP_INFO)?;
             let info =
                 frost_zec::recovery::GroupInfo::from_bytes(&info).map_err(|e| anyhow!("{e}"))?;
-            let restored = frost_zec::recovery::restore_member(
-                &input.backup,
-                &info,
-                input.kit_ufvk.as_deref(),
-            )
-            .map_err(|e| anyhow!("sauvegarde du membre 3 : {e}"))?;
+            let restored = match &input.source {
+                RecoverySource::Member3 { backup, kit_ufvk } => {
+                    frost_zec::recovery::restore_member(backup, &info, kit_ufvk.as_deref())
+                        .map_err(|e| anyhow!("sauvegarde du membre 3 : {e}"))?
+                }
+                RecoverySource::SeedFile { backup, items } => {
+                    frost_zec::recovery::restore_member_v2(backup.clone(), items, &info)
+                        .map_err(|e| anyhow!("sauvegarde FROST : {e}"))?
+                }
+            };
             if restored.member.network != net.network_type() {
                 bail!("l'ancien compte est sur un autre réseau que celui choisi");
             }
@@ -1097,8 +1118,9 @@ pub fn setup_finish(
         false,
     )?;
     if let (Some(restored), Some((_, old_birthday))) = (restored, recovery) {
-        // The old account answers through the new pairing; its member is
-        // member 3, restored, encrypted like any seat.
+        // The old account answers through the new pairing; its member is the
+        // one restored (member 3, or member 1 from a backup file of this
+        // wallet), encrypted like any seat.
         store(
             data_dir,
             net,
@@ -1293,28 +1315,52 @@ fn store(
 pub const OLD_EXISTS: &str =
     "un ancien compte à vider existe déjà sur ce réseau : videz-le et retirez-le d'abord";
 
-/// Member 3's backup, read and checked before a recovery pairs with the
-/// co-signer. Secret: wiped when dropped.
+/// The backup a recovery restores the old account's member from, read and
+/// checked before the wallet pairs with the co-signer. Secret: wiped when
+/// dropped.
 pub struct RecoveryInput {
-    backup: Zeroizing<String>,
-    kit_ufvk: Option<String>,
+    source: RecoverySource,
     birthday: Option<u32>,
+}
+
+enum RecoverySource {
+    /// Member 3's backup string, with the viewing key of the backup file that
+    /// held it, when one did.
+    Member3 {
+        backup: Zeroizing<String>,
+        kit_ufvk: Option<String>,
+    },
+    /// A version 2 payload and its items, from a backup file that this
+    /// wallet's seed opened ([`backup_file`]).
+    SeedFile {
+        backup: frost_zec::backup2::BackupV2,
+        items: Vec<frost_zec::backup2::Item>,
+    },
 }
 
 impl std::fmt::Debug for RecoveryInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RecoveryInput")
             .field("backup", &"<redacted>")
-            .field("kit_ufvk", &self.kit_ufvk.is_some())
+            .field("from_seed_file", &self.from_seed_file())
+            .field("kit_ufvk", &self.kit_ufvk().is_some())
             .field("birthday", &self.birthday)
             .finish()
     }
 }
 
 impl RecoveryInput {
-    /// The old account's viewing key, when the backup file holds it.
+    /// The old account's viewing key, when member 3's backup file holds it.
     pub fn kit_ufvk(&self) -> Option<&str> {
-        self.kit_ufvk.as_deref()
+        match &self.source {
+            RecoverySource::Member3 { kit_ufvk, .. } => kit_ufvk.as_deref(),
+            RecoverySource::SeedFile { .. } => None,
+        }
+    }
+
+    /// Whether the backup came from a file that this wallet's seed opened.
+    pub fn from_seed_file(&self) -> bool {
+        matches!(self.source, RecoverySource::SeedFile { .. })
     }
 }
 
@@ -1334,8 +1380,10 @@ pub fn recovery_input(bytes: &[u8], passphrase: &str) -> Result<RecoveryInput> {
         frost_zec::backup::Backup::decode(text)
             .map_err(|e| anyhow!("sauvegarde du membre 3 : {e}"))?;
         return Ok(RecoveryInput {
-            backup: Zeroizing::new(text.to_string()),
-            kit_ufvk: None,
+            source: RecoverySource::Member3 {
+                backup: Zeroizing::new(text.to_string()),
+                kit_ufvk: None,
+            },
             birthday: None,
         });
     }
@@ -1355,9 +1403,136 @@ pub fn recovery_input(bytes: &[u8], passphrase: &str) -> Result<RecoveryInput> {
         }
     })?;
     Ok(RecoveryInput {
-        backup: contents.backup.clone(),
-        kit_ufvk: Some(contents.ufvk.clone()),
+        source: RecoverySource::Member3 {
+            backup: contents.backup.clone(),
+            kit_ufvk: Some(contents.ufvk.clone()),
+        },
         birthday: contents.birthday,
+    })
+}
+
+// --- Member 1 in a backup file that the wallet's seed opens ------------------------
+
+/// Shown when a backup file does not open with this wallet's seed.
+pub const BACKUP_FILE_NOT_OURS: &str = "ce fichier de sauvegarde ne s'ouvre pas avec ce portefeuille : il vient d'un autre portefeuille, ou de l'autre réseau";
+
+/// Shown when the file picked is not a backup file that a seed opens.
+pub const NOT_A_SEED_BACKUP_FILE: &str =
+    "ce fichier n'est pas un fichier de sauvegarde FROST de ce portefeuille (.zbackup)";
+
+/// Member 1's backup file for the account on `net`, in frost-zec's draft
+/// version 2 of the member backup: an age file for a post-quantum hybrid
+/// recipient (ML-KEM-768 with X25519), whose key the draft derives from the
+/// wallet's seed. The seed, which the user already backs up, is all that opens
+/// it: no passphrase, nothing new to write down. It holds the member's share,
+/// `sk`, the group key, the account's birthday and the group commitment.
+/// Returns the file's bytes and its name, in the draft's form
+/// (`<prefix>-seed-<tag of the seed>.zbackup`) with the network and the start
+/// of the account's address as the prefix.
+///
+/// After the loss of this device, a wallet restored from the same seed
+/// recovers the old account from the file ([`recovery_input_from_seed`]).
+///
+/// The seat on this device needs the seed and the device password; the file
+/// needs the seed alone. Whoever gets both the seed and the file holds one
+/// member of three, and `sk`: it is kept away from this device, and it is as
+/// safe as the seed is.
+pub fn backup_file(data_dir: &Path, net: Net, unlock: &SeatUnlock) -> Result<(String, Vec<u8>)> {
+    use frost_zec::{backup2, backup_file};
+    let account = account(data_dir, net)?.context("aucun compte FROST sur ce réseau")?;
+    if !account.confirmed {
+        bail!(NOT_CONFIRMED);
+    }
+    let (_, member, sk) = load_seat_parts(data_dir, net, Slot::Current, unlock)?;
+    // The viewing key comes from the encrypted seat; the account file is
+    // public, and must agree with it.
+    let ufvk = keys::ufvk(&member.fvk, member.network).map_err(|e| anyhow!("{e}"))?;
+    if ufvk != account.ufvk {
+        bail!("compte FROST incohérent : le fichier du compte ne correspond pas à son siège");
+    }
+    let failed = |e: Box<dyn std::error::Error>| anyhow!("sauvegarde FROST : {e}");
+    let envelope = backup2::Envelope::of_member(
+        &member.key_package,
+        &member.public_key_package,
+        &sk,
+        member.network,
+        account.birthday,
+    )
+    .map_err(failed)?;
+    let key = backup_file::BackupKey::from_seed(unlock.seed, member.network).map_err(failed)?;
+    // `encrypt` opens the file again with the key before it returns it.
+    let file = backup_file::encrypt(&envelope, &[&key]).map_err(failed)?;
+    // The seed's tag alone would name every account of this seed on a network
+    // alike: after a recovery, the new account's file would take the place of
+    // the old account's in a folder. The start of the address tells them apart.
+    let address = keys::address(&member.fvk, member.network).map_err(failed)?;
+    let tag = address_tag(&address)
+        .ok_or_else(|| failed("unexpected form of the account's address".into()))?;
+    let name = backup_file::seed_file_name(&format!("frost-{}-{tag}", net.tag()), unlock.seed)
+        .map_err(failed)?;
+    Ok((name, file))
+}
+
+/// The eight characters that follow the prefix of an account's address (`u1`,
+/// `utest1`), the ones the card shows first. Nothing secret: the address is
+/// what payers are given.
+fn address_tag(address: &str) -> Option<&str> {
+    let (_, data) = address.rsplit_once('1')?;
+    data.get(..8).filter(|tag| {
+        tag.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
+/// Whether `bytes` are a backup file that a wallet's seed opens (an age file,
+/// in bytes or in its text form) and not member 3's kit: the app then asks for
+/// the device password, which unlocks the seed, instead of a passphrase.
+pub fn is_seed_backup_file(bytes: &[u8]) -> bool {
+    use frost_zec::backup2::Form;
+    matches!(
+        frost_zec::backup2::form(bytes),
+        Some(Form::BackupFile | Form::BackupFileText)
+    )
+}
+
+/// Reads a backup file written by [`backup_file`] for a recovery: opened with
+/// the key of this wallet's `seed` on `net`, then checked on its own (the
+/// share against the group commitment, the keys), so that a file from another
+/// wallet or a damaged one is said before any pairing.
+pub fn recovery_input_from_seed(bytes: &[u8], seed: &[u8], net: Net) -> Result<RecoveryInput> {
+    use frost_zec::backup2::{self, Form};
+    use frost_zec::backup_file;
+    if bytes.len() > BACKUP_FILE_MAX {
+        bail!("fichier anormalement gros pour une sauvegarde FROST");
+    }
+    let file = match backup2::form(bytes) {
+        Some(Form::BackupFile) => bytes.to_vec(),
+        Some(Form::BackupFileText) => std::str::from_utf8(bytes)
+            .map_err(|e| e.to_string().into())
+            .and_then(backup_file::from_text)
+            .map_err(|e| anyhow!("fichier de sauvegarde FROST illisible ({e})"))?,
+        _ => bail!(NOT_A_SEED_BACKUP_FILE),
+    };
+    let key = backup_file::BackupKey::from_seed(seed, net.network_type())
+        .map_err(|e| anyhow!("sauvegarde FROST : {e}"))?;
+    let envelope = backup_file::decrypt(&file, &key).map_err(|e| {
+        if e.to_string().contains("does not open the backup file") {
+            anyhow!(BACKUP_FILE_NOT_OURS)
+        } else {
+            anyhow!("fichier de sauvegarde FROST illisible ({e})")
+        }
+    })?;
+    let backup2::Payload::V2(backup) = envelope.payload else {
+        bail!("fichier de sauvegarde FROST illisible (version 1 inattendue)");
+    };
+    backup2::restore(backup.clone(), &envelope.items, net.network_type(), None)
+        .map_err(|e| anyhow!("sauvegarde FROST : {e}"))?;
+    Ok(RecoveryInput {
+        birthday: (backup.birthday != 0).then_some(backup.birthday),
+        source: RecoverySource::SeedFile {
+            backup,
+            items: envelope.items,
+        },
     })
 }
 
@@ -1409,7 +1584,7 @@ pub const NO_OLD_ACCOUNT: &str = "aucun ancien compte à vider sur ce réseau";
 
 /// The sweep of a recovery: every spendable note of the old account, less the
 /// fee, to the new account's address. Signed like any send, by the restored
-/// member 3 and the co-signer.
+/// member and the co-signer.
 pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
     let current = account(data_dir, net)?.context("aucun compte FROST sur ce réseau")?;
     if !current.confirmed {
@@ -2456,6 +2631,198 @@ mod tests {
         );
         assert!(old_account(&dir, Net::Test).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The wallet's own member, kept in a backup file that its seed opens: a
+    /// wallet restored from that seed on another computer recovers the old
+    /// account from the file, with no passphrase.
+    #[test]
+    fn a_lost_wallet_is_recovered_from_its_own_backup_file() {
+        let root =
+            std::env::temp_dir().join(format!("zcash-frost-seedfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (lost, restored) = (root.join("lost"), root.join("restored"));
+        std::fs::create_dir_all(&lost).unwrap();
+        std::fs::create_dir_all(&restored).unwrap();
+
+        // The first computer: an account, confirmed by the co-signer.
+        let (step, old_cosigner) = setup_until_done(&lost);
+        // No backup file before the co-signer acknowledged: the account may
+        // never be able to sign.
+        assert_eq!(
+            backup_file(&lost, Net::Test, &test_unlock())
+                .unwrap_err()
+                .to_string(),
+            NOT_CONFIRMED
+        );
+        let account = setup_done(
+            &lost,
+            &step,
+            &acknowledgement(&old_cosigner, &old_cosigner.group),
+        )
+        .unwrap();
+        let (_, lost_member) = load_seat(&lost, Net::Test, &test_unlock()).unwrap();
+
+        // The seat needs the device password; the file is then written.
+        let wrong_password = SeatUnlock {
+            seed: &TEST_SEED,
+            password: "another password",
+        };
+        assert!(backup_file(&lost, Net::Test, &wrong_password).is_err());
+        let (name, file) = backup_file(&lost, Net::Test, &test_unlock()).unwrap();
+        // The name: the network, the start of the address the card shows, then
+        // the draft's `-seed-<tag>.zbackup`, which frost-zec still reads.
+        let start = &account.address["utest1".len()..][..8];
+        let prefix = format!("frost-test-{start}-seed-");
+        assert!(
+            name.starts_with(&prefix) && name.ends_with(".zbackup"),
+            "{name}"
+        );
+        assert_eq!(name.len(), prefix.len() + 8 + ".zbackup".len());
+        let seed_tag = name[prefix.len()..]
+            .trim_end_matches(".zbackup")
+            .to_string();
+        assert!(matches!(
+            frost_zec::backup_file::name_hint(&name),
+            frost_zec::backup_file::NameHint::Seed(tag) if tag == seed_tag
+        ));
+        assert!(file.starts_with(b"age-encryption.org/v1\n"));
+        assert!(file.len() < BACKUP_FILE_MAX);
+        assert!(is_seed_backup_file(&file));
+        // Nothing of the account is readable in it.
+        let text = String::from_utf8_lossy(&file);
+        assert!(!text.contains("zkfrost") && !text.contains(&account.ufvk));
+        // Two files of one account differ, and each opens.
+        let (_, again) = backup_file(&lost, Net::Test, &test_unlock()).unwrap();
+        assert_ne!(file, again);
+
+        // The seed opens it: the same seed on the other network, or another
+        // seed, does not.
+        let other_seed = [9u8; 32];
+        for (seed, net) in [(&TEST_SEED[..], Net::Main), (&other_seed[..], Net::Test)] {
+            assert_eq!(
+                recovery_input_from_seed(&file, seed, net)
+                    .unwrap_err()
+                    .to_string(),
+                BACKUP_FILE_NOT_OURS
+            );
+        }
+        let input = recovery_input_from_seed(&file, &TEST_SEED, Net::Test).unwrap();
+        assert!(input.from_seed_file());
+        assert_eq!(input.kit_ufvk(), None);
+        assert_eq!(input.birthday, Some(account.birthday));
+        assert!(!format!("{input:?}").contains("zkfrost"));
+        // The text form is read too, and `again` as well as the first file.
+        let armored = frost_zec::backup_file::to_text(&file);
+        assert!(is_seed_backup_file(armored.as_bytes()));
+        recovery_input_from_seed(armored.as_bytes(), &TEST_SEED, Net::Test).unwrap();
+        recovery_input_from_seed(&again, &TEST_SEED, Net::Test).unwrap();
+        // A damaged file, a truncated one, and a file that is not one.
+        let mut damaged = file.clone();
+        let last = damaged.len() - 20;
+        damaged[last] ^= 1;
+        for bad in [&damaged[..], &file[..file.len() / 2]] {
+            let refused = recovery_input_from_seed(bad, &TEST_SEED, Net::Test)
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("illisible"), "{refused}");
+        }
+        assert_eq!(
+            recovery_input_from_seed(b"zkfrost1qqqq", &TEST_SEED, Net::Test)
+                .unwrap_err()
+                .to_string(),
+            NOT_A_SEED_BACKUP_FILE
+        );
+        // Member 3's kit is not such a file, and is still read as before.
+        let (_, three) = old_group();
+        assert!(!is_seed_backup_file(
+            three.backup_string().unwrap().as_bytes()
+        ));
+        assert!(
+            !recovery_input(three.backup_string().unwrap().as_bytes(), "")
+                .unwrap()
+                .from_seed_file()
+        );
+
+        // The second computer, restored from the same seed: the co-signer
+        // describes the old group, and the file gives member 1 back.
+        let info = frost_zec::recovery::GroupInfo::new(
+            &old_cosigner.group.member,
+            &old_cosigner.group.ufvk,
+        );
+        let (step, cosigner) = setup_with(&restored, Some((&input, info))).unwrap();
+        let old = old_account(&restored, Net::Test).unwrap().unwrap();
+        assert_eq!(old.address, account.address);
+        assert_eq!(old.ufvk, account.ufvk);
+        assert!(old.confirmed);
+        let (_, member) = load_seat_slot(&restored, Net::Test, Slot::Old, &test_unlock()).unwrap();
+        assert_eq!(member.id(), lost_member.id());
+        assert_eq!(
+            member.key_package.signing_share(),
+            lost_member.key_package.signing_share()
+        );
+        assert_eq!(member.fvk, lost_member.fvk);
+        // The new account is another one, confirmed as after any setup.
+        let confirmed = setup_done(
+            &restored,
+            &step,
+            &acknowledgement(&cosigner, &cosigner.group),
+        )
+        .unwrap();
+        assert!(confirmed.confirmed);
+        assert_ne!(confirmed.address, old.address);
+        // The new account's file does not take the old one's name, though both
+        // are on the same seed and the same network.
+        let (new_name, _) = backup_file(&restored, Net::Test, &test_unlock()).unwrap();
+        assert_ne!(new_name, name);
+        assert!(
+            new_name.ends_with(&format!("-seed-{seed_tag}.zbackup")),
+            "{new_name}"
+        );
+        assert!(new_name.contains(&confirmed.address["utest1".len()..][..8]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_start_of_an_address_names_its_backup_file() {
+        assert_eq!(address_tag("u1qpzry9x8gf2tvdw0s3jn54"), Some("qpzry9x8"));
+        assert_eq!(address_tag("utest1r2293pr4sc9q66ek8zn9"), Some("r2293pr4"));
+        // Not an address: no separator, too short after it, or other characters.
+        for odd in ["", "utest", "u1qpzry9x", "u1QPZRY9X8GF2", "u1qpzr/9x8gf2"] {
+            assert_eq!(address_tag(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_cosigner_describing_another_group_than_the_backup_file_is_refused() {
+        let root = std::env::temp_dir().join(format!("zcash-frost-seedlie-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (lost, restored) = (root.join("lost"), root.join("restored"));
+        std::fs::create_dir_all(&lost).unwrap();
+        std::fs::create_dir_all(&restored).unwrap();
+        let (step, old_cosigner) = setup_until_done(&lost);
+        setup_done(
+            &lost,
+            &step,
+            &acknowledgement(&old_cosigner, &old_cosigner.group),
+        )
+        .unwrap();
+        let (_, file) = backup_file(&lost, Net::Test, &test_unlock()).unwrap();
+        let input = recovery_input_from_seed(&file, &TEST_SEED, Net::Test).unwrap();
+        let (other, _) = old_group();
+        let lying = frost_zec::recovery::GroupInfo::new(&other.member, &other.ufvk);
+        let refused = setup_with(&restored, Some((&input, lying)))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(refused.starts_with("sauvegarde FROST : "), "{refused}");
+        assert!(refused.contains("another group"), "{refused}");
+        assert!(
+            account(&restored, Net::Test).unwrap().is_none(),
+            "nothing stored"
+        );
+        assert!(old_account(&restored, Net::Test).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn acknowledgement(cosigner: &Cosigner, group: &Group) -> Vec<u8> {

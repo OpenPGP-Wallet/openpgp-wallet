@@ -83,6 +83,22 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
         "file unusually large for a member 3 backup",
     ),
     (
+        openpgp_wallet_core::zcash_frost::BACKUP_FILE_NOT_OURS,
+        "this backup file does not open with this wallet: it comes from another wallet, or from the other network",
+    ),
+    (
+        openpgp_wallet_core::zcash_frost::NOT_A_SEED_BACKUP_FILE,
+        "this file is not a FROST backup file of this wallet (.zbackup)",
+    ),
+    (
+        "fichier anormalement gros pour une sauvegarde FROST",
+        "file unusually large for a FROST backup",
+    ),
+    (
+        "fichier de sauvegarde FROST illisible (version 1 inattendue)",
+        "FROST backup file unreadable (unexpected version 1)",
+    ),
+    (
         "l'ancien compte est sur un autre réseau que celui choisi",
         "the old account is on another network than the one chosen",
     ),
@@ -1113,6 +1129,11 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
         ("synchronisation du compte FROST : ", "FROST account sync: "),
         ("envoi FROST impossible (", "FROST transfer impossible ("),
         ("sauvegarde du membre 3 : ", "member 3 backup: "),
+        ("sauvegarde FROST : ", "FROST backup: "),
+        (
+            "fichier de sauvegarde FROST illisible (",
+            "FROST backup file unreadable (",
+        ),
         (
             "transfert de l'ancien compte impossible (",
             "moving the old account impossible (",
@@ -12319,6 +12340,7 @@ pub fn run() {
             frost::frost_setup_finish,
             frost::frost_setup_done,
             frost::frost_setup_done_later,
+            frost::frost_backup_save,
             frost::frost_recover_pick,
             frost::frost_recover_start,
             frost::frost_sweep_prepare,
@@ -13888,6 +13910,51 @@ mod tests {
             (
                 "suppression de device_vault_biometric.asc impossible",
                 "could not remove device_vault_biometric.asc",
+            ),
+        ] {
+            assert_eq!(
+                translate_dynamic_error(message).as_deref(),
+                Some(english),
+                "{message}"
+            );
+        }
+    }
+
+    /// Every message of the wallet's own FROST backup file exists in the code
+    /// and has its English translation (those that carry frost-zec's own
+    /// words: translated by `translate_dynamic_error`).
+    #[test]
+    fn frost_backup_file_messages_all_have_a_translation() {
+        use openpgp_wallet_core::zcash_frost;
+        let source = include_str!("../../../core/src/zcash_frost.rs");
+        for message in [
+            zcash_frost::BACKUP_FILE_NOT_OURS,
+            zcash_frost::NOT_A_SEED_BACKUP_FILE,
+            "fichier anormalement gros pour une sauvegarde FROST",
+            "fichier de sauvegarde FROST illisible (version 1 inattendue)",
+        ] {
+            assert!(
+                source.contains(message),
+                "message absent du code : {message}"
+            );
+            assert!(
+                EXACT_ERROR_TRANSLATIONS
+                    .iter()
+                    .any(|(fr, _)| *fr == message),
+                "sans traduction : {message}"
+            );
+        }
+        for prefix in [
+            "sauvegarde FROST : {e}",
+            "fichier de sauvegarde FROST illisible ({e})",
+        ] {
+            assert!(source.contains(prefix), "message absent du code : {prefix}");
+        }
+        for (message, english) in [
+            ("sauvegarde FROST : x", "FROST backup: x"),
+            (
+                "fichier de sauvegarde FROST illisible (x)",
+                "FROST backup file unreadable (x)",
             ),
         ] {
             assert_eq!(

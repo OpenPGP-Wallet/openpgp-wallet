@@ -5,6 +5,23 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+### Added
+- **FROST account: a backup file of this computer's part.** The card of a FROST account has a new link, "Save
+  the backup file…". It writes a small encrypted file that holds this computer's member of the account. If the
+  computer is lost, a wallet restored from your backup kit recovers the account with this file and the
+  co-signer: in "Recover…", choose the file and type your usual password. The rest goes as with member 3's
+  backup: a new account is created with the co-signer, then everything is moved to it.
+- The file opens with your wallet's seed. There is no passphrase to choose and nothing new to write down.
+- Its name carries the network and the first characters of the account's address, the ones the card shows.
+  After a recovery, the new account's file therefore never takes the place of the old account's in a folder.
+- It follows the draft version 2 of the FROST member backup format (zcash/zips#1413): an age file for a
+  post-quantum hybrid key (ML-KEM-768 with X25519), written by frost-zec. The format is still a draft, so keep
+  member 3's backup, which stays the reference.
+- Limits. The file is as safe as your seed is: whoever has the seed (two drives of the backup kit, for example)
+  and this file holds one of the account's three members and can read the account's history, without your
+  device password. One member cannot spend. Keep the file away from this computer; the wallet refuses to save
+  it in its own data folder.
+
 ### Security
 - **The device vault no longer rests on an elliptic curve.** Until now the wallet's master secret was kept on
   the device as an OpenPGP message for the device's Curve25519 key, the key whose public half is the
