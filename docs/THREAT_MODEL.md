@@ -27,6 +27,7 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
 | Shamir backup kit (3 shares, any 2 are enough) | The user's files or USB drives, each share PGP-encrypted with its own passphrase | 2 shares + their passphrases: total loss |
 | Derived (signing) keys | Derived on the fly from the seed, wiped after use | Loss of funds on the network concerned |
 | FROST member 1 seat (share, `sk`, pairing keys) | `zcash_frost_<network>.seat`, encrypted under a key that needs both the seed and the device password, stretched with Argon2id (since 2.19.0; older seats are converted at the next unlock with the password) | One share of a 2-of-3 group: no spend alone; with a second member, loss of that account's funds. `sk` is also what recovers the group's notes under ZIP 2005 |
+| FROST member 1 backup file (share, `sk`, group key, account birthday) | A `.zbackup` file written only when the user asks for it, and saved outside the app's data folder: an age file for a post-quantum hybrid recipient (ML-KEM-768 with X25519) whose key is derived from the seed, as in the draft version 2 of the FROST member backup (zcash/zips#1413) | The file alone: nothing. With the seed: one share of a 2-of-3 group, `sk` and the account's viewing key (its history). Unlike the seat, it does not need the device password |
 | Zcash (UFVK) and Monero (private view key) viewing keys | Process memory after unlock; the UFVK is also in `zcash_shielded.sqlite` | Privacy: shielded history and balances visible, no funds lost |
 | Local state of the private cryptos | `zcash_shielded.sqlite`, `monero_wallet.json` | Privacy only |
 | Convenience data | Profiles, address book, recipients already paid, Monero node | Privacy (addresses, habits) |
@@ -86,6 +87,15 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
   not hold.
 - *Residual risk*: privacy of the state files (shielded Zcash, Monero, address book), which are not
   encrypted.
+- **FROST backup file** (`zcash_frost::backup_file`): member 1 of a FROST account in a file that the seed
+  opens, so that a wallet restored from the backup kit recovers the account with the co-signer and nothing
+  new has to be written down. It is written only when the user asks for it, read back after the write, and
+  refused inside the app's data folder. *Residual risk*: the seat on the device needs the seed and the
+  device password, the file needs the seed alone. Whoever holds this file and the seed (two shares of the
+  backup kit with their passphrases, or a copy of a vault from 2.20.2 or older and a way to break its curve)
+  holds one member of three, `sk` and the account's viewing key, without the device password. One member
+  cannot spend. The file is as safe as the seed is, and it belongs away from the device. Its format is a
+  draft: member 3's backup, which the co-signer writes, stays the reference backup.
 
 ### 5.2 Malware in the session (A2)
 - **Seed never kept**: decrypted again for each sensitive operation (send, name registration, kit

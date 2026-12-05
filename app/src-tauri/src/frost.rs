@@ -32,8 +32,9 @@ const FRAGMENT: usize = 120;
 #[derive(Default)]
 pub struct FrostState {
     setup: Mutex<Option<SetupStep>>,
-    /// During a recovery: member 3's backup, read and checked, until the
-    /// setup's last step stores the old account.
+    /// During a recovery: the old account's backup (member 3's, or this
+    /// wallet's own backup file), read and checked, until the setup's last
+    /// step stores the old account.
     recovery: Mutex<Option<RecoveryInput>>,
     /// The backup file picked for a recovery, read by the backend only.
     picked: Mutex<Option<zeroize::Zeroizing<Vec<u8>>>>,
@@ -328,20 +329,102 @@ pub fn frost_check_recipient(network: String, to: String) -> Result<(), String> 
     zcash_frost::check_recipient(net(&network)?, &to).t_err()
 }
 
+// --- The wallet's own backup file ---------------------------------------------------
+
+/// Saves member 1's backup file for the account on `network` where the user
+/// chooses (core: `zcash_frost::backup_file`): an encrypted file that the
+/// wallet's seed opens, so there is no passphrase to choose or to write down.
+/// The device password unlocks the seed and the seat. The name and the content
+/// are decided here, the path in the native "Save as" window: the page gets
+/// the file's name only, or `None` if the user cancelled.
+///
+/// What is written is read back and compared, so that a drive that failed
+/// silently is said now, and not on the day the file is needed.
+#[tauri::command]
+pub async fn frost_backup_save(
+    network: String,
+    password: String,
+    app: tauri::AppHandle,
+) -> Result<Option<String>, String> {
+    let net = net(&network)?;
+    let password = zeroize::Zeroizing::new(password);
+    run_blocking(move || {
+        let dir = data_dir(&app)?;
+        let (suggested_name, bytes) = api::frost_backup_file(&dir, &password, net).t_err()?;
+        let Some(file_path) = app
+            .dialog()
+            .file()
+            .set_file_name(&suggested_name)
+            .add_filter(lang("Sauvegarde FROST", "FROST backup"), &["zbackup"])
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = file_path.into_path().t_err()?;
+        // The seat in the wallet's folder needs the seed and the device
+        // password; this file needs the seed alone. Kept in that folder, it
+        // would travel with every copy of it and undo what the password adds.
+        if is_inside(&path, &dir) {
+            return Err(lang(
+                "Enregistrez ce fichier ailleurs que dans le dossier du portefeuille : sur une clé USB ou un autre appareil.",
+                "Save this file somewhere else than the wallet's folder: on a USB drive or another device.",
+            )
+            .to_string());
+        }
+        openpgp_wallet_core::durable::write_synced(&path, &bytes)
+            .map_err(|e| translate_error(&format!("écriture du fichier impossible : {e}")))?;
+        if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+            return Err(lang(
+                "Le fichier enregistré ne se relit pas à l'identique : ce support est peut-être défectueux, enregistrez-le ailleurs.",
+                "The saved file does not read back the same: this drive may be failing, save it somewhere else.",
+            )
+            .to_string());
+        }
+        Ok(Some(
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or(suggested_name),
+        ))
+    })
+    .await
+}
+
+/// Whether `path` is inside `folder`, links and relative parts resolved. The
+/// file does not exist yet, so its parent folder is what is resolved.
+fn is_inside(path: &std::path::Path, folder: &std::path::Path) -> bool {
+    let parent = path.parent().and_then(|parent| parent.canonicalize().ok());
+    match (parent, folder.canonicalize()) {
+        (Some(parent), Ok(folder)) => parent.starts_with(folder),
+        _ => false,
+    }
+}
+
 // --- Recovery after a lost wallet (frost-zec spec § 7.2) ---------------------------
 
-/// Opens the native "Open" window for member 3's backup (a backup file from
-/// the co-signer, or a bare backup string) and keeps its bytes here: they never
-/// reach the page. Returns the file's name, or `None` if the user cancelled.
+/// The backup file picked for a recovery: its name, and which secret opens it.
+#[derive(Serialize)]
+pub struct PickedBackupDto {
+    name: String,
+    /// True for this wallet's own backup file (`frost_backup_save`), which the
+    /// seed opens: the page then asks for the device password. False for
+    /// member 3's backup, which has its own passphrase.
+    seed_file: bool,
+}
+
+/// Opens the native "Open" window for the old account's backup: this wallet's
+/// own backup file (`frost_backup_save`), or member 3's (a backup file from
+/// the co-signer, or a bare backup string). Its bytes are kept here: they never
+/// reach the page. Returns the file's name and its kind, or `None` if the user
+/// cancelled.
 #[tauri::command]
-pub async fn frost_recover_pick(app: tauri::AppHandle) -> Result<Option<String>, String> {
+pub async fn frost_recover_pick(app: tauri::AppHandle) -> Result<Option<PickedBackupDto>, String> {
     run_blocking(move || {
         let Some(file_path) = app
             .dialog()
             .file()
             .add_filter(
-                lang("Sauvegarde du membre 3", "Member 3 backup"),
-                &["zkfrost", "txt"],
+                lang("Sauvegarde FROST", "FROST backup"),
+                &["zbackup", "zkfrost", "txt"],
             )
             .add_filter(lang("Tous les fichiers", "All files"), &["*"])
             .blocking_pick_file()
@@ -354,33 +437,39 @@ pub async fn frost_recover_pick(app: tauri::AppHandle) -> Result<Option<String>,
             .unwrap_or(u64::MAX);
         if size > zcash_frost::BACKUP_FILE_MAX as u64 {
             return Err(lang(
-                "Fichier anormalement gros pour une sauvegarde du membre 3.",
-                "File unusually large for a member 3 backup.",
+                "Fichier anormalement gros pour une sauvegarde FROST.",
+                "File unusually large for a FROST backup.",
             )
             .to_string());
         }
         let bytes = zeroize::Zeroizing::new(std::fs::read(&path).map_err(|e| e.to_string())?);
+        let seed_file = zcash_frost::is_seed_backup_file(&bytes);
         *locked(&app.state::<FrostState>().picked) = Some(bytes);
-        Ok(Some(
-            path.file_name()
+        Ok(Some(PickedBackupDto {
+            name: path
+                .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-        ))
+            seed_file,
+        }))
     })
     .await
 }
 
-/// Starts a recovery on `network`: member 3's backup, picked above, is read
-/// and checked under its passphrase before any pairing, then the setup starts
-/// as for a new account. Returns pair-init.
+/// Starts a recovery on `network`: the backup picked above is opened and
+/// checked before any pairing, then the setup starts as for a new account.
+/// `secret` is what opens the backup, and the file itself says which it is,
+/// not the page: the device password for this wallet's own backup file (it
+/// unlocks the seed, which gives the file's key), the backup's passphrase for
+/// member 3's. Returns pair-init.
 #[tauri::command]
 pub async fn frost_recover_start(
     network: String,
-    passphrase: String,
+    secret: String,
     app: tauri::AppHandle,
 ) -> Result<QrDto, String> {
     let net = net(&network)?;
-    let passphrase = zeroize::Zeroizing::new(passphrase);
+    let secret = zeroize::Zeroizing::new(secret);
     run_blocking(move || {
         let state = app.state::<FrostState>();
         let dir = data_dir(&app)?;
@@ -391,12 +480,16 @@ pub async fn frost_recover_start(
             let picked = locked(&state.picked);
             let bytes = picked.as_ref().ok_or_else(|| {
                 lang(
-                    "Choisissez d'abord le fichier de sauvegarde du membre 3.",
-                    "Choose member 3's backup file first.",
+                    "Choisissez d'abord le fichier de sauvegarde.",
+                    "Choose the backup file first.",
                 )
                 .to_string()
             })?;
-            zcash_frost::recovery_input(bytes, &passphrase).t_err()?
+            if zcash_frost::is_seed_backup_file(bytes) {
+                api::frost_recovery_input_from_seed(&dir, &secret, net, bytes).t_err()?
+            } else {
+                zcash_frost::recovery_input(bytes, &secret).t_err()?
+            }
         };
         let (step, shown) = zcash_frost::setup_start(&dir, net).t_err()?;
         *locked(&state.setup) = Some(step);
@@ -429,9 +522,9 @@ pub async fn frost_sweep_prepare(
             Net::Test => lang("Zcash (réseau de test)", "Zcash (testnet)"),
         };
         let message = if crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
-            format!("Move everything from the old FROST account to the new one ({network_name})\n\nTo the new account: {recipient}\nAmount: {amount} {unit}\nNetwork fee: {fee} {unit}\n\nThe co-signer will check and approve it too, with member 3 restored on this computer.\nThis is irreversible once signed.\n\nConfirm this transfer?")
+            format!("Move everything from the old FROST account to the new one ({network_name})\n\nTo the new account: {recipient}\nAmount: {amount} {unit}\nNetwork fee: {fee} {unit}\n\nThe co-signer will check and approve it too, with the old account's member restored on this computer.\nThis is irreversible once signed.\n\nConfirm this transfer?")
         } else {
-            format!("Tout transférer de l'ancien compte FROST vers le nouveau ({network_name})\n\nVers le nouveau compte : {recipient}\nMontant : {amount} {unit}\nFrais réseau : {fee} {unit}\n\nLe co-signataire le vérifiera et l'approuvera aussi, avec le membre 3 restauré sur cet ordinateur.\nC'est irréversible une fois signé.\n\nConfirmer ce transfert ?")
+            format!("Tout transférer de l'ancien compte FROST vers le nouveau ({network_name})\n\nVers le nouveau compte : {recipient}\nMontant : {amount} {unit}\nFrais réseau : {fee} {unit}\n\nLe co-signataire le vérifiera et l'approuvera aussi, avec le membre de l'ancien compte restauré sur cet ordinateur.\nC'est irréversible une fois signé.\n\nConfirmer ce transfert ?")
         };
         if !shielded_dialog(
             &app,
@@ -483,9 +576,9 @@ pub async fn frost_remove_old(network: String, app: tauri::AppHandle) -> Result<
             None => String::new(),
         };
         let message = if crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
-            format!("Remove the old FROST account from this wallet?{funds}\n\nNothing is deleted: its files, member 3 restored included, are set aside in the wallet's data folder ({}). Delete them yourself once the transfer is confirmed.", zcash_frost::REMOVED_DIR)
+            format!("Remove the old FROST account from this wallet?{funds}\n\nNothing is deleted: its files, the restored member included, are set aside in the wallet's data folder ({}). Delete them yourself once the transfer is confirmed.", zcash_frost::REMOVED_DIR)
         } else {
-            format!("Retirer l'ancien compte FROST de ce portefeuille ?{funds}\n\nRien n'est effacé : ses fichiers, membre 3 restauré compris, sont mis de côté dans le dossier de données du portefeuille ({}). Supprimez-les vous-même une fois le transfert confirmé.", zcash_frost::REMOVED_DIR)
+            format!("Retirer l'ancien compte FROST de ce portefeuille ?{funds}\n\nRien n'est effacé : ses fichiers, membre restauré compris, sont mis de côté dans le dossier de données du portefeuille ({}). Supprimez-les vous-même une fois le transfert confirmé.", zcash_frost::REMOVED_DIR)
         };
         if !shielded_dialog(
             &app,
@@ -801,4 +894,39 @@ pub async fn frost_send_finish(ur: String, app: tauri::AppHandle) -> Result<Stri
         zcash_frost::send_finish(&data_dir(&app)?, pending, &reply).t_err()
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_inside;
+
+    /// The backup file is refused in the wallet's own folder and below it,
+    /// however the path is written, and accepted anywhere else.
+    #[test]
+    fn a_file_in_the_wallets_folder_is_seen_as_inside() {
+        let base = std::env::temp_dir().join(format!(
+            "pgp_wallet_frost_backup_inside_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let wallet = base.join("wallet");
+        let below = wallet.join("frost_removed");
+        let elsewhere = base.join("usb");
+        // A folder whose name only starts like the wallet's.
+        let sibling = base.join("wallet-copy");
+        for folder in [&below, &elsewhere, &sibling] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let name = "frost-main-seed-abcdefgh.zbackup";
+        assert!(is_inside(&wallet.join(name), &wallet));
+        assert!(is_inside(&below.join(name), &wallet));
+        assert!(is_inside(
+            &elsewhere.join("..").join("wallet").join(name),
+            &wallet
+        ));
+        assert!(!is_inside(&elsewhere.join(name), &wallet));
+        assert!(!is_inside(&sibling.join(name), &wallet));
+        assert!(!is_inside(&base.join(name), &wallet));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

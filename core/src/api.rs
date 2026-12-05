@@ -4393,6 +4393,33 @@ pub fn frost_send_request(
     zcash_frost::send_request(data_dir, prepared, &seat_unlock(&seed, device_password))
 }
 
+/// Member 1's FROST backup file for the account on `net` (core:
+/// `zcash_frost::backup_file`): the seed and the device password open the
+/// seat, and the seed gives the key of the file. Returns the file's name and
+/// its bytes, which are encrypted.
+pub fn frost_backup_file(
+    data_dir: &Path,
+    device_password: &str,
+    net: zcash_frost::Net,
+) -> Result<(String, Vec<u8>)> {
+    let seed = unlock_seed(data_dir, device_password)?;
+    let _seed_lock = crate::memory_guard::lock(&seed);
+    zcash_frost::backup_file(data_dir, net, &seat_unlock(&seed, device_password))
+}
+
+/// Opens a FROST backup file of this wallet for a recovery (core:
+/// `zcash_frost::recovery_input_from_seed`): the seed gives its key.
+pub fn frost_recovery_input_from_seed(
+    data_dir: &Path,
+    device_password: &str,
+    net: zcash_frost::Net,
+    file: &[u8],
+) -> Result<zcash_frost::RecoveryInput> {
+    let seed = unlock_seed(data_dir, device_password)?;
+    let _seed_lock = crate::memory_guard::lock(&seed);
+    zcash_frost::recovery_input_from_seed(file, &seed, net)
+}
+
 // --- Zcash (transparent addresses) ---------------------------------------------
 
 pub fn get_zec_balance(address: &str) -> Result<u64> {

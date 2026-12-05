@@ -1270,14 +1270,21 @@ const I18N = {
     "frost.finishTitle": "Terminer la création du compte FROST",
     "frost.finishStep": "Entrez votre mot de passe, puis récupérez la dernière réponse du co-signataire. Si elle n'est plus affichée, lancez « frost-zec qr done » sur le co-signataire.",
     "frost.verified": "Confirmé par le co-signataire",
+    "frost.backup": "Enregistrer le fichier de sauvegarde…",
+    "frost.backupTitle": "Fichier de sauvegarde du compte FROST",
+    "frost.backupStep": "Avec ce fichier, votre portefeuille restauré et le co-signataire, vous récupérez ce compte si cet ordinateur est perdu. Il s'ouvre avec votre portefeuille : pas de mot de passe en plus, rien à noter. Enregistrez-le ailleurs que sur cet ordinateur (clé USB, autre appareil) et gardez aussi la sauvegarde du membre 3. Entrez votre mot de passe pour le créer.",
+    "frost.backupSave": "Enregistrer le fichier…",
+    "frost.backupSaved": "Fichier enregistré : {name}. Gardez-le ailleurs que sur cet ordinateur ; il n'y a rien à noter.",
     "frost.recoverMain": "Récupérer sur Mainnet…",
     "frost.recoverTest": "Récupérer sur le réseau de test…",
     "frost.recoverTitleMain": "Récupérer un compte FROST (Mainnet)",
     "frost.recoverTitleTest": "Récupérer un compte FROST (réseau de test)",
-    "frost.recoverStep0": "L'ordinateur de l'ancien compte est perdu ? Avec la sauvegarde (le membre 3) et le co-signataire, vous créez un nouveau compte et y transférez tous les fonds. Choisissez le fichier de sauvegarde du membre 3 et entrez sa phrase de passe.",
-    "frost.recoverPick": "Choisir le fichier du membre 3…",
+    "frost.recoverStep0": "L'ordinateur de l'ancien compte est perdu ? Avec une sauvegarde et le co-signataire, vous créez un nouveau compte et y transférez tous les fonds. Choisissez le fichier de sauvegarde de ce portefeuille (.zbackup), ou celui du membre 3.",
+    "frost.recoverPick": "Choisir le fichier de sauvegarde…",
     "frost.recoverPassphrase": "Phrase de passe de la sauvegarde",
     "frost.recoverPassphraseHint": "Les 12 mots que le co-signataire a affichés une seule fois, à la création du compte.",
+    "frost.recoverPassword": "Mot de passe",
+    "frost.recoverPasswordHint": "Fichier de ce portefeuille : votre mot de passe habituel suffit, il n'a pas de phrase de passe.",
     "frost.recoverNoFile": "Aucun fichier choisi.",
     "frost.recoverFile": "Fichier : {name}",
     "frost.recoverContinue": "Continuer",
@@ -1285,7 +1292,7 @@ const I18N = {
     "frost.recoverStep5": "5/5 · Le co-signataire a confirmé : le nouveau compte est prêt, et voici son adresse. L'ancien compte apparaît sur sa propre carte : synchronisez-le, puis transférez tout vers le nouveau compte.",
     "frost.oldTitleMain": "Ancien compte (Mainnet) — à vider",
     "frost.oldTitleTest": "Ancien compte (réseau de test) — à vider",
-    "frost.oldHint": "Compte récupéré avec le membre 3. Transférez tout vers le nouveau compte, puis retirez-le.",
+    "frost.oldHint": "Compte récupéré depuis sa sauvegarde. Transférez tout vers le nouveau compte, puis retirez-le.",
     "frost.sweep": "Tout transférer vers le nouveau compte…",
     "frost.sweepTitle": "Transférer l'ancien compte",
     "frost.sweepStep2": "{amount} {unit} vers le nouveau compte (frais {fee} {unit}). Entrez votre mot de passe pour créer la demande de signature.",
@@ -2091,14 +2098,21 @@ const I18N = {
     "frost.finishTitle": "Finish the FROST account setup",
     "frost.finishStep": "Enter your password, then get the co-signer's last answer. If it is no longer shown, run “frost-zec qr done” on the co-signer.",
     "frost.verified": "Confirmed by the co-signer",
+    "frost.backup": "Save the backup file…",
+    "frost.backupTitle": "FROST account backup file",
+    "frost.backupStep": "With this file, your restored wallet and the co-signer, you recover this account if this computer is lost. It opens with your wallet: no extra password, nothing to write down. Save it somewhere else than this computer (USB drive, another device) and keep member 3's backup too. Enter your password to create it.",
+    "frost.backupSave": "Save the file…",
+    "frost.backupSaved": "File saved: {name}. Keep it somewhere else than this computer; there is nothing to write down.",
     "frost.recoverMain": "Recover on Mainnet…",
     "frost.recoverTest": "Recover on testnet…",
     "frost.recoverTitleMain": "Recover a FROST account (Mainnet)",
     "frost.recoverTitleTest": "Recover a FROST account (testnet)",
-    "frost.recoverStep0": "Lost the old account's computer? With the backup (member 3) and the co-signer, you create a new account and move all the funds to it. Choose member 3's backup file and enter its passphrase.",
-    "frost.recoverPick": "Choose member 3's file…",
+    "frost.recoverStep0": "Lost the old account's computer? With a backup and the co-signer, you create a new account and move all the funds to it. Choose this wallet's backup file (.zbackup), or member 3's.",
+    "frost.recoverPick": "Choose the backup file…",
     "frost.recoverPassphrase": "Backup passphrase",
     "frost.recoverPassphraseHint": "The 12 words the co-signer showed only once, when the account was created.",
+    "frost.recoverPassword": "Password",
+    "frost.recoverPasswordHint": "This wallet's own file: your usual password is enough, it has no passphrase.",
     "frost.recoverNoFile": "No file chosen.",
     "frost.recoverFile": "File: {name}",
     "frost.recoverContinue": "Continue",
@@ -2106,7 +2120,7 @@ const I18N = {
     "frost.recoverStep5": "5/5 · The co-signer confirmed: the new account is ready, and here is its address. The old account shows on its own card: sync it, then move everything to the new account.",
     "frost.oldTitleMain": "Old account (Mainnet) — to empty",
     "frost.oldTitleTest": "Old account (testnet) — to empty",
-    "frost.oldHint": "Account recovered with member 3. Move everything to the new account, then remove it.",
+    "frost.oldHint": "Account recovered from its backup. Move everything to the new account, then remove it.",
     "frost.sweep": "Move everything to the new account…",
     "frost.sweepTitle": "Move the old account",
     "frost.sweepStep2": "{amount} {unit} to the new account (fee {fee} {unit}). Enter your password to create the signing request.",
@@ -10390,6 +10404,7 @@ function frostAccountRow(account) {
     sync.textContent = t("frost.syncFailed", { error: syncError });
   }
   const remove = frostButton("link", t("frost.remove"), () => removeFrostAccount(account.network));
+  const backup = frostButton("link", t("frost.backup"), () => openFrostBackup(account.network));
   const actions = document.createElement("div");
   actions.className = "row-buttons";
   if (!account.confirmed) {
@@ -10417,8 +10432,31 @@ function frostAccountRow(account) {
     frostButton("secondary", t("frost.receive"), () => openFrostReceive(account)),
     frostButton("primary", t("frost.send"), () => openFrostSend(account.network)),
   );
-  row.append(title, balance, sync, address, verified, actions, remove);
+  row.append(title, balance, sync, address, verified, actions, backup, remove);
   return row;
+}
+
+// This wallet's own backup file for the account: the backend builds it from
+// the seat, asks where to save it in a native window and writes it there. The
+// page gets the file's name, nothing else.
+function openFrostBackup(network) {
+  frostOpen(t("frost.backupTitle"));
+  frostFlow = { kind: "backup", network };
+  frostShow(["frost-password-box", "frost-next"]);
+  frostStep(t("frost.backupStep"));
+  requestAnimationFrame(() => frostEl("frost-password").focus({ preventScroll: true }));
+  frostNext(t("frost.backupSave"), async () => {
+    const name = await invoke("frost_backup_save", { network, password: frostPassword() });
+    // Cancelled in the native window: the form stays as it is.
+    if (!name) return;
+    frostEl("frost-password").value = "";
+    frostShow(["frost-next"]);
+    frostStep("");
+    const success = frostEl("frost-success");
+    success.textContent = t("frost.backupSaved", { name });
+    success.classList.remove("hidden");
+    frostNext(t("frost.done"), frostClose);
+  });
 }
 
 // An account whose setup was left before the co-signer's acknowledgement (the
@@ -10529,8 +10567,8 @@ function frostShow(ids) {
   frostCue();
 }
 
-// During a setup or a recovery, the button to press next pulses green: member
-// 3's file, "Copy as text" for the co-signer, then "Paste the co-signer's
+// During a setup or a recovery, the button to press next pulses green: the
+// backup file, "Copy as text" for the co-signer, then "Paste the co-signer's
 // message" (the camera button once the camera was used), and the last button.
 // Never at the code comparison: there the user compares the codes, and nothing
 // should push a click.
@@ -10666,22 +10704,39 @@ async function openFrostSetup(network) {
   }
 }
 
-// A recovery after a lost wallet: member 3's backup is chosen in a native
-// window and read by the backend, then the pairing goes on as for a setup,
-// with the co-signer's description of the old account checked at step 3.
+// The field under the backup file chosen for a recovery asks for what opens
+// that file: the device password for this wallet's own backup file (the seed
+// gives its key), the backup's passphrase for member 3's.
+function frostRecoverSecret(seedFile) {
+  const set = (id, key) => {
+    frostEl(id).dataset.i18n = key;
+    frostEl(id).textContent = t(key);
+  };
+  set("frost-recover-secret-label", seedFile ? "frost.recoverPassword" : "frost.recoverPassphrase");
+  set("frost-recover-passphrase-hint", seedFile ? "frost.recoverPasswordHint" : "frost.recoverPassphraseHint");
+}
+
+// A recovery after a lost wallet: the old account's backup (this wallet's own
+// backup file, or member 3's) is chosen in a native window and read by the
+// backend, then the pairing goes on as for a setup, with the co-signer's
+// description of the old account checked at step 3.
 function openFrostRecover(network) {
   frostOpen(t(network === "main" ? "frost.recoverTitleMain" : "frost.recoverTitleTest"));
   frostFlow = { kind: "recover", network };
   frostEl("frost-recover-file").textContent = t("frost.recoverNoFile");
   frostEl("frost-recover-passphrase").value = "";
+  frostRecoverSecret(false);
   frostShow(["frost-recover-box", "frost-next"]);
   frostStep(t("frost.recoverStep0"));
   frostNext(t("frost.recoverContinue"), async () => {
-    const shown = await invoke("frost_recover_start", {
-      network,
-      passphrase: frostEl("frost-recover-passphrase").value,
-    });
+    const secret = frostEl("frost-recover-passphrase").value;
+    // An empty password is not sent: it would count as a failed unlock.
+    if (frostFlow?.seedFile && !secret) throw t("frost.passwordNeeded");
+    const shown = await invoke("frost_recover_start", { network, secret });
     frostEl("frost-recover-passphrase").value = "";
+    // The wallet's own file was opened with the device password, which step 3
+    // asks for again to store the new account: it is not typed twice.
+    if (frostFlow?.seedFile) frostEl("frost-password").value = secret;
     frostPairing(shown, t("frost.recoverStep1"));
   });
 }
@@ -10824,10 +10879,15 @@ frostEl("frost-recover-test").addEventListener("click", () => openFrostRecover("
 frostEl("frost-recover-pick").addEventListener("click", async () => {
   hideError(frostEl("frost-error"));
   try {
-    const name = await invoke("frost_recover_pick");
-    if (name) {
-      frostEl("frost-recover-file").textContent = t("frost.recoverFile", { name });
-      if (frostFlow) frostFlow.picked = true;
+    const picked = await invoke("frost_recover_pick");
+    if (picked) {
+      frostEl("frost-recover-file").textContent = t("frost.recoverFile", { name: picked.name });
+      frostEl("frost-recover-passphrase").value = "";
+      frostRecoverSecret(picked.seed_file);
+      if (frostFlow) {
+        frostFlow.picked = true;
+        frostFlow.seedFile = picked.seed_file;
+      }
       frostCue();
     }
   } catch (e) {

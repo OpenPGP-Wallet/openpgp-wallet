@@ -1233,13 +1233,14 @@
           <label for="frost-memo" data-i18n="frost.memo">Mémo (facultatif)</label>
           <input id="frost-memo" type="text" autocomplete="off" maxlength="512" />
         </div>
-        <!-- A recovery: member 3's backup, read by the backend only. -->
+        <!-- A recovery: the old account's backup, read by the backend only. The
+             label and the hint of the field follow the file chosen (main.js). -->
         <div id="frost-recover-box" class="hidden">
           <div class="row-buttons">
-            <button id="frost-recover-pick" type="button" class="secondary" data-i18n="frost.recoverPick">Choisir le fichier du membre 3…</button>
+            <button id="frost-recover-pick" type="button" class="secondary" data-i18n="frost.recoverPick">Choisir le fichier de sauvegarde…</button>
           </div>
           <p id="frost-recover-file" class="muted"></p>
-          <label for="frost-recover-passphrase" data-i18n="frost.recoverPassphrase">Phrase de passe de la sauvegarde</label>
+          <label id="frost-recover-secret-label" for="frost-recover-passphrase" data-i18n="frost.recoverPassphrase">Phrase de passe de la sauvegarde</label>
           <input id="frost-recover-passphrase" type="password" autocomplete="off" spellcheck="false" aria-describedby="frost-recover-passphrase-hint" />
           <p id="frost-recover-passphrase-hint" class="muted" data-i18n="frost.recoverPassphraseHint">Les 12 mots que le co-signataire a affichés une seule fois, à la création du compte.</p>
         </div>
