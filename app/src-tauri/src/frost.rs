@@ -917,7 +917,7 @@ mod tests {
         for folder in [&below, &elsewhere, &sibling] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        let name = "frost-main-seed-abcdefgh.zbackup";
+        let name = "frost-main-qpzry9x8-seed-abcdefgh.zbackup";
         assert!(is_inside(&wallet.join(name), &wallet));
         assert!(is_inside(&below.join(name), &wallet));
         assert!(is_inside(

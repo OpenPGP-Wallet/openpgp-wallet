@@ -1426,7 +1426,9 @@ pub const NOT_A_SEED_BACKUP_FILE: &str =
 /// wallet's seed. The seed, which the user already backs up, is all that opens
 /// it: no passphrase, nothing new to write down. It holds the member's share,
 /// `sk`, the group key, the account's birthday and the group commitment.
-/// Returns the name the draft gives the file and its bytes.
+/// Returns the file's bytes and its name, in the draft's form
+/// (`<prefix>-seed-<tag of the seed>.zbackup`) with the network and the start
+/// of the account's address as the prefix.
 ///
 /// After the loss of this device, a wallet restored from the same seed
 /// recovers the old account from the file ([`recovery_input_from_seed`]).
@@ -1460,9 +1462,26 @@ pub fn backup_file(data_dir: &Path, net: Net, unlock: &SeatUnlock) -> Result<(St
     let key = backup_file::BackupKey::from_seed(unlock.seed, member.network).map_err(failed)?;
     // `encrypt` opens the file again with the key before it returns it.
     let file = backup_file::encrypt(&envelope, &[&key]).map_err(failed)?;
-    let name = backup_file::seed_file_name(&format!("frost-{}", net.tag()), unlock.seed)
+    // The seed's tag alone would name every account of this seed on a network
+    // alike: after a recovery, the new account's file would take the place of
+    // the old account's in a folder. The start of the address tells them apart.
+    let address = keys::address(&member.fvk, member.network).map_err(failed)?;
+    let tag = address_tag(&address)
+        .ok_or_else(|| failed("unexpected form of the account's address".into()))?;
+    let name = backup_file::seed_file_name(&format!("frost-{}-{tag}", net.tag()), unlock.seed)
         .map_err(failed)?;
     Ok((name, file))
+}
+
+/// The eight characters that follow the prefix of an account's address (`u1`,
+/// `utest1`), the ones the card shows first. Nothing secret: the address is
+/// what payers are given.
+fn address_tag(address: &str) -> Option<&str> {
+    let (_, data) = address.rsplit_once('1')?;
+    data.get(..8).filter(|tag| {
+        tag.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
 }
 
 /// Whether `bytes` are a backup file that a wallet's seed opens (an age file,
@@ -2651,11 +2670,22 @@ mod tests {
         };
         assert!(backup_file(&lost, Net::Test, &wrong_password).is_err());
         let (name, file) = backup_file(&lost, Net::Test, &test_unlock()).unwrap();
+        // The name: the network, the start of the address the card shows, then
+        // the draft's `-seed-<tag>.zbackup`, which frost-zec still reads.
+        let start = &account.address["utest1".len()..][..8];
+        let prefix = format!("frost-test-{start}-seed-");
         assert!(
-            name.starts_with("frost-test-seed-") && name.ends_with(".zbackup"),
+            name.starts_with(&prefix) && name.ends_with(".zbackup"),
             "{name}"
         );
-        assert_eq!(name.len(), "frost-test-seed-".len() + 8 + ".zbackup".len());
+        assert_eq!(name.len(), prefix.len() + 8 + ".zbackup".len());
+        let seed_tag = name[prefix.len()..]
+            .trim_end_matches(".zbackup")
+            .to_string();
+        assert!(matches!(
+            frost_zec::backup_file::name_hint(&name),
+            frost_zec::backup_file::NameHint::Seed(tag) if tag == seed_tag
+        ));
         assert!(file.starts_with(b"age-encryption.org/v1\n"));
         assert!(file.len() < BACKUP_FILE_MAX);
         assert!(is_seed_backup_file(&file));
@@ -2741,7 +2771,26 @@ mod tests {
         .unwrap();
         assert!(confirmed.confirmed);
         assert_ne!(confirmed.address, old.address);
+        // The new account's file does not take the old one's name, though both
+        // are on the same seed and the same network.
+        let (new_name, _) = backup_file(&restored, Net::Test, &test_unlock()).unwrap();
+        assert_ne!(new_name, name);
+        assert!(
+            new_name.ends_with(&format!("-seed-{seed_tag}.zbackup")),
+            "{new_name}"
+        );
+        assert!(new_name.contains(&confirmed.address["utest1".len()..][..8]));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_start_of_an_address_names_its_backup_file() {
+        assert_eq!(address_tag("u1qpzry9x8gf2tvdw0s3jn54"), Some("qpzry9x8"));
+        assert_eq!(address_tag("utest1r2293pr4sc9q66ek8zn9"), Some("r2293pr4"));
+        // Not an address: no separator, too short after it, or other characters.
+        for odd in ["", "utest", "u1qpzry9x", "u1QPZRY9X8GF2", "u1qpzr/9x8gf2"] {
+            assert_eq!(address_tag(odd), None, "{odd}");
+        }
     }
 
     #[test]
