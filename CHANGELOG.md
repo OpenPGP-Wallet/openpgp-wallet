@@ -24,9 +24,10 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - The device's OpenPGP key is now only the key of your encrypted messages. If it is lost, the wallet still
   opens; before, a lost key meant a restore from the backup kit.
 - Unchanged: the backup kit and its USB drives, the device certificate, encrypted messages.
-- Limits. A copy of the old vault made before this update (a disk image, a backup of the app's data folder)
-  stays what it was: an update cannot change a file it does not hold. And 2.20.2 or older cannot open a
-  wallet once it is converted.
+- Limits. A wallet that is only ever opened with Windows Hello keeps its old vault until the password is
+  typed once: a send is enough. A copy of the old vault made before this update (a disk image, a backup of
+  the app's data folder) stays what it was: an update cannot change a file it does not hold. And 2.20.2 or
+  older cannot open a wallet once it is converted.
 
 ## [2.20.2] - 2026-12-04
 

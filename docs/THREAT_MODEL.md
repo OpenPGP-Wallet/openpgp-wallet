@@ -81,6 +81,9 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
 - *Residual risk*: **Windows Hello**, when enabled, is a second way into the vault and rests on the TPM. The
   secret that opens its vault is sealed with an RSA-2048 key, so this path, unlike the password path, is not
   protected against an adversary able to break RSA.
+- *Residual risk*: a wallet from 2.20.2 or older that is only opened with Windows Hello keeps its OpenPGP
+  vault until the password is typed once. The conversion needs the password, which a Windows Hello unlock
+  never sees; any send asks for it.
 - *Residual risk*: a copy of a vault from 2.20.2 or older made before its conversion (a disk image, a backup
   of the data folder) remains an OpenPGP message for the device key; an update cannot change a file it does
   not hold.
