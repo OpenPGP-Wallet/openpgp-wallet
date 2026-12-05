@@ -60,6 +60,7 @@ pub mod tokens;
 pub mod trezor;
 pub mod tron;
 pub mod usb_backup;
+pub mod vault;
 pub mod wallet_birthday;
 pub mod wallet_flow;
 pub mod walletconnect;

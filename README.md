@@ -66,8 +66,9 @@ key and passphrase, to a USB drive and check that it decrypts before saying it i
 - The password rule (12 characters minimum, not guessable) is enforced in the core, not only in the interface.
 - The seed is never cached: it is decrypted for each sensitive operation, kept in locked memory and wiped
   (`zeroize`) right after.
-- Unlock attempts are rate-limited, the device key lives in the Windows Credential Manager, and the password is
-  stretched with the maximum OpenPGP S2K cost.
+- Unlock attempts are rate-limited. The device vault is encrypted under the password, stretched with Argon2id,
+  and a secret kept in the Windows Credential Manager, with no public-key encryption (Windows Hello, if
+  enabled, relies on the TPM).
 
 The full picture, including what is **not** protected, is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 

@@ -20,9 +20,10 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
 
 | Asset | Where it lives | Consequence of a leak |
 |---|---|---|
-| Master entropy (HD seed) | Encrypted local vault `device_vault.asc`; in the clear only for the duration of an operation, in locked memory | Total loss of funds on every network and profile |
-| Device PGP private key | Windows vault (Credential Manager), encrypted file as a fallback | With the password: access to the local vault |
-| Device password | The user's head; never stored | With the device key: access to the vault |
+| Master entropy (HD seed) | Encrypted device vault `device_vault_password.bin` (and `device_vault_biometric.bin` when Windows Hello is enabled); in the clear only for the duration of an operation, in locked memory | Total loss of funds on every network and profile |
+| Device vault secret (32 random bytes) | Windows vault (Credential Manager), a file only as a fallback | With the password: access to the device vault |
+| Device password | The user's head; never stored | With the device vault secret: access to the vault |
+| Device PGP private key | Windows vault (Credential Manager), encrypted file as a fallback | With the password: the messages encrypted for the device's certificate. It does not open the vault |
 | Shamir backup kit (3 shares, any 2 are enough) | The user's files or USB drives, each share PGP-encrypted with its own passphrase | 2 shares + their passphrases: total loss |
 | Derived (signing) keys | Derived on the fly from the seed, wiped after use | Loss of funds on the network concerned |
 | FROST member 1 seat (share, `sk`, pairing keys) | `zcash_frost_<network>.seat`, encrypted under a key that needs both the seed and the device password, stretched with Argon2id (since 2.19.0; older seats are converted at the next unlock with the password) | One share of a 2-of-3 group: no spend alone; with a second member, loss of that account's funds. `sk` is also what recovers the group's notes under ZIP 2005 |
@@ -58,9 +59,13 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
 ## 5. Threats and countermeasures
 
 ### 5.1 Offline theft (A1)
-- **Encrypted vault** with the device's PGP identity (sequoia-openpgp, `crypto-cng` backend); the device's
-  private key is encrypted with the password (S2K) and stored in the Windows vault
-  (`core/src/secure_storage.rs`). A copied disk holds no seed in the clear.
+- **Encrypted vault** (`core/src/vault.rs`): the master entropy is encrypted with XChaCha20-Poly1305 under a
+  key that needs both the password, stretched with Argon2id (64 MiB, 3 passes), and a random 32-byte secret
+  kept in the Windows vault (`core/src/secure_storage.rs`). A copied disk holds no seed in the clear. The
+  password path uses no public-key encryption: there is no key whose public half could one day give away the
+  private one (a large quantum computer, a weakness found in a curve). A wallet created by 2.20.2 or older,
+  whose vault was an OpenPGP message for the device's Curve25519 key, is converted at its next unlock with
+  the password, and the old file is deleted once the new one has been read back.
 - **Strong password** required at creation and at restore (12 characters minimum, no common pattern, some
   variety), enforced in the core (`api::check_new_password`), not only by the interface's strength indicator.
 - **Unlock attempt limiting**: 5 free attempts, then a growing wait from 5 s to 300 s, persisted
@@ -70,9 +75,17 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
   fingerprint and Monero state for another key are set aside before anything is displayed.
 - **2-of-3 Shamir kit**: a single share reveals nothing; each share has its own passphrase; two shares are
   refused on the same USB drive (`usb_backup.rs`).
-- *Residual risk*: a weak password remains open to offline brute force if the device's private key is
-  extracted from the Windows vault (same user session); privacy of the state files (shielded Zcash, Monero,
-  address book), which are not encrypted.
+- *Residual risk*: a weak password remains open to offline brute force if the contents of the Windows vault
+  are extracted (same user session). The device's PGP private key is kept there under the same password with
+  OpenPGP's S2K, which is cheaper to try than the vault's Argon2id, so it sets the cost of a guess.
+- *Residual risk*: **Windows Hello**, when enabled, is a second way into the vault and rests on the TPM. The
+  secret that opens its vault is sealed with an RSA-2048 key, so this path, unlike the password path, is not
+  protected against an adversary able to break RSA.
+- *Residual risk*: a copy of a vault from 2.20.2 or older made before its conversion (a disk image, a backup
+  of the data folder) remains an OpenPGP message for the device key; an update cannot change a file it does
+  not hold.
+- *Residual risk*: privacy of the state files (shielded Zcash, Monero, address book), which are not
+  encrypted.
 
 ### 5.2 Malware in the session (A2)
 - **Seed never kept**: decrypted again for each sensitive operation (send, name registration, kit
