@@ -6,11 +6,11 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 ## [Unreleased]
 
 ### Changed
-- FROST (Zcash): the signing request shown as an animated QR code is about half as long. It no longer carries the
-  proof, the witnesses, the viewing key or the ZIP 32 derivations: the co-signer checks the spends against its own
-  copy of the group's viewing key and does not use them. In frost-zec's tests, a payment with two actions now takes
-  22 QR parts instead of 43. The message format does not change, and a co-signer on frost-zec 0.2.2 reads these
-  requests. The same update refreshes the block checkpoints that bound a request's expiry (5 December).
+- FROST (Zcash): the signing request shown as an animated QR code is shorter. It no longer carries the witnesses of
+  the spent notes, the viewing key or the ZIP 32 derivations: the co-signer checks the spends against its own copy
+  of the group's viewing key and does not use them. In a send on the test network, the request took 25 QR parts
+  instead of 43. The message format does not change: a co-signer on frost-zec 0.2.1 or 0.2.2 reads these requests
+  without an update. The block checkpoints that bound a request's expiry are refreshed too (5 December).
 
 ### Security
 - **The device vault no longer rests on an elliptic curve.** Until now the wallet's master secret was kept on
