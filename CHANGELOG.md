@@ -5,6 +5,13 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+### Changed
+- FROST (Zcash): the signing request shown as an animated QR code is shorter. It no longer carries the witnesses of
+  the spent notes, the viewing key or the ZIP 32 derivations: the co-signer checks the spends against its own copy
+  of the group's viewing key and does not use them. In a send on the test network, the request took 25 QR parts
+  instead of 43. The message format does not change: a co-signer on frost-zec 0.2.1 or 0.2.2 reads these requests
+  without an update. The block checkpoints that bound a request's expiry are refreshed too (5 December).
+
 ### Security
 - **The device vault no longer rests on an elliptic curve.** Until now the wallet's master secret was kept on
   the device as an OpenPGP message for the device's Curve25519 key, the key whose public half is the
@@ -28,6 +35,16 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   typed once: a send is enough. A copy of the old vault made before this update (a disk image, a backup of
   the app's data folder) stays what it was: an update cannot change a file it does not hold. And 2.20.2 or
   older cannot open a wallet once it is converted.
+- serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659). The one that reaches the wallet is
+  0650: a JSON document built for it could overflow the stack while it is read, which closes the app. The wallet
+  reads JSON from the network services it queries and from dApps, so a hostile server or dApp could close it; no
+  key and no funds are exposed. The other two concern uses the wallet's own code does not make: a RawValue built
+  from a map (0649), maps with boolean keys (0659).
+- sequoia-openpgp 2.6.0 (RUSTSEC-2026-0610, now fixed in full). 2.5.1 limited each armor header line, but the
+  headers of a block were still kept in memory together without a bound; 2.6.0 limits their combined size to
+  4 MiB. Armored input comes from the keys you import as contacts and the messages you decrypt; the wallet's own
+  keys and backups read as before. 2.6.0 also fixes a 2.5.0 regression in messages encrypted with several
+  passwords, which the wallet never makes.
 
 ## [2.20.2] - 2026-12-04
 
