@@ -33,6 +33,11 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   reads JSON from the network services it queries and from dApps, so a hostile server or dApp could close it; no
   key and no funds are exposed. The other two concern uses the wallet's own code does not make: a RawValue built
   from a map (0649), maps with boolean keys (0659).
+- sequoia-openpgp 2.6.0 (RUSTSEC-2026-0610, now fixed in full). 2.5.1 limited each armor header line, but the
+  headers of a block were still kept in memory together without a bound; 2.6.0 limits their combined size to
+  4 MiB. Armored input comes from the keys you import as contacts and the messages you decrypt; the wallet's own
+  keys and backups read as before. 2.6.0 also fixes a 2.5.0 regression in messages encrypted with several
+  passwords, which the wallet never makes.
 
 ## [2.20.2] - 2026-12-04
 
