@@ -28,6 +28,11 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   typed once: a send is enough. A copy of the old vault made before this update (a disk image, a backup of
   the app's data folder) stays what it was: an update cannot change a file it does not hold. And 2.20.2 or
   older cannot open a wallet once it is converted.
+- serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659). The one that reaches the wallet is
+  0650: a JSON document built for it could overflow the stack while it is read, which closes the app. The wallet
+  reads JSON from the network services it queries and from dApps, so a hostile server or dApp could close it; no
+  key and no funds are exposed. The other two concern uses the wallet's own code does not make: a RawValue built
+  from a map (0649), maps with boolean keys (0659).
 
 ## [2.20.2] - 2026-12-04
 
