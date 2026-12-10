@@ -206,8 +206,9 @@ pub enum Prepared {
 // --- Preparation ----------------------------------------------------------------
 
 /// Gas cap for a dApp transaction (what is shown as the MAXIMUM fee): far above a
-/// usual swap or deposit.
-pub const DAPP_MAX_GAS_LIMIT: u64 = 2_000_000;
+/// usual swap or deposit, even at the prices of Glamsterdam for new storage (110,020
+/// gas per slot instead of 22,100).
+pub const DAPP_MAX_GAS_LIMIT: u64 = api::EVM_MAX_ESTIMATED_GAS;
 
 fn same_evm_address(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
