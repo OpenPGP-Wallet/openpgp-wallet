@@ -462,22 +462,10 @@ fn send_evm(
     network: &EvmNetwork,
 ) -> Result<()> {
     let to_str = prompt("Adresse destinataire (0x...) : ")?;
-    let to = parse_evm_address(&to_str)?;
     let amount_str = prompt("Montant à envoyer en ETH (ex: 0.001) : ")?;
-    let value = parse_eth_to_wei(&amount_str)?;
 
     let nonce = rpc.nonce(address_str)?;
-    let gas_price = rpc.gas_price()?;
-
-    let tx = EthTx {
-        nonce,
-        gas_price,
-        gas_limit: 21_000,
-        to,
-        value,
-        chain_id,
-        data: Vec::new(),
-    };
+    let tx = evm_transfer_tx(network, address_str, &to_str, &amount_str, nonce, chain_id)?;
 
     let raw_tx = tx.sign(signing_key)?;
     let tx_hash = rpc.send_raw_transaction(&raw_tx)?;
@@ -485,6 +473,31 @@ fn send_evm(
     println!("\nTransaction diffusée : {tx_hash}");
     println!("Suivi : {}{tx_hash}\n", network.explorer_tx_prefix);
     Ok(())
+}
+
+/// The transfer the demo menu signs, with the fee the app would show for it
+/// (`api::evm_transfer_fee_for_confirmation`): a gas price capped on mainnet, and the
+/// gas this recipient costs today. A fixed 21,000 is not enough for a contract, for an
+/// account delegated to one, or since Glamsterdam for an address never used: such a
+/// transfer is mined but fails, and its fee is lost.
+pub(crate) fn evm_transfer_tx(
+    network: &EvmNetwork,
+    from: &str,
+    to: &str,
+    amount: &str,
+    nonce: u64,
+    chain_id: u64,
+) -> Result<EthTx> {
+    let fee = crate::api::evm_transfer_fee_for_confirmation(network, Some(from), to, amount)?;
+    Ok(EthTx {
+        nonce,
+        gas_price: fee.gas_price,
+        gas_limit: fee.gas_limit,
+        to: parse_evm_address(to)?,
+        value: parse_eth_to_wei(amount)?,
+        chain_id,
+        data: Vec::new(),
+    })
 }
 
 pub(crate) fn parse_btc_to_sat(input: &str) -> Result<u64> {
