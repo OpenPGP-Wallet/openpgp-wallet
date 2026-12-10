@@ -79,9 +79,10 @@ pub struct EvmNetwork {
     /// rather than trusting the node (`None`: test network). Far above each network's
     /// usual prices.
     pub max_gas_price_wei: Option<u128>,
-    /// Gas for a simple native transfer: 21,000 on most networks; `None` (Arbitrum):
-    /// estimated by the node, since the cost of posting to Ethereum is counted in gas
-    /// there.
+    /// Gas for a simple native transfer to an address already used: 21,000 on most
+    /// networks (more to a new one since Glamsterdam, see `api::codeless_transfer_gas`);
+    /// `None` (Arbitrum): estimated by the node, since the cost of posting to Ethereum is
+    /// counted in gas there.
     pub transfer_gas: Option<u64>,
     /// Ethereum posting fees charged ON TOP of gas (OP Stack networks, such as Base),
     /// read from the network's oracle contract.
