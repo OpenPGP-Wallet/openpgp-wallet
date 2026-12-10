@@ -976,6 +976,49 @@ mod tests {
         padded(&wallet_flow::parse_evm_address(address).unwrap())
     }
 
+    /// After Glamsterdam the ETH movements come from the protocol's address: a sale and a
+    /// purchase of ETH are still verified once read through `EthRpc`, refused without it.
+    #[test]
+    fn router_simulation_is_verified_after_glamsterdam() {
+        use crate::eth_rpc::{unify_native_transfers, PROTOCOL_TRANSFER_EMITTER};
+        let transfer = evm_sign::keccak(b"Transfer(address,address,uint256)");
+        let protocol = crate::derivation::format_address(&PROTOCOL_TRANSFER_EMITTER);
+        let router = "0x1b6257cae4192e62b629efca21771be3d759183d";
+        let (user, usdc, to_router) = (topic_addr(USER), USDC, topic_addr(router));
+        let parse = |a: &str| wallet_flow::parse_evm_address(a).unwrap();
+        let sale = (
+            vec![
+                log(&protocol, vec![transfer, user, to_router], 1_000),
+                log(usdc, vec![transfer, to_router, user], 25),
+            ],
+            (None, 1_000, Some(parse(usdc)), 25),
+        );
+        let purchase = (
+            vec![
+                log(usdc, vec![transfer, user, to_router], 25),
+                log(&protocol, vec![transfer, to_router, user], 1_000),
+            ],
+            (Some(parse(usdc)), 25, None, 1_000),
+        );
+        for (logs, (sell_token, amount, buy_token, min_out)) in [sale, purchase] {
+            let expected = Expected {
+                user: parse(USER),
+                sell_token,
+                amount,
+                buy_token,
+                min_out,
+                router: parse(router),
+            };
+            let mut calls = vec![SimulatedCall {
+                success: true,
+                logs,
+            }];
+            assert!(verify_router(&calls, &expected).is_err());
+            unify_native_transfers(&mut calls, true);
+            assert_eq!(verify_router(&calls, &expected).unwrap(), min_out);
+        }
+    }
+
     /// Events from the real simulation on 2026-10-07 (0.01 ETH → USDC, Ethereum, ETH
     /// movements traced), trimmed to the ones that matter.
     #[test]

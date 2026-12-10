@@ -22,6 +22,15 @@ pub struct SimulatedCall {
 /// (`traceTransfers`, execution-apis specification).
 pub const NATIVE_TRANSFER_EMITTER: [u8; 20] = [0xee; 20];
 
+/// Emitter of the same movements once the network itself records them (EIP-7708, part
+/// of Glamsterdam: Ethereum mainnet on 2027-01-26): `0xff…fe`, the protocol's system
+/// address, which no contract can emit from.
+pub(crate) const PROTOCOL_TRANSFER_EMITTER: [u8; 20] = {
+    let mut address = [0xff; 20];
+    address[19] = 0xfe;
+    address
+};
+
 #[derive(Clone)]
 pub struct SimulatedLog {
     pub address: [u8; 20],
@@ -51,6 +60,34 @@ fn shared_client() -> &'static reqwest::blocking::Client {
             .build()
             .expect("configuration du client HTTP valide")
     })
+}
+
+/// Makes the native coin movements of a simulation read the same before and after
+/// EIP-7708. Since that upgrade the network records each one as an event of its own,
+/// asked for or not, and the nodes no longer add theirs (Geth 1.17.6 and Reth 2.11.0,
+/// seen on Sepolia on 2026-12-10). Asked for (`traced`): they are handed over as coming
+/// from `NATIVE_TRANSFER_EMITTER`, and a node that gave both would not have them counted
+/// twice. Not asked for: removed, as a verification that expects none would take them
+/// for another token leaving the user.
+pub(crate) fn unify_native_transfers(calls: &mut [SimulatedCall], traced: bool) {
+    let by_protocol = calls
+        .iter()
+        .flat_map(|call| &call.logs)
+        .any(|log| log.address == PROTOCOL_TRANSFER_EMITTER);
+    if !by_protocol {
+        return;
+    }
+    for call in calls {
+        call.logs.retain(|log| {
+            log.address != NATIVE_TRANSFER_EMITTER
+                && (traced || log.address != PROTOCOL_TRANSFER_EMITTER)
+        });
+        for log in &mut call.logs {
+            if log.address == PROTOCOL_TRANSFER_EMITTER {
+                log.address = NATIVE_TRANSFER_EMITTER;
+            }
+        }
+    }
 }
 
 impl EthRpc {
@@ -204,7 +241,7 @@ impl EthRpc {
             hex::decode(s.trim_start_matches("0x"))
                 .context("réponse eth_simulateV1 non hexadécimale")
         };
-        simulated
+        let mut calls = simulated
             .iter()
             .map(|call| {
                 let logs = call
@@ -240,7 +277,9 @@ impl EthRpc {
                     logs,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        unify_native_transfers(&mut calls, trace_transfers);
+        Ok(calls)
     }
 
     /// Code deployed at `address` (empty for an ordinary address with no contract).
@@ -323,5 +362,92 @@ impl EthRpc {
             .and_then(Value::as_str)
             .map(String::from)
             .ok_or_else(|| crate::wallet_flow::maybe_sent(&hash))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: [u8; 20] = [0x11; 20];
+
+    fn call(emitters: &[[u8; 20]]) -> SimulatedCall {
+        SimulatedCall {
+            success: true,
+            logs: emitters
+                .iter()
+                .map(|address| SimulatedLog {
+                    address: *address,
+                    topics: vec![],
+                    data: vec![],
+                })
+                .collect(),
+        }
+    }
+
+    fn unified(calls: &[&[[u8; 20]]], traced: bool) -> Vec<Vec<[u8; 20]>> {
+        let mut calls: Vec<_> = calls.iter().map(|emitters| call(emitters)).collect();
+        unify_native_transfers(&mut calls, traced);
+        calls
+            .iter()
+            .map(|c| c.logs.iter().map(|log| log.address).collect())
+            .collect()
+    }
+
+    /// Native coin movements read the same before Glamsterdam (traced by the node) and
+    /// after (recorded by the network): one event each from `NATIVE_TRANSFER_EMITTER`
+    /// when asked for, none otherwise; the tokens' events are never touched.
+    #[test]
+    fn native_transfers_read_the_same_before_and_after_glamsterdam() {
+        let (node, protocol) = (NATIVE_TRANSFER_EMITTER, PROTOCOL_TRANSFER_EMITTER);
+        assert_eq!(
+            hex::encode(protocol),
+            "fffffffffffffffffffffffffffffffffffffffe"
+        );
+        let expected = vec![vec![node, TOKEN], vec![TOKEN, node]];
+        let before: [&[[u8; 20]]; 2] = [&[node, TOKEN], &[TOKEN, node]];
+        let after: [&[[u8; 20]]; 2] = [&[protocol, TOKEN], &[TOKEN, protocol]];
+        assert_eq!(unified(&before, true), expected);
+        assert_eq!(unified(&after, true), expected);
+        // Both given by a node: counted once.
+        let both: [&[[u8; 20]]; 2] = [&[node, protocol, TOKEN], &[TOKEN, protocol, node]];
+        assert_eq!(unified(&both, true), expected);
+        // Not asked for: as before the upgrade, none.
+        let none = vec![vec![TOKEN], vec![TOKEN]];
+        assert_eq!(unified(&[&[TOKEN], &[TOKEN]], false), none);
+        assert_eq!(unified(&after, false), none);
+    }
+
+    /// Real nodes, read-only: the same simulated transfer on Ethereum (before
+    /// Glamsterdam until 2027-01-26) and on Sepolia (after) gives the same events.
+    /// `cargo test -- --ignored real_native_transfers --nocapture`
+    #[test]
+    #[ignore]
+    fn real_native_transfers_on_ethereum_and_sepolia() {
+        for net in [
+            &crate::wallet_flow::ETHEREUM_MAINNET,
+            &crate::wallet_flow::SEPOLIA,
+        ] {
+            let rpc = EthRpc::new(net.rpc);
+            let calls = [SimCallRequest {
+                from: "0x0000000000000000000000000000000000000000",
+                to: "0x000000000000000000000000000000000000dEaD",
+                value: 5,
+                data: &[],
+            }];
+            let traced = rpc.simulate_v1_with_native_transfers(&calls).unwrap();
+            let plain = rpc.simulate_v1(&calls).unwrap();
+            println!(
+                "{} : {} événement(s) demandé(s), {} sinon",
+                net.id,
+                traced[0].logs.len(),
+                plain[0].logs.len()
+            );
+            assert!(traced[0].success && plain[0].success);
+            assert_eq!(traced[0].logs.len(), 1, "{}", net.id);
+            assert_eq!(traced[0].logs[0].address, NATIVE_TRANSFER_EMITTER);
+            assert_eq!(traced[0].logs[0].data.last(), Some(&5));
+            assert!(plain[0].logs.is_empty(), "{}", net.id);
+        }
     }
 }
