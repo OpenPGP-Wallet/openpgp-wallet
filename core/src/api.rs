@@ -10315,6 +10315,26 @@ mod tests {
         assert!(err.contains("anormalement élevé"), "{err}");
     }
 
+    /// The demo menu of the examples (`wallet_flow::run_evm_wallet`) signs the same gas
+    /// limit and price as the app, not a fixed 21,000.
+    #[test]
+    fn the_demo_menu_signs_the_gas_its_recipient_costs() {
+        let (rpc, _) = glamsterdam_node(207_391);
+        let net = wallet_flow::EvmNetwork {
+            rpc,
+            ..wallet_flow::ETHEREUM_MAINNET
+        };
+        let tx = |to: &str| wallet_flow::evm_transfer_tx(&net, SENDER, to, "0.5", 7, 1).unwrap();
+        let (used, new) = (tx(USED), tx(NEVER_USED));
+        assert_eq!((used.gas_limit, new.gas_limit), (21_000, 248_869));
+        assert_eq!(
+            (new.nonce, new.chain_id, new.value, new.gas_price),
+            (7, 1, 500_000_000_000_000_000, 1_000_000_000)
+        );
+        assert_eq!(new.to, wallet_flow::parse_evm_address(NEVER_USED).unwrap());
+        assert!(new.data.is_empty());
+    }
+
     /// The swap caps let through what Glamsterdam's prices ask for, 20% margin included
     /// (gas of the mainnet contracts run on Sepolia on 2026-12-10).
     #[test]
