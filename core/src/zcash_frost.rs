@@ -1711,7 +1711,8 @@ fn prove(pczt: pczt::Pczt) -> Result<pczt::Pczt> {
     let branch =
         zcash_protocol::consensus::BranchId::try_from(*pczt.global().consensus_branch_id())
             .map_err(|_| anyhow!("PCZT : branche de consensus inconnue"))?;
-    let mut prover = pczt::roles::prover::Prover::new(pczt);
+    let mut prover =
+        pczt::roles::prover::Prover::new(pczt).map_err(|e| anyhow!("PCZT invalide ({e})"))?;
     if prover.requires_ironwood_proof() || prover.requires_orchard_proof() {
         let version =
             zcash_primitives::transaction::components::orchard::bundle_version_for_branch(

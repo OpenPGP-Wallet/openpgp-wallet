@@ -94,10 +94,10 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # tonic/tonic-prost/prost/tokio: gRPC client for the lightwalletd servers (the only
 # official infrastructure for Zcash wallets; no gRPC-web), messages defined by hand
 # (no protoc), a small tokio runtime per call.
-zcash_primitives = { version = "0.31", default-features = false, features = ["std", "transparent-inputs"] }
-zcash_transparent = { version = "0.11", default-features = false, features = ["std", "transparent-inputs"] }
-zcash_protocol = "0.11"
-zcash_address = "0.14"
+zcash_primitives = { version = "0.32.0-pre.1", default-features = false, features = ["std", "transparent-inputs"] }
+zcash_transparent = { version = "0.13.0-pre.1", default-features = false, features = ["std", "transparent-inputs"] }
+zcash_protocol = "0.12.0-pre.1"
+zcash_address = "0.15.0-pre.1"
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "tls-ring", "tls-webpki-roots"] }
 tonic-prost = "0.14"
 prost = "0.14"
@@ -107,9 +107,9 @@ tokio = { version = "1", features = ["rt", "time", "macros"] }
 # (sapling-crypto, orchard), output scripts and signature verification in the tests
 # (zcash_script, the official interpreter used by Zebra).
 secp256k1 = "0.33"
-sapling-crypto = { version = "0.9", default-features = false }
-orchard = { version = "0.16", default-features = false }
-zcash_script = "0.6"
+sapling-crypto = { version = "0.10.0-pre.0", default-features = false }
+orchard = { version = "0.17.0-pre.0", default-features = false }
+zcash_script = "0.7.0-pre.0"
 # Shielded Zcash (Orchard and Ironwood): the official light wallet stack (the one
 # Zashi uses). Sync through the lightwalletd servers, a SQLite wallet database
 # (VIEWING keys only: the spending key is derived from the seed at signing time),
@@ -120,9 +120,9 @@ zcash_client_sqlite = { version = "0.23", default-features = false, features = [
 # FROST 2-of-3 shielded account (ZCG grant #490): the protocol, the co-signer's
 # checks and camera scanning come from frost-zec. The PCZT path of
 # zcash_client_backend builds, proves and extracts the group's transactions.
-frost-zec = { git = "https://github.com/OpenPGP-Wallet/frost-zec", rev = "073b82a809cd3eca16c9469ba5cde19ee95dd83d", default-features = false, features = ["camera"] }
+frost-zec = { git = "https://github.com/OpenPGP-Wallet/frost-zec", rev = "1bc627a48e41639da5a529d01085e80a37cc1953", default-features = false, features = ["camera"] }
 pczt = { version = "0.10", default-features = false, features = ["orchard", "prover", "tx-extractor"] }
-zcash_keys = { version = "0.17", features = ["orchard", "transparent-inputs"] }
+zcash_keys = { version = "0.18.0-pre.1", features = ["orchard", "transparent-inputs"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 # zip32: account index and seed fingerprint; async-trait: the sync's block cache;
 # rand: the system generator (`SysRng`) the database and the transaction builder

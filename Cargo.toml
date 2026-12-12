@@ -117,3 +117,21 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+
+# NU8 (ZIP 280) is in the librustzcash main branch, but zcash_client_backend,
+# zcash_client_sqlite and pczt have no release that knows it yet. All the
+# crates of that repository come from the same commit, so their types stay
+# one. Remove this section once the NU8 releases are on crates.io.
+[patch.crates-io]
+equihash = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+f4jumble = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+pczt = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+zcash_client_sqlite = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+zcash_encoding = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
+zip321 = { git = "https://github.com/zcash/librustzcash", rev = "78a9d246a51e7ecfd53efa74400e788a3087556b" }
