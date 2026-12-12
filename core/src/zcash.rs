@@ -20,6 +20,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::time::Duration;
 use zcash_address::{ConversionError, ToAddress, TryFromAddress, ZcashAddress};
 use zcash_primitives::transaction::builder::default_tx_expiry_delta;
+use zcash_primitives::transaction::components::transparent::write_script;
 use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput};
 use zcash_primitives::transaction::{
     Authorization, Authorized, Transaction, TransactionData, TxVersion,
@@ -27,8 +28,9 @@ use zcash_primitives::transaction::{
 use zcash_protocol::consensus::{BlockHeight, BranchId, MainNetwork, NetworkType};
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::{Script, TransparentAddress};
-use zcash_transparent::builder::{TransparentBuilder, TransparentSigningSet};
+use zcash_transparent::builder::{NoPqKeys, TransparentBuilder, TransparentSigningSet};
 use zcash_transparent::bundle::{OutPoint, TxOut};
+use zcash_transparent::sighash::SignableTransparentInput;
 
 /// lightwalletd servers, tried in order.
 pub const SERVERS: [&str; 3] = [
@@ -144,9 +146,11 @@ const SHIELDED_REFUSED: &str = "envoi vers une adresse Zcash protégée (zs…, 
 /// decoding. Every Zcash send reads its recipient through this.
 ///
 /// - An address written entirely in upper case (TEX, unified: the form a QR code's
-///   alphanumeric mode uses) is read in lower case, as ZIP 320 and BIP 173 require.
-///   `zcash_address` refuses it as is. The lower case form is tried only when the
-///   text as given does not decode, so a Base58 address (t1…, t3…) is never changed.
+///   alphanumeric mode uses) is read in lower case, as ZIP 320 and BIP 173 require,
+///   and its text is kept in lower case. `zcash_address` reads it as is since
+///   librustzcash #3560 (earlier versions refused it); the lower case form is tried
+///   only when the text as given does not decode, so a Base58 address (t1…, t3…) is
+///   never changed.
 /// - A Bech32 or Bech32m address (Sapling, unified, TEX) must end its data with at
 ///   most 4 padding bits, all zero (BIP 173, restated by ZIP 320). `zcash_address`
 ///   still accepts nonzero padding bits and an extra 5-bit group (librustzcash
@@ -168,7 +172,11 @@ pub fn canonical_address(input: &str) -> Result<(String, ZcashAddress)> {
         Err(_) => bail!("adresse Zcash invalide"),
     };
     if parsed.clone().convert::<Bech32Encoded>().is_ok() {
+        // Bech32 does not depend on case: an all-upper-case address the library read
+        // as is gets its lower case text too.
+        let text = text.to_ascii_lowercase();
         ensure!(bech32_padding_is_canonical(&text), "adresse Zcash invalide");
+        return Ok((text, parsed));
     }
     Ok((text, parsed))
 }
@@ -805,7 +813,7 @@ pub fn format_zec(zat: u64) -> String {
 struct TransparentOnly;
 
 impl Authorization for TransparentOnly {
-    type TransparentAuth = zcash_transparent::builder::Unauthorized;
+    type TransparentAuth = zcash_transparent::builder::Unauthorized<Zatoshis>;
     type SaplingAuth = sapling_crypto::bundle::Authorized;
     type OrchardAuth = orchard::bundle::Authorized;
 }
@@ -886,9 +894,18 @@ fn build_signed_with_sighashes(
             .map_err(|e| anyhow!("sortie Zcash refusée : {e:?}"))?;
     }
     if let Some(memo) = &plan.memo {
-        builder
-            .add_null_data_output(memo)
-            .map_err(|e| anyhow!("memo Zcash refusé : {e:?}"))?;
+        // A zero-value OP_RETURN output carrying the memo, as zcash_primitives'
+        // builder writes it (at most 80 bytes, the relay limit).
+        ensure!(
+            memo.len() <= 80,
+            "memo Zcash trop long ({} octets)",
+            memo.len()
+        );
+        let script = zcash_script::script::Component(vec![
+            zcash_script::op::RETURN,
+            zcash_script::op::push_value(memo).context("memo Zcash refusé")?,
+        ]);
+        builder.add_script_output(&script, Zatoshis::ZERO);
     }
     let inputs_total: u64 = plan.inputs.iter().map(|u| u.value).sum();
     ensure!(
@@ -911,23 +928,31 @@ fn build_signed_with_sighashes(
         TransactionData::from_parts_v6(branch, 0, expiry, Some(bundle), None, None, None)
     } else {
         TransactionData::from_parts(version, branch, 0, expiry, Some(bundle), None, None, None)
+            .map_err(|e| anyhow!("transaction Zcash invalide : {e:?}"))?
     };
     let unsigned = unauthed
         .transparent_bundle()
         .context("transaction Zcash sans entrées")?
         .clone();
-    let precomputed = PrecomputedSighashData::new(unauthed);
+    let precomputed = PrecomputedSighashData::new(unauthed, &())
+        .map_err(|e| anyhow!("signature Zcash impossible : {e:?}"))?;
     let sighashes = std::cell::RefCell::new(Vec::new());
     let authorized = unsigned
-        .apply_signatures(
+        .try_apply_signatures(
             |input| {
+                // P2PKH inputs only: a transaction before v7 has no PQ input.
+                let SignableTransparentInput::Legacy(input) = input else {
+                    bail!("entrée Zcash post-quantique inattendue");
+                };
                 let sighash = *precomputed
                     .signature_hash(&SignableInput::Transparent(input))
+                    .map_err(|e| anyhow!("signature Zcash impossible : {e:?}"))?
                     .as_ref();
                 sighashes.borrow_mut().push(sighash);
-                sighash
+                Ok(sighash)
             },
             &signing,
+            &NoPqKeys,
         )
         .map_err(|e| anyhow!("signature Zcash impossible : {e:?}"))?;
     let signed: TransactionData<Authorized> = if version == TxVersion::V6 {
@@ -943,6 +968,7 @@ fn build_signed_with_sighashes(
             None,
             None,
         )
+        .map_err(|e| anyhow!("transaction Zcash invalide : {e:?}"))?
     };
     let tx = signed.freeze().context("transaction Zcash invalide")?;
     let mut raw = Vec::new();
@@ -985,16 +1011,16 @@ pub fn net_amounts(raw: &[(Vec<u8>, u64)], hash160: &[u8; 20]) -> Result<Vec<(St
         let txid = tx.txid();
         let mut net: i128 = 0;
         if let Some(bundle) = tx.transparent_bundle() {
-            for input in &bundle.vin {
+            for input in bundle.vin() {
                 let prevout = input.prevout();
                 if let Some(value) = own_outputs.remove(&(*prevout.hash(), prevout.n())) {
                     net -= i128::from(value);
                 }
             }
-            for (n, output) in bundle.vout.iter().enumerate() {
+            for (n, output) in bundle.vout().iter().enumerate() {
                 let mut script = Vec::new();
-                output.script_pubkey().write(&mut script)?;
-                // `write` prefixes the length (one byte for a P2PKH script).
+                write_script(&mut script, output.script_pubkey())?;
+                // `write_script` prefixes the length (one byte for a P2PKH script).
                 if script.get(1..) == Some(own_script.as_slice()) {
                     let value = u64::from(output.value());
                     net += i128::from(value);
@@ -1074,9 +1100,9 @@ fn block_time(height: u64) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zcash_keys::keys::transparent::{AccountPrivKey, NonHardenedChildIndex};
     use zcash_primitives::transaction::fees::transparent::InputSize;
     use zcash_primitives::transaction::fees::FeeRule as _;
-    use zcash_transparent::keys::{AccountPrivKey, NonHardenedChildIndex};
 
     /// Test seed (no funds): never a real wallet's seed.
     const SEED: [u8; 32] = [0x5a; 32];
@@ -1171,8 +1197,9 @@ mod tests {
     /// ZIP 320's decoding rules (2026-11-18), with its official vector
     /// (zcash-test-vectors `zip_0320.json`, first row): an all-uppercase address is
     /// read as its lower case form; mixed case, a Bech32 (not Bech32m) checksum and an
-    /// extra padding group are refused. The library accepted the last one, decoded to
-    /// the same key hash (librustzcash #3223), and refused the first.
+    /// extra padding group are refused. The library still accepts the last one,
+    /// decoded to the same key hash (librustzcash #3223); it reads the upper case form
+    /// itself since #3560.
     #[test]
     fn zip320_decoding_rules() {
         let tex = "tex10wur2u9clts5dcpu2vc6qg93uzyj7cca2xm732";
@@ -1332,17 +1359,17 @@ mod tests {
         let tx = Transaction::read(&signed.raw[..], branch).unwrap();
         assert_eq!(tx.txid().to_string(), signed.txid);
         let bundle = tx.transparent_bundle().unwrap();
-        assert_eq!(bundle.vin.len(), 2);
-        let values: Vec<u64> = bundle.vout.iter().map(|o| u64::from(o.value())).collect();
+        assert_eq!(bundle.vin().len(), 2);
+        let values: Vec<u64> = bundle.vout().iter().map(|o| u64::from(o.value())).collect();
         assert_eq!(values, vec![160_000, plan.change]);
         assert_eq!(sighashes.len(), 2);
         let flags = zcash_script::interpreter::Flags::P2SH
             | zcash_script::interpreter::Flags::StrictEnc
             | zcash_script::interpreter::Flags::LowS
             | zcash_script::interpreter::Flags::SigPushOnly;
-        for (input, sighash) in bundle.vin.iter().zip(&sighashes) {
+        for (input, sighash) in bundle.vin().iter().zip(&sighashes) {
             let mut sig = Vec::new();
-            input.script_sig().write(&mut sig).unwrap();
+            write_script(&mut sig, input.script_sig()).unwrap();
             let script =
                 zcash_script::script::Raw::from_raw_parts(sig[1..].to_vec(), p2pkh_script(&h));
             let good = *sighash;
@@ -1395,6 +1422,36 @@ mod tests {
         assert!(branch_for(3_543_404, 0x77190ad9).is_err());
     }
 
+    /// NU8 (ZIP 280, branch 0x42e13092): the transaction stays v6, commits to the new
+    /// branch and keeps its 120-block validity. Until the library knows the Mainnet
+    /// height of NU8, a server announcing that branch is refused (update the app);
+    /// from that height on, it is used.
+    #[test]
+    fn nu8_transaction_is_v6_and_commits_to_the_new_branch() {
+        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
+        let (key, h) = own();
+        let plan = plan_send(vec![utxo(150_000, 7, &h)], 100_000).unwrap();
+        let recipient = Recipient::P2pkh([9; 20]);
+        let target = 3_700_000;
+        let signed = build_signed(&plan, &key, &h, &recipient, target, BranchId::Nu8).unwrap();
+        let tx = Transaction::read(&signed.raw[..], BranchId::Nu8).unwrap();
+        assert_eq!(tx.version(), TxVersion::V6);
+        assert_eq!(tx.consensus_branch_id(), BranchId::Nu8);
+        assert_eq!(u32::from(tx.expiry_height()), target + 120);
+        assert_eq!(tx.txid().to_string(), signed.txid);
+        match MainNetwork.activation_height(NetworkUpgrade::Nu8) {
+            None => assert!(branch_for(target, 0x42e1_3092).is_err()),
+            Some(height) => {
+                let height = u32::from(height);
+                assert_eq!(
+                    u32::from(branch_for(height, 0x42e1_3092).unwrap()),
+                    0x42e1_3092
+                );
+                assert!(branch_for(height - 1, 0x42e1_3092).is_err());
+            }
+        }
+    }
+
     /// Maya deposit (real memo from a ZEC → ETH quote): vault and change outputs, then
     /// a zero-value OP_RETURN carrying the memo; reread by the official library, with
     /// the memo output's size counted in the fee.
@@ -1417,11 +1474,15 @@ mod tests {
         let vault = parse_recipient("t1VtnnhTYhmADh7L2uKU3Sev7GscBHT6HfE").unwrap();
         let signed = build_signed(&plan, &key, &h, &vault, target, branch).unwrap();
         let tx = Transaction::read(&signed.raw[..], branch).unwrap();
-        let outputs = &tx.transparent_bundle().unwrap().vout;
+        let outputs = tx.transparent_bundle().unwrap().vout();
         let values: Vec<u64> = outputs.iter().map(|o| u64::from(o.value())).collect();
         assert_eq!(values, vec![139_440, plan.change, 0]);
         let mut memo_output = Vec::new();
-        outputs[2].write(&mut memo_output).unwrap();
+        zcash_primitives::transaction::components::transparent::write_txout(
+            &mut memo_output,
+            &outputs[2],
+        )
+        .unwrap();
         assert_eq!(
             memo_output.len() as u64,
             crate::btc_tx::op_return_output_size(memo.len())

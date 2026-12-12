@@ -6,6 +6,12 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 ## [Unreleased]
 
 ### Changed
+- **Zcash: NU8 (ZIP 280).** The Zcash libraries and frost-zec move to their NU8 versions. NU8 has been active on
+  the test network since block 4,726,000 (11 December); its mainnet height is not set yet. Once it is, a version
+  of the wallet that carries it will be needed to keep sending ZEC after mainnet activation. On the test network,
+  two FROST sends between two groups, with frost-zec's NU8 version as the co-signer, were mined on 12 December as
+  NU8 transactions (version 6, branch ID 0x42E13092). A co-signer built before NU8 refuses a request made under
+  NU8: both devices need the update.
 - FROST (Zcash): the signing request shown as an animated QR code is shorter. It no longer carries the witnesses of
   the spent notes, the viewing key or the ZIP 32 derivations: the co-signer checks the spends against its own copy
   of the group's viewing key and does not use them. In a send on the test network, the request took 25 QR parts
