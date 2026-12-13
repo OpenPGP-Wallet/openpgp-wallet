@@ -1192,6 +1192,33 @@ mod tests {
         );
     }
 
+    /// After Glamsterdam the network records every ETH movement as an event of its own,
+    /// here the bridge fee paid in ETH on top of the token sold: not another token
+    /// leaving the user, so the transfer is verified as before.
+    #[test]
+    fn eth_recorded_by_the_network_is_not_another_token() {
+        let arbitrum = Receiver::Evm([0x22; 20]);
+        let mut logs = token_flow();
+        logs.push(SimulatedLog {
+            address: eth_rpc::PROTOCOL_TRANSFER_EMITTER,
+            topics: vec![
+                topic("Transfer(address,address,uint256)"),
+                padded(&USER),
+                padded(&addr(DIAMOND)),
+            ],
+            data: word(5),
+        });
+        logs.push(started(EVENT_TO_ARBITRUM));
+        let mut calls = calls(logs);
+        let err = verify_simulation(&calls, &expected(&arbitrum, 42161)).unwrap_err();
+        assert!(err.to_string().contains("un autre jeton"), "{err}");
+        eth_rpc::unify_native_transfers(&mut calls, false);
+        assert_eq!(
+            verify_simulation(&calls, &expected(&arbitrum, 42161)).unwrap(),
+            Verification::Verified
+        );
+    }
+
     /// Every diversion is refused, never flagged as just a hidden bridge.
     #[test]
     fn diversions_are_refused() {

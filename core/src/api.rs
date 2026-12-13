@@ -2256,14 +2256,14 @@ pub fn has_pending_sol(address: &str, network: &wallet_flow::SolNetwork) -> Resu
 /// `send_swap_btc`), far above usual rates; only extreme, brief spikes have
 /// exceeded it.
 pub const BTC_SWAP_MAX_FEE_RATE_SAT_VB: u32 = 300;
-/// Gas for a simple ETH transfer to an ordinary address.
-pub const EVM_TRANSFER_GAS_LIMIT: u64 = 21_000;
-/// Gas cap for a deposit on the THORChain router: measured at 45,632 for real
-/// (`eth_estimateGas`, test
-/// `thorchain_router_deposit_gas_vs_intrinsic_on_the_real_network`), so more than
-/// 3x headroom; also used as the bound shown as the maximum fee BEFORE
-/// confirmation.
-pub const EVM_SWAP_MAX_GAS_LIMIT: u64 = 150_000;
+/// Gas cap for a deposit on the THORChain router or a CoW EthFlow order, also shown
+/// as the maximum fee BEFORE confirmation. Sized for Glamsterdam (EIP-8037, Ethereum
+/// mainnet on 2027-01-26), which makes every new account and storage slot several
+/// times dearer. Measured on 2026-12-10, before and after, the second by running the
+/// mainnet contracts on Sepolia, where the upgrade is live: deposit of ETH to a vault
+/// in use 44,261 then 54,222, to a vault never used 69,609 then 239,549 (287,459 with
+/// the 20% margin); EthFlow order 57,034 then 145,403.
+pub const EVM_SWAP_MAX_GAS_LIMIT: u64 = 350_000;
 
 /// Gas price shown in the confirmation dialog, THEN used as is for signing (never
 /// reread after confirmation): "sign what you see", applied to fees. Refused above
@@ -2328,6 +2328,8 @@ impl EvmFee {
 /// such as MetaMask's). With 21,000 gas such a transfer runs out of gas and the fee
 /// is lost: measured on 2026-12-03, 21,220 to 26,248 gas for delegated accounts on
 /// Ethereum, 21,227 on Base and BSC. The gas limit is then estimated, as for a call.
+/// Without code, the recipient may still be an address never used, which costs more
+/// since Glamsterdam: see `codeless_transfer_gas`.
 pub fn evm_fee_for_confirmation(
     network: &wallet_flow::EvmNetwork,
     from: &[u8; 20],
@@ -2339,7 +2341,9 @@ pub fn evm_fee_for_confirmation(
     let gas_price = rpc.gas_price()?;
     check_evm_gas_price(network, gas_price)?;
     let fixed = match (network.transfer_gas, data.is_empty()) {
-        (Some(fixed), true) if rpc.code(&derivation::format_address(to))?.is_empty() => Some(fixed),
+        (Some(fixed), true) if rpc.code(&derivation::format_address(to))?.is_empty() => {
+            Some(codeless_transfer_gas(&rpc, fixed, to)?)
+        }
         _ => None,
     };
     let gas_limit = match fixed {
@@ -2351,6 +2355,9 @@ pub fn evm_fee_for_confirmation(
                 from != &[0u8; 20],
                 "adresse d'envoi inconnue : déverrouillez le portefeuille"
             );
+            // A plain transfer of zero ("Max": the amount is not known yet) creates no
+            // account, so its estimate would miss that cost: one wei stands in for it.
+            let value = if data.is_empty() { value.max(1) } else { value };
             // Estimate refused for lack of funds: a clear message rather than the node's raw
             // error, which depends on its software ("insufficient funds" on Arbitrum, "EVM
             // error: OutOfFunds" on OP Mainnet, seen with a zero balance).
@@ -2373,14 +2380,7 @@ pub fn evm_fee_for_confirmation(
                         e
                     }
                 })?;
-            let with_margin = estimated
-                .saturating_add(estimated / 5)
-                .max(eth_tx::intrinsic_gas(data));
-            anyhow::ensure!(
-                with_margin <= EVM_MAX_ESTIMATED_GAS,
-                "gas estimé anormalement élevé ({with_margin}, maximum {EVM_MAX_ESTIMATED_GAS}) — envoi refusé"
-            );
-            with_margin
+            estimated_gas_limit(estimated, data)?
         }
     };
     let l1_fee = evm_l1_fee(network, to, value, data, gas_price, gas_limit)?;
@@ -2389,6 +2389,44 @@ pub fn evm_fee_for_confirmation(
         gas_limit,
         l1_fee,
     })
+}
+
+/// Gas limit signed for an estimate: 20% more, never below the minimum to submit the
+/// transaction, refused above `EVM_MAX_ESTIMATED_GAS`.
+fn estimated_gas_limit(estimated: u64, data: &[u8]) -> Result<u64> {
+    let with_margin = estimated
+        .saturating_add(estimated / 5)
+        .max(eth_tx::intrinsic_gas(data));
+    anyhow::ensure!(
+        with_margin <= EVM_MAX_ESTIMATED_GAS,
+        "gas estimé anormalement élevé ({with_margin}, maximum {EVM_MAX_ESTIMATED_GAS}) — envoi refusé"
+    );
+    Ok(with_margin)
+}
+
+/// Gas limit of a plain transfer to `to`, an address without code, on a network where
+/// it has a known cost (`fixed`: 21,000). Since Glamsterdam (EIP-8037: Sepolia since
+/// 2026-10-06, Ethereum mainnet on 2027-01-26, the other networks at their own pace),
+/// sending to an address never used also pays for creating the account: 207,391 gas
+/// estimated on Sepolia on 2026-12-10. With 21,000 the transfer is mined but fails,
+/// and the fee is lost. The node therefore says what it costs today, and `fixed` is
+/// kept to the unit whenever it is enough.
+///
+/// Without code to run, neither the sender nor the amount changes the cost: the zero
+/// address, which holds coins on every network with a fixed cost, stands in for the
+/// sender, and one wei for the amount. An account with too little to send thus still
+/// gets its fee, then a funds message with both figures.
+fn codeless_transfer_gas(rpc: &eth_rpc::EthRpc, fixed: u64, to: &[u8; 20]) -> Result<u64> {
+    let needed = rpc.estimate_gas(
+        &derivation::format_address(&[0u8; 20]),
+        &derivation::format_address(to),
+        1,
+        &[],
+    )?;
+    if needed <= fixed {
+        return Ok(fixed);
+    }
+    estimated_gas_limit(needed, &[])
 }
 
 /// Ethereum posting fee for a transaction on an OP Stack network (Base), 25% margin
@@ -2553,9 +2591,9 @@ pub fn ensure_sol_transfer_funds(
 // recomputed when the confirmation dialog opens, so the amount shown (and signed)
 // stays exact if the fees have moved.
 
-/// Estimated fee for a maximum EVM transfer: gas for a zero transfer to `to` (the
-/// amount does not change the gas of a native transfer; an estimate with the whole
-/// balance would fail for lack of anything to pay the gas with).
+/// Estimated fee for a maximum EVM transfer to `to`: the amount does not change the gas
+/// of a native transfer, and an estimate with the whole balance would fail for lack of
+/// anything to pay the gas with (see `evm_fee_for_confirmation` for a zero amount).
 pub fn evm_max_fee(
     network: &wallet_flow::EvmNetwork,
     from: Option<&str>,
@@ -2958,8 +2996,11 @@ pub fn send_swap_evm(
     rpc.send_raw_transaction(&raw_tx)
 }
 
-/// Gas cap for an ERC-20 approval (`approve`): usually 46,000 to 60,000.
-pub const EVM_APPROVE_MAX_GAS_LIMIT: u64 = 100_000;
+/// Gas cap for an ERC-20 approval (`approve`): usually 46,000 to 60,000, and 129,121
+/// (DAI) to 140,140 (USDC) since Glamsterdam, which makes the new storage slot of a
+/// first approval dearer (measured like `EVM_SWAP_MAX_GAS_LIMIT`; 168,168 with the 20%
+/// margin).
+pub const EVM_APPROVE_MAX_GAS_LIMIT: u64 = 250_000;
 
 /// Gas caps (approval, deposit) for a swap on `network`. Where the gas limit also
 /// counts posting to Ethereum (Arbitrum, `transfer_gas` = `None`), it rises with
@@ -3611,8 +3652,9 @@ pub fn send_cow_eth_flow(
 /// allowed.
 const LIFI_HIDDEN_RECEIVER_BRIDGES: [&str; 1] = ["relaydepository"];
 /// Gas cap for a LI.FI call (a bridge with a prior swap: ~550,000 measured in
-/// simulation on Ethereum).
-const LIFI_MAX_GAS: u64 = 1_000_000;
+/// simulation on Ethereum). Glamsterdam adds 47% to 86% to the routes measured on
+/// 2026-12-10 like `EVM_SWAP_MAX_GAS_LIMIT` (483,268 then 732,657 for the dearest).
+const LIFI_MAX_GAS: u64 = 1_500_000;
 /// Solana fee budget for a LI.FI send (fees, priority, rent for a bridge order
 /// account): 0.01 SOL.
 pub const LIFI_SOL_FEE_BUDGET_LAMPORTS: u64 = 10_000_000;
@@ -5191,14 +5233,17 @@ pub fn verify_moonpay_router(
     moonpay_trade::verify_router(&simulated, &expected)
 }
 
-/// Gas cap for a MoonPay Trade swap through the router (~325,000 measured in
-/// simulation on Ethereum on 2026-10-07, ETH → USDC); Arbitrum: the limit also
-/// counts posting to Ethereum.
+/// Gas cap for a MoonPay Trade swap through the router; Arbitrum: the limit also
+/// counts posting to Ethereum. The route decides: on Ethereum, ~325,000 measured on
+/// 2026-10-07 (ETH → USDC), but 435,560 to 1,218,317 on 2026-12-10 over 14 quotes: with
+/// the 20% margin, half of them went over the former cap of 700,000. The router's quotes
+/// are signed for one network, so Glamsterdam's cost could not be measured on Sepolia:
+/// the rest of the cap allows for what it adds to LI.FI's routes (`LIFI_MAX_GAS`).
 fn moonpay_gas_cap(network: &wallet_flow::EvmNetwork) -> u64 {
     if network.transfer_gas.is_none() {
         EVM_MAX_ESTIMATED_GAS
     } else {
-        700_000
+        3_000_000
     }
 }
 
@@ -6438,6 +6483,14 @@ fn jupiter_sol_reserve(
     Ok(reserve)
 }
 
+/// An EVM address nobody has used: 20 random bytes. Only to ask what a transfer to a
+/// new address costs, never a recipient.
+fn never_used_address() -> Result<String> {
+    let mut address = [0u8; 20];
+    getrandom::getrandom(&mut address).map_err(|e| anyhow::anyhow!("aléa indisponible : {e}"))?;
+    Ok(derivation::format_address(&address))
+}
+
 /// "Max" unavailable for this swap.
 pub const SWAP_MAX_UNAVAILABLE: &str =
     "« Max » indisponible pour cet échange — saisissez le montant";
@@ -6462,9 +6515,17 @@ pub fn swap_max(
         return token_max(from_coin, from_network, owner);
     }
     if let Some(net) = wallet_flow::evm_network(from_network) {
-        let transfer = evm_max_fee(net, Some(owner), owner)?;
+        // A plain deposit (SwapKit) usually goes to an address made for this swap, never
+        // used before: reserve what such a transfer costs.
+        let recipient = if protocol == "swapkit" {
+            never_used_address()?
+        } else {
+            owner.to_string()
+        };
+        let transfer = evm_max_fee(net, Some(owner), &recipient)?;
         let gas_limit = match protocol {
             "lifi" => lifi_gas_cap(net),
+            "moonpay" => moonpay_gas_cap(net),
             "swapkit" => transfer.gas_limit,
             _ => swap_gas_caps(net).1,
         };
@@ -8597,12 +8658,14 @@ mod tests {
         let evm = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
         let net = wallet_flow::evm_network("evm_mainnet").unwrap();
         let balance = get_evm_balance(evm, net).unwrap();
-        let gas_price = evm_max_fee(net, Some(evm), evm).unwrap().gas_price;
+        let deposit = evm_max_fee(net, Some(evm), &never_used_address().unwrap()).unwrap();
+        let gas_price = deposit.gas_price;
         for (protocol, gas_limit) in [
             ("thorchain", EVM_SWAP_MAX_GAS_LIMIT),
             ("cow", EVM_SWAP_MAX_GAS_LIMIT),
             ("lifi", LIFI_MAX_GAS),
-            ("swapkit", EVM_TRANSFER_GAS_LIMIT),
+            ("moonpay", moonpay_gas_cap(net)),
+            ("swapkit", deposit.gas_limit),
         ] {
             let max = parse(
                 &swap_max(protocol, "evm", "evm_mainnet", "btc", evm).unwrap(),
@@ -10122,6 +10185,189 @@ mod tests {
             assert!(fee.gas_price > 0, "{}", net.id);
             assert!(fee.gas_limit >= 21_000, "{}", net.id);
             assert_eq!(fee.l1_fee > 0, net.op_stack_l1_fee, "{} : frais L1", net.id);
+        }
+    }
+
+    /// Answers JSON-RPC like a node after Glamsterdam: a plain transfer costs 21,000 gas
+    /// to `USED`, and `new_account` gas to any other address as soon as it moves
+    /// something. Returns its address and the estimates it was asked for.
+    fn glamsterdam_node(
+        new_account: u64,
+    ) -> (
+        &'static str,
+        std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    ) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let (mut raw, mut buf) = (Vec::new(), [0u8; 4096]);
+                let body = loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    let body = text.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+                    match serde_json::from_str::<serde_json::Value>(body) {
+                        Ok(body) => break body,
+                        Err(_) => assert!(n > 0, "requête incomplète : {text}"),
+                    }
+                };
+                let result = match body["method"].as_str().unwrap() {
+                    "eth_gasPrice" => "0x3b9aca00".to_string(),
+                    "eth_getCode" => "0x".to_string(),
+                    "eth_estimateGas" => {
+                        let tx = &body["params"][0];
+                        log.lock().unwrap().push(tx.clone());
+                        let free = tx["to"].as_str().unwrap().eq_ignore_ascii_case(USED)
+                            || tx["value"] == "0x0";
+                        format!("0x{:x}", if free { 21_000 } else { new_account })
+                    }
+                    other => panic!("appel inattendu : {other}"),
+                };
+                let answer =
+                    serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": result}).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .unwrap();
+            }
+        });
+        (Box::leak(url.into_boxed_str()), asked)
+    }
+
+    const SENDER: &str = "0x28C6c06298d514Db089934071355E5743bf21d60";
+    const USED: &str = "0x000000000000000000000000000000000000dEaD";
+    const NEVER_USED: &str = "0x1111111111111111111111111111111111111111";
+
+    /// After Glamsterdam, a transfer to an address never used pays for creating the
+    /// account: the gas limit signed covers it (207,391 as estimated on Sepolia, plus
+    /// 20%), for a typed amount as for "Max", which asks with a zero amount. An address
+    /// already used keeps 21,000 to the unit.
+    #[test]
+    fn a_transfer_to_a_never_used_address_pays_for_the_new_account() {
+        let (rpc, asked) = glamsterdam_node(207_391);
+        let net = wallet_flow::EvmNetwork {
+            rpc,
+            ..wallet_flow::ETHEREUM_MAINNET
+        };
+        let gas = |to: &str, amount: &str| {
+            evm_transfer_fee_for_confirmation(&net, Some(SENDER), to, amount)
+                .unwrap()
+                .gas_limit
+        };
+        assert_eq!(gas(USED, "0.5"), 21_000);
+        assert_eq!(gas(NEVER_USED, "0.5"), 248_869);
+        let max = evm_max_fee(&net, Some(SENDER), NEVER_USED).unwrap();
+        assert_eq!(max.gas_limit, 248_869);
+        assert_eq!(
+            evm_max_fee(&net, Some(SENDER), USED).unwrap().gas_limit,
+            21_000
+        );
+
+        // The question to the node depends neither on the sender's funds nor on the
+        // amount: an account with too little still gets the fee, then a funds message.
+        for tx in asked.lock().unwrap().iter() {
+            assert_eq!(tx["from"], "0x0000000000000000000000000000000000000000");
+            assert_eq!(tx["value"], "0x1");
+        }
+    }
+
+    /// The same on a network whose gas is always estimated (Arbitrum, networks added by
+    /// the user), from the real sender: "Max" does not miss the new account either.
+    #[test]
+    fn max_to_a_never_used_address_counts_the_new_account_where_gas_is_estimated() {
+        let (rpc, asked) = glamsterdam_node(207_391);
+        let net = wallet_flow::EvmNetwork {
+            rpc,
+            transfer_gas: None,
+            ..wallet_flow::ETHEREUM_MAINNET
+        };
+        let max = evm_max_fee(&net, Some(SENDER), NEVER_USED).unwrap();
+        assert_eq!(max.gas_limit, 248_869);
+        let typed = evm_transfer_fee_for_confirmation(&net, Some(SENDER), NEVER_USED, "0.5");
+        assert_eq!(typed.unwrap().gas_limit, 248_869);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked[0]["value"], "0x1");
+        assert_eq!(asked[1]["value"], "0x6f05b59d3b20000");
+        assert!(asked
+            .iter()
+            .all(|tx| tx["from"].as_str().unwrap().eq_ignore_ascii_case(SENDER)));
+    }
+
+    /// A node asking for an absurd amount of gas is not believed for a new address
+    /// either.
+    #[test]
+    fn an_absurd_cost_for_a_new_address_is_refused() {
+        let (rpc, _) = glamsterdam_node(EVM_MAX_ESTIMATED_GAS);
+        let net = wallet_flow::EvmNetwork {
+            rpc,
+            ..wallet_flow::ETHEREUM_MAINNET
+        };
+        let err = evm_transfer_fee_for_confirmation(&net, Some(SENDER), NEVER_USED, "0.5")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("anormalement élevé"), "{err}");
+    }
+
+    /// The swap caps let through what Glamsterdam's prices ask for, 20% margin included
+    /// (gas of the mainnet contracts run on Sepolia on 2026-12-10).
+    #[test]
+    fn swap_gas_caps_cover_glamsterdam_prices() {
+        let (approve, deposit) = swap_gas_caps(&wallet_flow::ETHEREUM_MAINNET);
+        for (what, measured, cap) in [
+            ("première autorisation USDC", 140_140, approve),
+            ("première autorisation USDT", 131_670, approve),
+            ("dépôt THORChain, coffre neuf", 239_549, deposit),
+            ("dépôt THORChain USDC, coffre neuf", 207_745, deposit),
+            ("ordre CoW EthFlow", 145_403, deposit),
+            (
+                "LI.FI USDC vers Polygon",
+                732_657,
+                lifi_gas_cap(&wallet_flow::ETHEREUM_MAINNET),
+            ),
+            (
+                "MoonPay ETH vers LINK, avant Glamsterdam",
+                1_218_317,
+                moonpay_gas_cap(&wallet_flow::ETHEREUM_MAINNET),
+            ),
+        ] {
+            let limit = estimated_gas_limit(measured, &[]).unwrap();
+            assert!(limit <= cap, "{what} : {limit} > {cap}");
+        }
+    }
+
+    /// Real networks, read-only: a transfer to an address already used keeps 21,000 gas
+    /// where the cost is fixed; to an address never used, what the network asks today:
+    /// the new account on Sepolia (Glamsterdam live), 21,000 elsewhere until the upgrade
+    /// reaches each network.
+    /// `cargo test -- --ignored evm_fee_for_a_never_used_address --nocapture`
+    #[test]
+    #[ignore]
+    fn evm_fee_for_a_never_used_address_on_every_network() {
+        for net in wallet_flow::EVM_NETWORKS.iter() {
+            let gas = |to: &str| {
+                evm_transfer_fee_for_confirmation(net, Some(SENDER), to, "0")
+                    .unwrap_or_else(|e| panic!("{} : {e:#}", net.id))
+                    .gas_limit
+            };
+            let (used, new) = (gas(USED), gas(&never_used_address().unwrap()));
+            println!(
+                "{:>18} : déjà utilisée {used}, jamais utilisée {new}",
+                net.id
+            );
+            if let Some(fixed) = net.transfer_gas {
+                assert_eq!(used, fixed, "{}", net.id);
+                assert!(new >= fixed, "{}", net.id);
+            }
+            if net.id == "evm_sepolia" {
+                assert!(new > 204_600, "{new}");
+            }
         }
     }
 

@@ -5,6 +5,22 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+### Fixed
+- **Ready for Glamsterdam, the Ethereum upgrade planned for 26 January 2027.** Sepolia, a test network, already runs
+  it, and the changes below were checked there. Other networks may adopt the same rules later, at their own pace.
+  - Sending ETH to an address never used will also pay for creating the account: 204,600 gas instead of 21,000. The
+    wallet signed a fixed 21,000, so such a transfer would have been recorded as failed and its fee lost (the amount
+    stays in the wallet). It now asks the network what the transfer costs, also for "Max" and for deposits to swap
+    providers. A transfer to an address already used keeps 21,000.
+  - Approving a token for the first time and selling ETH through CoW Swap will cost more gas than the wallet's safety
+    caps allowed, and would have been refused. The caps are raised, and so is the maximum fee shown before a swap; the
+    gas limit that is signed still follows the network's estimate.
+  - The network will record every movement of ETH as an event. The checks made before signing a swap did not know these
+    events: on Ethereum, they would have refused LI.FI swaps paid in ETH and MoonPay Trade swaps from or to ETH. They
+    now read them.
+- MoonPay Trade: a swap whose route needs more gas than the wallet's cap was refused before it was sent. On 10 December,
+  half of the quotes measured on Ethereum went over that cap. It is raised, and "Max" now sets this fee aside.
+
 ### Changed
 - **Zcash: NU8 (ZIP 280).** The Zcash libraries and frost-zec move to their NU8 versions. NU8 has been active on
   the test network since block 4,726,000 (11 December); its mainnet height is not set yet. Once it is, a version
