@@ -5,6 +5,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+## [2.21.0] - 2026-12-16
+
 ### Fixed
 - **Ready for Glamsterdam, the Ethereum upgrade planned for 26 January 2027.** Sepolia, a test network, already runs
   it, and the changes below were checked there. Other networks may adopt the same rules later, at their own pace.
@@ -556,7 +558,8 @@ The app is renamed "PGP Wallet".
 First working proof of concept: a non-custodial Bitcoin, Ethereum and Solana wallet whose master key is
 protected by 2-of-3 Shamir secret sharing and OpenPGP, with no seed phrase.
 
-[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.20.2...HEAD
+[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.21.0...HEAD
+[2.21.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.21.0
 [2.20.2]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.2
 [2.20.1]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.1
 [2.20.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.0
