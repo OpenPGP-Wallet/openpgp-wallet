@@ -5,6 +5,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+## [2.21.0] - 2026-12-16
+
 ### Fixed
 - **Ready for Glamsterdam, the Ethereum upgrade planned for 26 January 2027.** Sepolia, a test network, already runs
   it, and the changes below were checked there. Other networks may adopt the same rules later, at their own pace.
@@ -22,9 +24,10 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   half of the quotes measured on Ethereum went over that cap. It is raised, and "Max" now sets this fee aside.
 
 ### Changed
-- **Zcash: NU8 (ZIP 280).** The Zcash libraries and frost-zec move to their NU8 versions. NU8 has been active on
-  the test network since block 4,726,000 (11 December); its mainnet height is not set yet. Once it is, a version
-  of the wallet that carries it will be needed to keep sending ZEC after mainnet activation. On the test network,
+- **Zcash: NU8 (ZIP 280).** The Zcash libraries and frost-zec move to their NU8 versions. NU8 activates on
+  mainnet at block 3,685,000, expected on 17 December; it has been active on the test network since block 4,726,000
+  (11 December). From that block on, the network accepts only NU8 transactions: a version of the wallet that does
+  not know this height, 2.20.2 or older, cannot send ZEC any more. Funds are not affected. On the test network,
   two FROST sends between two groups, with frost-zec's NU8 version as the co-signer, were mined on 12 December as
   NU8 transactions (version 6, branch ID 0x42E13092). A co-signer built before NU8 refuses a request made under
   NU8: both devices need the update.
@@ -555,7 +558,8 @@ The app is renamed "PGP Wallet".
 First working proof of concept: a non-custodial Bitcoin, Ethereum and Solana wallet whose master key is
 protected by 2-of-3 Shamir secret sharing and OpenPGP, with no seed phrase.
 
-[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.20.2...HEAD
+[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.21.0...HEAD
+[2.21.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.21.0
 [2.20.2]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.2
 [2.20.1]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.1
 [2.20.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.0
