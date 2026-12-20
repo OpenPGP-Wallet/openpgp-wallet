@@ -8,6 +8,9 @@
 //!   sync    --net test|main --dir DIR
 //!   balance --net test|main --dir DIR
 //!   send    --net test|main --dir DIR --via EXCHANGE --to ADDRESS --amount ZATOSHIS [--memo TEXT]
+//!   move-out --net test|main --dir DIR --via EXCHANGE --to ADDRESS
+//!           every spendable note, less the fee, to ADDRESS (the app's "Move everything
+//!           to my ZEC account"); `setup` is refused on Mainnet, like in the app
 //!
 //! The co-signer side: `frost-zec qr setup --as cosigner --network test --via EXCHANGE`
 //! then `frost-zec qr sign --as cosigner --via EXCHANGE`. Messages are the same
@@ -111,11 +114,15 @@ fn main() -> Result<()> {
                 balance.spendable, balance.pending, balance.scanned_height, balance.chain_height
             );
         }
-        "send" => {
+        "send" | "move-out" => {
             let via = PathBuf::from(required(&args, "--via")?);
             let to = required(&args, "--to")?;
-            let amount: u64 = required(&args, "--amount")?.parse().context("--amount in zatoshis")?;
-            let prepared = zcash_frost::send_prepare(&dir, net, to, amount, option(&args, "--memo"))?;
+            let prepared = if command == "move-out" {
+                zcash_frost::move_out_prepare(&dir, net, to)?
+            } else {
+                let amount: u64 = required(&args, "--amount")?.parse().context("--amount in zatoshis")?;
+                zcash_frost::send_prepare(&dir, net, to, amount, option(&args, "--memo"))?
+            };
             println!(
                 "  prepared: {} zat to {}, fee {} zat",
                 prepared.summary.amount, prepared.summary.recipient, prepared.summary.fee
@@ -132,7 +139,7 @@ fn main() -> Result<()> {
             let txid = zcash_frost::send_finish(&dir, pending, &reply)?;
             println!("  broadcast: {txid}");
         }
-        _ => bail!("usage: frost_coordinator <setup | sync | balance | send> --net test|main --dir DIR ..."),
+        _ => bail!("usage: frost_coordinator <setup | sync | balance | send | move-out> --net test|main --dir DIR ..."),
     }
     Ok(())
 }

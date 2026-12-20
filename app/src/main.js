@@ -1216,7 +1216,6 @@ const I18N = {
     "nav.frost": "FROST",
     "frost.title": "Compte FROST 2-of-3 (Zcash protégé)",
     "frost.subtitle": "Vos ZEC protégés sur un compte que deux de trois appareils doivent signer : cet ordinateur, un co-signataire et une sauvegarde. Le co-signataire vérifie chaque transaction lui-même avant de signer.",
-    "frost.createMain": "+ Créer sur Mainnet",
     "frost.createTest": "+ Créer sur le réseau de test",
     "frost.refresh": "Synchroniser",
     "frost.none": "Aucun compte FROST pour l'instant.",
@@ -1270,7 +1269,6 @@ const I18N = {
     "frost.finishTitle": "Terminer la création du compte FROST",
     "frost.finishStep": "Entrez votre mot de passe, puis récupérez la dernière réponse du co-signataire. Si elle n'est plus affichée, lancez « frost-zec qr done » sur le co-signataire.",
     "frost.verified": "Confirmé par le co-signataire",
-    "frost.recoverMain": "Récupérer sur Mainnet…",
     "frost.recoverTest": "Récupérer sur le réseau de test…",
     "frost.recoverTitleMain": "Récupérer un compte FROST (Mainnet)",
     "frost.recoverTitleTest": "Récupérer un compte FROST (réseau de test)",
@@ -1289,6 +1287,12 @@ const I18N = {
     "frost.sweep": "Tout transférer vers le nouveau compte…",
     "frost.sweepTitle": "Transférer l'ancien compte",
     "frost.sweepStep2": "{amount} {unit} vers le nouveau compte (frais {fee} {unit}). Entrez votre mot de passe pour créer la demande de signature.",
+    "frost.retired": "FROST n'est plus proposé sur Mainnet. Un éditeur des ZIP de Zcash recommande de ne plus déployer FROST : des ZEC laissés sur un compte FROST risquent d'être gelés par le protocole post-quantique intérimaire de Zcash. Si vous avez un compte FROST Mainnet, transférez ses fonds vers votre compte ZEC ordinaire. Le réseau de test reste disponible pour les essais.",
+    "frost.mainRetired": "À vider : des ZEC laissés sur ce compte risquent d'être gelés par le protocole post-quantique intérimaire de Zcash. Transférez tout vers votre compte ZEC ordinaire, puis retirez ce compte du portefeuille.",
+    "frost.moveOut": "Tout transférer vers mon compte ZEC…",
+    "frost.moveOutTitle": "Tout transférer vers mon compte ZEC",
+    "frost.moveOutStep2": "{amount} {unit} vers votre compte ZEC protégé (frais {fee} {unit}). Entrez votre mot de passe pour créer la demande de signature.",
+    "frost.moveOutNoAddress": "Adresse ZEC protégée du profil introuvable : déverrouillez le portefeuille avec votre mot de passe, puis réessayez.",
     "frost.removeOld": "Retirer l'ancien compte du portefeuille",
     "frost.waitSync": "Synchronisation en cours : un instant…",
     "frost.recipientOk": "Adresse valide : protégée, réseau principal, acceptée par le co-signataire.",
@@ -2037,7 +2041,6 @@ const I18N = {
     "nav.frost": "FROST",
     "frost.title": "FROST 2-of-3 account (shielded Zcash)",
     "frost.subtitle": "Your shielded ZEC on an account that two of three devices must sign: this computer, a co-signer and a backup. The co-signer checks every transaction itself before signing.",
-    "frost.createMain": "+ Create on Mainnet",
     "frost.createTest": "+ Create on testnet",
     "frost.refresh": "Sync",
     "frost.none": "No FROST account yet.",
@@ -2091,7 +2094,6 @@ const I18N = {
     "frost.finishTitle": "Finish the FROST account setup",
     "frost.finishStep": "Enter your password, then get the co-signer's last answer. If it is no longer shown, run “frost-zec qr done” on the co-signer.",
     "frost.verified": "Confirmed by the co-signer",
-    "frost.recoverMain": "Recover on Mainnet…",
     "frost.recoverTest": "Recover on testnet…",
     "frost.recoverTitleMain": "Recover a FROST account (Mainnet)",
     "frost.recoverTitleTest": "Recover a FROST account (testnet)",
@@ -2110,6 +2112,12 @@ const I18N = {
     "frost.sweep": "Move everything to the new account…",
     "frost.sweepTitle": "Move the old account",
     "frost.sweepStep2": "{amount} {unit} to the new account (fee {fee} {unit}). Enter your password to create the signing request.",
+    "frost.retired": "FROST is no longer offered on Mainnet. A Zcash ZIP editor recommends against any further FROST deployment: ZEC left in a FROST account may be frozen by Zcash's interim post-quantum protocol. If you have a Mainnet FROST account, move its funds to your ordinary ZEC account. Testnet stays available for trials.",
+    "frost.mainRetired": "To empty: ZEC left in this account may be frozen by Zcash's interim post-quantum protocol. Move everything to your ordinary ZEC account, then remove this account from the wallet.",
+    "frost.moveOut": "Move everything to my ZEC account…",
+    "frost.moveOutTitle": "Move everything to my ZEC account",
+    "frost.moveOutStep2": "{amount} {unit} to your shielded ZEC account (fee {fee} {unit}). Enter your password to create the signing request.",
+    "frost.moveOutNoAddress": "The profile's shielded ZEC address is not known: unlock the wallet with your password, then try again.",
     "frost.removeOld": "Remove the old account from the wallet",
     "frost.waitSync": "Syncing: one moment…",
     "frost.recipientOk": "Valid address: shielded, mainnet, accepted by the co-signer.",
@@ -10302,10 +10310,10 @@ async function loadFrostAccounts() {
     }
     const has = (network) => accounts.some((a) => a.network === network && !a.old);
     const busy = (network) => accounts.some((a) => a.network === network);
-    frostEl("frost-create-main").classList.toggle("hidden", has("main"));
+    // No FROST account is created or recovered on Mainnet any more
+    // (zcash/pqzcash#49): those buttons exist for testnet only.
     frostEl("frost-create-test").classList.toggle("hidden", has("test"));
     // A recovery creates the network's account and keeps the old one aside.
-    frostEl("frost-recover-main").classList.toggle("hidden", busy("main"));
     frostEl("frost-recover-test").classList.toggle("hidden", busy("test"));
     frostEl("frost-refresh").classList.toggle("hidden", !accounts.length);
     return accounts;
@@ -10392,6 +10400,19 @@ function frostAccountRow(account) {
   const remove = frostButton("link", t("frost.remove"), () => removeFrostAccount(account.network));
   const actions = document.createElement("div");
   actions.className = "row-buttons";
+  // Mainnet: FROST is retired (zcash/pqzcash#49). The card says so and offers
+  // only to move every coin to the wallet's ordinary shielded account; no
+  // address to receive more, no ordinary send.
+  const retired = document.createElement("p");
+  retired.className = "error";
+  retired.textContent = t("frost.mainRetired");
+  if (account.network === "main" && account.confirmed) {
+    actions.append(
+      frostButton("primary", t("frost.moveOut"), () => openFrostMoveOut(account.network)),
+    );
+    row.append(title, retired, balance, sync, actions, remove);
+    return row;
+  }
   if (!account.confirmed) {
     // The co-signer may never have taken the last setup message, and then the
     // account can never sign: no address and no way to receive until the user
@@ -10402,7 +10423,8 @@ function frostAccountRow(account) {
     actions.append(
       frostButton("primary", t("frost.finishSetup"), () => openFrostFinish(account.network)),
     );
-    row.append(title, warning, balance, sync, actions, remove);
+    if (account.network === "main") row.append(title, retired, warning, balance, sync, actions, remove);
+    else row.append(title, warning, balance, sync, actions, remove);
     return row;
   }
   const address = document.createElement("code");
@@ -10482,6 +10504,8 @@ async function frostWaitForSync() {
   if (!frostSyncing) return;
   frostStep(t("frost.waitSync"));
   await frostSyncing.catch(() => {});
+  // Whatever comes next, a step or an error, the sync is over.
+  frostStep("");
 }
 
 // A unified address is over 100 characters: its start and end are enough to
@@ -10763,6 +10787,23 @@ async function openFrostSweep(network) {
   }
 }
 
+// A Mainnet account moved out: every coin, less the fee, to the current
+// profile's shielded ZEC account. The backend checks that the address is this
+// wallet's, then asks for the native confirmation and the cancellation delay.
+async function openFrostMoveOut(network) {
+  frostOpen(t("frost.moveOutTitle"));
+  frostFlow = { kind: "moveOut", network };
+  try {
+    const to = addressForCoin("zecs");
+    if (!to) throw t("frost.moveOutNoAddress");
+    await frostWaitForSync();
+    const summary = await invoke("frost_move_out_prepare", { network, to });
+    frostSigning(t("frost.moveOutStep2", { ...summary, unit: frostUnit(network) }));
+  } catch (e) {
+    frostFail(e);
+  }
+}
+
 // The signing of a prepared send: the password, the request, the reply.
 function frostSigning(step2) {
   {
@@ -10817,9 +10858,7 @@ async function openFrostReceive(account) {
   frostEl("frost-qr").innerHTML = await invoke("generate_qr_svg", { text: account.address });
 }
 
-frostEl("frost-create-main").addEventListener("click", () => openFrostSetup("main"));
 frostEl("frost-create-test").addEventListener("click", () => openFrostSetup("test"));
-frostEl("frost-recover-main").addEventListener("click", () => openFrostRecover("main"));
 frostEl("frost-recover-test").addEventListener("click", () => openFrostRecover("test"));
 frostEl("frost-recover-pick").addEventListener("click", async () => {
   hideError(frostEl("frost-error"));

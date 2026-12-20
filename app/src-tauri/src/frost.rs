@@ -372,7 +372,8 @@ pub async fn frost_recover_pick(app: tauri::AppHandle) -> Result<Option<String>,
 
 /// Starts a recovery on `network`: member 3's backup, picked above, is read
 /// and checked under its passphrase before any pairing, then the setup starts
-/// as for a new account. Returns pair-init.
+/// as for a new account. Returns pair-init. Refused on Mainnet, before the
+/// backup is read: it would create a new FROST account.
 #[tauri::command]
 pub async fn frost_recover_start(
     network: String,
@@ -380,6 +381,9 @@ pub async fn frost_recover_start(
     app: tauri::AppHandle,
 ) -> Result<QrDto, String> {
     let net = net(&network)?;
+    if net == Net::Main {
+        return Err(translate_error(zcash_frost::NO_MAINNET_RECOVERY));
+    }
     let passphrase = zeroize::Zeroizing::new(passphrase);
     run_blocking(move || {
         let state = app.state::<FrostState>();
@@ -436,6 +440,64 @@ pub async fn frost_sweep_prepare(
         if !shielded_dialog(
             &app,
             ("Transférer l'ancien compte", "Move the old account"),
+            message,
+        ) {
+            return Err(lang(
+                "Transfert annulé (confirmation refusée).",
+                "Transfer cancelled (confirmation refused).",
+            )
+            .to_string());
+        }
+        send_grace_period(
+            &app,
+            GraceRecap::new(network_name, format!("{amount} {unit}"), recipient.clone())
+                .on("zec_shielded"),
+        )?;
+        *locked(&app.state::<FrostState>().prepared) = Some(prepared);
+        Ok(SummaryDto {
+            amount,
+            fee,
+            recipient,
+        })
+    })
+    .await
+}
+
+/// Moves a FROST account out: every spendable note, less the fee, to `to`,
+/// which must be one of this wallet's own shielded addresses (the page passes
+/// the current profile's). Confirmed in a native window, then the cancellation
+/// delay; the signing goes on as for any send (`frost_send_request`,
+/// `frost_send_finish`). The one thing a Mainnet account still offers, since no
+/// FROST account is created there any more (zcash/pqzcash#49).
+#[tauri::command]
+pub async fn frost_move_out_prepare(
+    network: String,
+    to: String,
+    app: tauri::AppHandle,
+) -> Result<SummaryDto, String> {
+    let net = net(&network)?;
+    run_blocking(move || {
+        // Only to this wallet: a compromised page cannot pick the destination.
+        crate::shielded_profile(&app, to.trim())?;
+        let prepared = zcash_frost::move_out_prepare(&data_dir(&app)?, net, &to).t_err()?;
+        let (amount, fee) = (
+            openpgp_wallet_core::zcash::format_zec(prepared.summary.amount),
+            openpgp_wallet_core::zcash::format_zec(prepared.summary.fee),
+        );
+        let recipient = prepared.summary.recipient.clone();
+        let unit = unit(net);
+        let network_name = match net {
+            Net::Main => "Zcash",
+            Net::Test => lang("Zcash (réseau de test)", "Zcash (testnet)"),
+        };
+        let message = if crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
+            format!("Move everything from your FROST account to your ZEC account ({network_name})\n\nTo your shielded ZEC account: {recipient}\nAmount: {amount} {unit}\nNetwork fee: {fee} {unit}\n\nYour co-signer will check and approve it too.\nThis is irreversible once signed.\n\nConfirm this transfer?")
+        } else {
+            format!("Tout transférer du compte FROST vers votre compte ZEC ({network_name})\n\nVers votre compte ZEC protégé : {recipient}\nMontant : {amount} {unit}\nFrais réseau : {fee} {unit}\n\nVotre co-signataire le vérifiera et l'approuvera aussi.\nC'est irréversible une fois signé.\n\nConfirmer ce transfert ?")
+        };
+        if !shielded_dialog(
+            &app,
+            ("Tout transférer", "Move everything"),
             message,
         ) {
             return Err(lang(
@@ -681,7 +743,8 @@ pub struct SummaryDto {
 }
 
 /// Builds the PCZT for a payment, then asks for confirmation in a native
-/// window and runs the cancellation delay, before anything is signed.
+/// window and runs the cancellation delay, before anything is signed. Testnet
+/// only: on Mainnet an account can only be moved out (`frost_move_out_prepare`).
 #[tauri::command]
 pub async fn frost_send_prepare(
     network: String,
@@ -691,6 +754,9 @@ pub async fn frost_send_prepare(
     app: tauri::AppHandle,
 ) -> Result<SummaryDto, String> {
     let net = net(&network)?;
+    if net == Net::Main {
+        return Err(translate_error(zcash_frost::MAINNET_MOVE_OUT_ONLY));
+    }
     run_blocking(move || {
         let amount = api::canonical_zec_amount(&amount).t_err()?;
         let units = u64::try_from(openpgp_wallet_core::tokens::parse_amount(&amount, 8).t_err()?)

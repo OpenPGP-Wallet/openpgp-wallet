@@ -71,6 +71,26 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
         "no old account to sweep on this network",
     ),
     (
+        openpgp_wallet_core::zcash_frost::NO_NEW_MAINNET_ACCOUNT,
+        "FROST accounts are no longer created on Mainnet: ZEC held by a FROST group may be frozen by Zcash's interim post-quantum protocol (zcash/pqzcash#49). Testnet is still available",
+    ),
+    (
+        openpgp_wallet_core::zcash_frost::NO_MAINNET_RECOVERY,
+        "a recovery creates a new FROST account, which is no longer possible on Mainnet (zcash/pqzcash#49). After this computer is lost, the co-signer and member 3 can empty the old account to an ordinary address: “frost-zec qr sign-local” (see frost-zec's README)",
+    ),
+    (
+        openpgp_wallet_core::zcash_frost::MAINNET_MOVE_OUT_ONLY,
+        "on Mainnet, a FROST account can only move all its funds to your ordinary shielded ZEC account",
+    ),
+    (
+        openpgp_wallet_core::zcash_frost::MOVE_OUT_NOT_SPENDABLE,
+        "nothing to move yet: the FROST account's funds are not spendable yet (a sync in progress, or confirmations missing); try again in a moment",
+    ),
+    (
+        openpgp_wallet_core::zcash_frost::MOVE_OUT_EMPTY,
+        "the FROST account is empty: nothing to move, you can remove it from the wallet",
+    ),
+    (
         "phrase de passe incorrecte, ou fichier de sauvegarde abîmé",
         "wrong passphrase, or a damaged backup file",
     ),
@@ -11234,8 +11254,9 @@ struct ShieldedKeysCache(
     >,
 );
 
-/// Profile of the shielded Zcash address `address` ("Shielded Zcash" card).
-fn shielded_profile(app: &tauri::AppHandle, address: &str) -> Result<u32, String> {
+/// Profile of the shielded Zcash address `address` ("Shielded Zcash" card, and
+/// the destination of a FROST account moved out).
+pub(crate) fn shielded_profile(app: &tauri::AppHandle, address: &str) -> Result<u32, String> {
     app.state::<ShieldedKeysCache>()
         .0
         .lock()
@@ -12322,6 +12343,7 @@ pub fn run() {
             frost::frost_recover_pick,
             frost::frost_recover_start,
             frost::frost_sweep_prepare,
+            frost::frost_move_out_prepare,
             frost::frost_remove_old,
             frost::frost_send_prepare,
             frost::frost_send_request,
