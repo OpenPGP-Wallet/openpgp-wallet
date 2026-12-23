@@ -919,8 +919,35 @@ impl SetupStep {
     }
 }
 
-/// Starts the setup on `net`: the pair-init payload to show.
+/// Why no FROST account is created on Mainnet any more. A Zcash ZIP editor
+/// recommends against any further FROST deployment: the interim post-quantum
+/// protocol is not expected to support FROST keys made with `use_qsk`, and ZEC
+/// still held by a FROST group when it activates would likely be frozen
+/// (zcash/pqzcash#49). An existing account still signs, so that its funds can
+/// be moved to the wallet's ordinary shielded account (`move_out_prepare`).
+pub const NO_NEW_MAINNET_ACCOUNT: &str = "les comptes FROST ne sont plus créés sur Mainnet : des ZEC détenus par un groupe FROST risquent d'être gelés par le protocole post-quantique intérimaire de Zcash (zcash/pqzcash#49). Le réseau de test reste disponible";
+
+/// A recovery creates a new FROST account to sweep the old one into: refused on
+/// Mainnet like any new account.
+pub const NO_MAINNET_RECOVERY: &str = "la récupération crée un nouveau compte FROST, ce qui n'est plus possible sur Mainnet (zcash/pqzcash#49). Après la perte de cet ordinateur, le co-signataire et le membre 3 peuvent vider l'ancien compte vers une adresse ordinaire : « frost-zec qr sign-local » (voir le README de frost-zec)";
+
+/// On Mainnet the app offers one thing for an existing account: moving all its
+/// funds to the wallet's ordinary shielded account (`move_out_prepare`). An
+/// ordinary send is refused there.
+pub const MAINNET_MOVE_OUT_ONLY: &str = "sur Mainnet, un compte FROST ne peut plus que transférer tous ses fonds vers votre compte ZEC protégé ordinaire";
+
+/// Refuses to create an account on Mainnet ([`NO_NEW_MAINNET_ACCOUNT`]).
+pub fn refuse_new_mainnet_account(net: Net) -> Result<()> {
+    if net == Net::Main {
+        bail!(NO_NEW_MAINNET_ACCOUNT);
+    }
+    Ok(())
+}
+
+/// Starts the setup on `net`: the pair-init payload to show. Refused on
+/// Mainnet ([`NO_NEW_MAINNET_ACCOUNT`]), for a recovery too.
 pub fn setup_start(data_dir: &Path, net: Net) -> Result<(SetupStep, Vec<u8>)> {
+    refuse_new_mainnet_account(net)?;
     if account(data_dir, net)?.is_some() {
         bail!("un compte FROST existe déjà sur ce réseau");
     }
@@ -1422,7 +1449,85 @@ pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
     let recipient = zcash_address::ZcashAddress::try_from_encoded(&current.address)
         .map_err(|_| anyhow!("adresse du nouveau compte illisible"))?;
     let memo = MemoBytes::from_bytes(b"FROST recovery").expect("a short memo");
-    let mut db = open_slot(data_dir, net, Slot::Old)?;
+    let (pczt, amount, fee) = prepare_max(
+        data_dir,
+        net,
+        Slot::Old,
+        recipient,
+        Some(memo),
+        SWEEP_NOT_SPENDABLE,
+        "transfert de l'ancien compte impossible",
+    )?;
+    Ok(PreparedSend {
+        net,
+        slot: Slot::Old,
+        pczt,
+        summary: SpendSummary {
+            amount,
+            fee,
+            recipient: current.address,
+        },
+    })
+}
+
+/// Shown when the FROST account has nothing spendable yet to move out.
+pub const MOVE_OUT_NOT_SPENDABLE: &str = "rien à transférer pour l'instant : les fonds du compte FROST ne sont pas encore dépensables (synchronisation en cours ou confirmations manquantes), réessayez dans un instant";
+
+/// Shown when the FROST account, synced to the chain tip, holds nothing.
+pub const MOVE_OUT_EMPTY: &str =
+    "le compte FROST est vide : rien à transférer, vous pouvez le retirer du portefeuille";
+
+/// Moves a FROST account out: every spendable note of the current account,
+/// less the fee, to `to`, an ordinary shielded address (on Mainnet, the
+/// wallet's own shielded account: the caller checks it is). Signed like any
+/// send, by this member and the co-signer.
+pub fn move_out_prepare(data_dir: &Path, net: Net, to: &str) -> Result<PreparedSend> {
+    if !account(data_dir, net)?
+        .context("aucun compte FROST sur ce réseau")?
+        .confirmed
+    {
+        bail!(NOT_CONFIRMED);
+    }
+    check_recipient(net, to)?;
+    if is_empty_and_synced(&balance(data_dir, net)?) {
+        bail!(MOVE_OUT_EMPTY);
+    }
+    let (to, recipient) = crate::zcash::canonical_address(to)?;
+    let (pczt, amount, fee) = prepare_max(
+        data_dir,
+        net,
+        Slot::Current,
+        recipient,
+        None,
+        MOVE_OUT_NOT_SPENDABLE,
+        "transfert du compte FROST impossible",
+    )?;
+    Ok(PreparedSend {
+        net,
+        slot: Slot::Current,
+        pczt,
+        summary: SpendSummary {
+            amount,
+            fee,
+            recipient: to,
+        },
+    })
+}
+
+/// Every spendable note of the account in `slot`, less the fee, to
+/// `recipient`: the serialized PCZT, the amount paid and the fee.
+/// `not_spendable` is the error when nothing is spendable yet; `failed`
+/// starts any other error.
+fn prepare_max(
+    data_dir: &Path,
+    net: Net,
+    slot: Slot,
+    recipient: zcash_address::ZcashAddress,
+    memo: Option<MemoBytes>,
+    not_spendable: &str,
+    failed: &str,
+) -> Result<(Vec<u8>, u64, u64)> {
+    let mut db = open_slot(data_dir, net, slot)?;
     let account = the_account(&db)?;
     let proposal = propose_send_max_transfer::<_, _, _, std::convert::Infallible>(
         &mut db,
@@ -1431,7 +1536,7 @@ pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
         &[ShieldedPool::Ironwood],
         &crate::zcash::fee_rule(),
         recipient,
-        Some(memo),
+        memo,
         MaxSpendMode::MaxSpendable,
         ConfirmationsPolicy::default(),
         &LockedInputPolicy::Exclude,
@@ -1442,9 +1547,9 @@ pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
         if detail.contains("Must scan blocks first") {
             anyhow!("{NOT_SYNCED}")
         } else if detail.contains("Insufficient balance") {
-            anyhow!("{SWEEP_NOT_SPENDABLE}")
+            anyhow!("{not_spendable}")
         } else {
-            anyhow!("transfert de l'ancien compte impossible ({detail})")
+            anyhow!("{failed} ({detail})")
         }
     })?;
     let fee = proposal_fee(&proposal);
@@ -1455,6 +1560,8 @@ pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
         .filter_map(|payment| payment.amount())
         .map(u64::from)
         .sum();
+    // Payments use the group's outgoing viewing key, which the co-signer needs
+    // to read them back (frost-zec docs/spec.md § 6).
     let pczt = create_pczt_from_proposal::<
         _,
         _,
@@ -1474,16 +1581,8 @@ pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
         BundlePadding::DEFAULT,
     )
     .map_err(|e| anyhow!("PCZT impossible ({e})"))?;
-    Ok(PreparedSend {
-        net,
-        slot: Slot::Old,
-        pczt: pczt.serialize().map_err(|e| anyhow!("PCZT : {e:?}"))?,
-        summary: SpendSummary {
-            amount,
-            fee,
-            recipient: current.address,
-        },
-    })
+    let pczt = pczt.serialize().map_err(|e| anyhow!("PCZT : {e:?}"))?;
+    Ok((pczt, amount, fee))
 }
 
 // --- Sending ------------------------------------------------------------------------
@@ -1839,6 +1938,72 @@ mod tests {
             .err()
             .unwrap();
         assert_ne!(after.to_string(), NOT_CONFIRMED);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_account_is_created_on_mainnet() {
+        let dir = std::env::temp_dir().join(format!("zcash-frost-no-main-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Refused before anything else, a recovery included (it starts here too).
+        let refused = setup_start(&dir, Net::Main).err().unwrap();
+        assert_eq!(refused.to_string(), NO_NEW_MAINNET_ACCOUNT);
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "nothing written"
+        );
+        // Testnet works as before.
+        let (step, _) = setup_start(&dir, Net::Test).unwrap();
+        assert_eq!(step.net(), Net::Test);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_mainnet_account_moves_out_only_once_confirmed_and_to_a_shielded_address() {
+        use zcash_address::ToAddress;
+        let dir = std::env::temp_dir().join(format!("zcash-frost-move-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut existing = FrostAccount {
+            network: Net::Main,
+            ufvk: "uview1-x".into(),
+            address: "u1-x".into(),
+            birthday: 1,
+            confirmed: false,
+        };
+        let write = |account: &FrostAccount| {
+            std::fs::write(
+                Net::Main.file(&dir, "json"),
+                serde_json::to_vec(account).unwrap(),
+            )
+            .unwrap()
+        };
+        write(&existing);
+        let refused = move_out_prepare(&dir, Net::Main, "u1-anything")
+            .err()
+            .unwrap();
+        assert_eq!(refused.to_string(), NOT_CONFIRMED);
+
+        existing.confirmed = true;
+        write(&existing);
+        let transparent =
+            zcash_address::ZcashAddress::from_transparent_p2pkh(NetworkType::Main, [7; 20])
+                .encode();
+        let refused = move_out_prepare(&dir, Net::Main, &transparent)
+            .err()
+            .unwrap();
+        assert_eq!(refused.to_string(), RECIPIENT_TRANSPARENT);
+        // A testnet FROST group's address (see the test above).
+        let testnet = "utest14z46743rm6rdlnev2za09q5vftu7gn5phg9nfk9yjxgmgtmrfc8w0r8gp328tl63pdaee4th50h6qjjkqxnaf63m0dap4a2ytu2kaess";
+        let refused = move_out_prepare(&dir, Net::Main, testnet).err().unwrap();
+        assert_eq!(
+            refused.to_string(),
+            "cette adresse est sur un autre réseau Zcash"
+        );
+        // The recipient is checked before the account's database is opened.
+        assert!(!Net::Main.file(&dir, "sqlite").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

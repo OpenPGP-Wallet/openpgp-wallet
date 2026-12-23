@@ -134,9 +134,13 @@ cargo run -p openpgp-wallet-core --example shamir_pgp_cli  # the full Shamir + P
 The current release is **2.21.0** (see [CHANGELOG.md](CHANGELOG.md)). Before the wallet can be recommended for
 real funds, it still needs Authenticode code signing, an independent security audit and reproducible builds.
 
-Next on the list is user-friendly threshold signing with FROST for shielded Zcash (2-of-3 between a computer, a
-phone and a backup, coordinated by QR codes with no server). The design is described in the
-[FROST white paper](https://khadevs.github.io/openpgp-wallet-site/frost-white-paper.html).
+Threshold signing with FROST for shielded Zcash (2-of-3 between a computer, a phone and a backup, coordinated by QR
+codes with no server; design in the
+[FROST white paper](https://khadevs.github.io/openpgp-wallet-site/frost-white-paper.html)) is retired on Mainnet. A
+Zcash ZIP editor [recommends against any further deployment of FROST](https://github.com/zcash/pqzcash/issues/49#issuecomment-7879162707):
+ZEC left in a FROST group may be frozen by Zcash's interim post-quantum protocol. The wallet no longer creates or
+recovers FROST accounts on Mainnet, and an existing one can only move its funds to the wallet's ordinary shielded
+account. The FROST tab stays available on the test network.
 
 ## Contributing
 

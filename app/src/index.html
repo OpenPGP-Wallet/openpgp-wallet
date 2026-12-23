@@ -973,10 +973,14 @@
             Vos ZEC protégés sur un compte que deux de trois appareils doivent signer : cet ordinateur,
             un co-signataire et une sauvegarde. Le co-signataire vérifie chaque transaction lui-même avant de signer.
           </p>
+          <p id="frost-retired" class="error" data-i18n="frost.retired">
+            FROST n'est plus proposé sur Mainnet. Un éditeur des ZIP de Zcash recommande de ne plus déployer FROST : des ZEC
+            laissés sur un compte FROST risquent d'être gelés par le protocole post-quantique intérimaire de Zcash. Si vous
+            avez un compte FROST Mainnet, transférez ses fonds vers votre compte ZEC ordinaire. Le réseau de test reste
+            disponible pour les essais.
+          </p>
           <div class="row-buttons">
-            <button id="frost-create-main" class="primary" data-i18n="frost.createMain">+ Créer sur Mainnet</button>
             <button id="frost-create-test" class="secondary" data-i18n="frost.createTest">+ Créer sur le réseau de test</button>
-            <button id="frost-recover-main" class="secondary" data-i18n="frost.recoverMain">Récupérer sur Mainnet…</button>
             <button id="frost-recover-test" class="secondary" data-i18n="frost.recoverTest">Récupérer sur le réseau de test…</button>
             <button id="frost-refresh" class="secondary" data-i18n="frost.refresh">Synchroniser</button>
           </div>

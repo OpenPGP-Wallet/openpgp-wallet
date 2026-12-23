@@ -5,6 +5,24 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+### Changed
+- **FROST is retired on Mainnet.** A Zcash ZIP editor
+  [recommends against any further deployment of FROST](https://github.com/zcash/pqzcash/issues/49#issuecomment-7879162707):
+  the interim post-quantum protocol is not expected to support FROST keys made with `use_qsk` at first, and ZEC still
+  held by a FROST group when it deploys would likely be frozen, while funds in ordinary shielded accounts would stay
+  recoverable.
+  - The FROST tab no longer creates or recovers an account on Mainnet. The testnet stays available for trials.
+  - The card of an existing Mainnet FROST account warns about this and offers one action: "Move everything to my ZEC
+    account". Every coin, less the fee, goes to the profile's ordinary shielded ZEC account, after the usual native
+    confirmation and cancellation delay, and is signed with the co-signer as before. Sending elsewhere and showing the
+    address to receive more are gone from that card.
+  - If this computer is lost, the wallet can no longer recover a Mainnet FROST account (that would create a new one):
+    the co-signer and member 3 can empty it to an ordinary address with `frost-zec qr sign-local` (see frost-zec's
+    README).
+
+### Fixed
+- FROST tab: after waiting for a sync, the transfer window no longer keeps "Syncing: one moment…" next to the result.
+
 ## [2.21.0] - 2026-12-16
 
 ### Fixed
