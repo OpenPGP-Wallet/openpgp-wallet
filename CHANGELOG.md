@@ -24,6 +24,10 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ### Fixed
 - FROST tab: after waiting for a sync, the transfer window no longer keeps "Syncing: one moment…" next to the result.
+- Secrets in memory: Windows unlocks a memory page at once, whatever the number of locks set on it. When two operations
+  running at the same time each had a secret on the same page, the end of the first one also ended the protection of the
+  other secret against being written to the swap file, while it was still in use. The wallet now counts the secrets on
+  each page and unlocks it after the last one. Wiping itself was not affected.
 
 ## [2.21.0] - 2026-12-16
 
