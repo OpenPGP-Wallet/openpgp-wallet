@@ -4773,10 +4773,12 @@ pub fn send_xrp(
         units,
         destination_tag,
     )?;
+    // The price to get in at once swings within seconds: the fee shown stays good as long as
+    // the network takes it in its queue.
     anyhow::ensure!(
-        plan.fee <= shown_fee,
+        plan.queue_fee <= shown_fee,
         "les frais XRP ont augmenté depuis la confirmation ({} au lieu de {} XRP) — relancez l'envoi",
-        xrp::format_xrp(plan.fee),
+        xrp::format_xrp(plan.queue_fee),
         xrp::format_xrp(shown_fee)
     );
     xrp::send_xrp(
@@ -4784,12 +4786,12 @@ pub fn send_xrp(
         &key,
         &recipient,
         units,
-        plan.fee,
+        plan.fee.min(shown_fee),
         destination_tag,
     )
 }
 
-/// "Max" button: balance minus the reserve and the fee.
+/// "Max" button: balance minus the reserve and the highest fee.
 pub fn xrp_max(from: &str) -> Result<String> {
     Ok(xrp::format_xrp(xrp::max_xrp(&xrp::MAINNET, from)?))
 }
@@ -9288,12 +9290,19 @@ mod tests {
         for _ in 0..MAX_FREE_ATTEMPTS {
             assert!(decrypt_incoming_message(&dir, "mauvais mot de passe", "peu importe").is_err());
         }
-        assert!(
-            enforce_unlock_lockout(&dir).is_err(),
-            "les échecs de decrypt_incoming_message doivent déclencher le même verrou que unlock_wallet"
+        assert_eq!(
+            read_unlock_attempts(&dir).consecutive_failures,
+            MAX_FREE_ATTEMPTS,
+            "les échecs de decrypt_incoming_message doivent alimenter le même compteur que unlock_wallet"
         );
         // Since the lock is shared, even the RIGHT password stays blocked while it is active.
-        assert!(unlock_wallet(&dir, password).is_err());
+        // More failures first, for the longest delay: the first one (5 seconds) could end
+        // while this test waits for `UNLOCK_MUTEX`, held by the tests running in parallel.
+        for _ in 0..6 {
+            record_unlock_failure(&dir);
+        }
+        let refused = unlock_wallet(&dir, password).err().unwrap().to_string();
+        assert!(refused.contains("trop de tentatives"), "{refused}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10315,6 +10324,26 @@ mod tests {
         assert!(err.contains("anormalement élevé"), "{err}");
     }
 
+    /// The demo menu of the examples (`wallet_flow::run_evm_wallet`) signs the same gas
+    /// limit and price as the app, not a fixed 21,000.
+    #[test]
+    fn the_demo_menu_signs_the_gas_its_recipient_costs() {
+        let (rpc, _) = glamsterdam_node(207_391);
+        let net = wallet_flow::EvmNetwork {
+            rpc,
+            ..wallet_flow::ETHEREUM_MAINNET
+        };
+        let tx = |to: &str| wallet_flow::evm_transfer_tx(&net, SENDER, to, "0.5", 7, 1).unwrap();
+        let (used, new) = (tx(USED), tx(NEVER_USED));
+        assert_eq!((used.gas_limit, new.gas_limit), (21_000, 248_869));
+        assert_eq!(
+            (new.nonce, new.chain_id, new.value, new.gas_price),
+            (7, 1, 500_000_000_000_000_000, 1_000_000_000)
+        );
+        assert_eq!(new.to, wallet_flow::parse_evm_address(NEVER_USED).unwrap());
+        assert!(new.data.is_empty());
+    }
+
     /// The swap caps let through what Glamsterdam's prices ask for, 20% margin included
     /// (gas of the mainnet contracts run on Sepolia on 2026-12-10).
     #[test]
@@ -10689,10 +10718,10 @@ mod tests {
     }
 
     /// Calibration AND a guard against false rejections: real Jupiter swaps built for a
-    /// heavily funded public mainnet address (a Binance hot wallet, read-only: simulation
-    /// without a signature), run through the REAL production code path
-    /// (`check_swap_effects`). Prints the real loss measured beyond the amount, to size the
-    /// fee budget. An isolated failure is possible without a bug: this hot wallet receives
+    /// heavily funded public mainnet address (an exchange's hot wallet holding SOL, USDC and
+    /// USDT; read-only: simulation without a signature), run through the REAL production code
+    /// path (`check_swap_effects`). Prints the real loss measured beyond the amount, to size
+    /// the fee budget. An isolated failure is possible without a bug: this hot wallet receives
     /// and sends SOL continuously, so its balance can move between the "before" read and the
     /// simulation (seen once, 3/3 on rerun). For a personal wallet, only an incoming
     /// transfer could slip in between; it would inflate the gain, and an attacker would have
@@ -10701,7 +10730,7 @@ mod tests {
     #[test]
     #[ignore]
     fn jupiter_swap_effects_pass_on_real_mainnet_swaps() {
-        let owner_b58 = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+        let owner_b58 = "AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2";
         let owner: [u8; 32] = bs58::decode(owner_b58)
             .into_vec()
             .unwrap()
@@ -10732,6 +10761,8 @@ mod tests {
                     "absents (aucun compte de frais)"
                 }
             );
+            // Jupiter takes 5 swap requests every 10 seconds ("Too many requests").
+            std::thread::sleep(std::time::Duration::from_millis(2_500));
             let q = jupiter_rpc::quote(&input, &output, amount, 50, fee_mint).unwrap();
             let tx = jupiter_rpc::build_swap_transaction(&q, owner_b58).unwrap();
             let addresses = resolve_writable_addresses(&rpc, &tx).unwrap();
@@ -11421,7 +11452,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A path the previous test never exercised (the Binance hot wallet already has its USDC account): a SOL -> USDC
+    /// A path the previous test never exercised (that hot wallet already has its USDC account): a SOL -> USDC
     /// swap for a wallet that does NOT have a USDC account yet, which the Jupiter transaction must therefore CREATE.
     /// This is the "account that becomes the user's" branch of `verify_swap_effects`. Public mainnet validator
     /// identities (SOL for voting fees, never any USDC in practice): the first one with no USDC account and enough

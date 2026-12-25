@@ -376,9 +376,13 @@ fn parse_quote(
         same_address(&text(action, &["toAddress"]), to_address, to_evm),
         "devis LI.FI pour un autre destinataire"
     );
+    // Our name, if the quote has one: it is optional there, and already gone from the
+    // transactions (see `check_bridge_data`).
     if let Some(integrator) = INTEGRATOR {
         ensure!(
-            q["integrator"].as_str() == Some(integrator),
+            q["integrator"]
+                .as_str()
+                .is_none_or(|name| name.is_empty() || name == integrator),
             "devis LI.FI pour un autre intégrateur"
         );
     }
@@ -802,6 +806,7 @@ pub struct Expected<'a> {
     pub diamond: [u8; 20],
     pub destination_chain: u64,
     pub receiver: &'a Receiver,
+    /// Our name, if LI.FI writes one in the transaction (see `check_bridge_data`).
     pub integrator: Option<&'a str>,
 }
 
@@ -830,9 +835,13 @@ fn check_bridge_data(bridge: &BridgeData, expected: &Expected) -> Result<()> {
         "la transaction LI.FI vise un autre réseau d'arrivée — refus de signer"
     );
     ensure!(!bridge.has_destination_call, "la transaction LI.FI appellerait un contrat à l'arrivée (destinataire final invérifiable) — refus de signer");
+    // LI.FI leaves the name empty for every integrator since mid-December 2026 (seen on the
+    // chain and in quotes on 2026-12-25; our fee still goes to our address in them). It
+    // protects no funds: the recipient, the network, the token and the amount do, and are
+    // checked apart. Another name would be a transaction made for somebody else.
     if let Some(integrator) = expected.integrator {
         ensure!(
-            bridge.integrator == integrator,
+            bridge.integrator.is_empty() || bridge.integrator == integrator,
             "transaction LI.FI d'un autre intégrateur — refus de signer"
         );
     }
@@ -1034,6 +1043,9 @@ mod tests {
     const EVENT_TO_SOLANA: &str = "00000000000000000000000000000000000000000000000000000000000000201111111111111111111111111111111111111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000014000000000000000000000000000000000000000000000000000000000000001800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000514910771af9ca656af840dff83e8264ecf986ca00000000000000000000000011f111f111f111f111f111f111f111f111f111f10000000000000000000000000000000000000000000000008ac7230489e80000000000000000000000000000000000000000000000000000000416edef1601be0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000056d6179616e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000046f70677000000000000000000000000000000000000000000000000000000000";
     const EVENT_TO_ARBITRUM: &str = "00000000000000000000000000000000000000000000000000000000000000201111111111111111111111111111111111111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000014000000000000000000000000000000000000000000000000000000000000001800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000514910771af9ca656af840dff83e8264ecf986ca00000000000000000000000022222222222222222222222222222222222222220000000000000000000000000000000000000000000000008ac7230489e80000000000000000000000000000000000000000000000000000000000000000a4b10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000066163726f7373000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000046f70677000000000000000000000000000000000000000000000000000000000";
     const EVENT_WITH_DESTINATION_CALL: &str = "00000000000000000000000000000000000000000000000000000000000000201111111111111111111111111111111111111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000014000000000000000000000000000000000000000000000000000000000000001800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000514910771af9ca656af840dff83e8264ecf986ca00000000000000000000000011f111f111f111f111f111f111f111f111f111f10000000000000000000000000000000000000000000000008ac7230489e80000000000000000000000000000000000000000000000000000000416edef1601be0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000056d6179616e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000046f70677000000000000000000000000000000000000000000000000000000000";
+    /// Real call returned by LI.FI on 2026-12-25 for our name (0.1 ETH on Ethereum → ETH on
+    /// Base, bridge "across"): the integrator is empty in it.
+    const CALL_WITHOUT_INTEGRATOR: &str = include_str!("../testdata/lifi_call_no_integrator.hex");
     /// Data of a `BridgeToNonEVMChain(bytes)` event carrying a Bitcoin address as text.
     const BYTES_RECEIVER_EVENT: &str = "0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000002a6263317139777a3036756a327534736d76777532716e6c68616c6c6b7966716d6c35346877613030797500000000000000000000000000000000000000000000";
     const LINK: &str = "0x514910771af9ca656af840dff83e8264ecf986ca";
@@ -1345,6 +1357,44 @@ mod tests {
         );
     }
 
+    /// `event` with another integrator name in its `BridgeData`.
+    fn with_integrator(event: &str, name: &str) -> String {
+        let mut data = hex::decode(event).unwrap();
+        let tuple = word_usize(&data, 0).unwrap();
+        let at = tuple + word_usize(&data, tuple + 2 * 32).unwrap();
+        data[at..at + 32].copy_from_slice(&word(name.len() as u128));
+        data[at + 32..at + 64].fill(0);
+        data[at + 32..at + 32 + name.len()].copy_from_slice(name.as_bytes());
+        hex::encode(data)
+    }
+
+    /// LI.FI no longer writes the integrator: an empty name is accepted, with or without a
+    /// simulation, somebody else's is refused, and the rest is checked as before.
+    #[test]
+    fn an_empty_integrator_is_accepted_but_not_another_one() {
+        let call = hex::decode(CALL_WITHOUT_INTEGRATOR.trim()).unwrap();
+        let bridge = decode_call_bridge_data(&call).unwrap();
+        assert_eq!(
+            (bridge.bridge.as_str(), bridge.integrator.as_str()),
+            ("across", "")
+        );
+        let base = Receiver::Evm(addr("0x59D78c44ac60F09369b544778358704B7b18E6ba"));
+        assert!(verify_static(&call, &expected(&base, 8453)).is_ok());
+        assert!(verify_static(&call, &expected(&base, 42161)).is_err());
+        assert!(verify_static(&call, &expected(&Receiver::Evm([0x55; 20]), 8453)).is_err());
+
+        let arbitrum = Receiver::Evm([0x22; 20]);
+        let run = |name: &str| {
+            let mut logs = token_flow();
+            logs.push(started(&with_integrator(EVENT_TO_ARBITRUM, name)));
+            verify_simulation(&calls(logs), &expected(&arbitrum, 42161))
+        };
+        assert_eq!(run("opgp").unwrap(), Verification::Verified);
+        assert_eq!(run("").unwrap(), Verification::Verified);
+        let err = run("lifi-api").unwrap_err().to_string();
+        assert!(err.contains("autre intégrateur"), "{err}");
+    }
+
     /// Without simulation: recipient read from the call, EVM destination only.
     #[test]
     fn static_check_reads_the_receiver_from_the_call() {
@@ -1460,13 +1510,13 @@ mod tests {
         }
     }
 
-    /// Real simulation from a public address holding LINK (read-only):
+    /// Real simulation from the burn address, whose LINK nobody can move (read-only):
     /// "relaydepository" hides the recipient, Mayan emits exactly the Solana address
     /// shown.
     #[test]
     #[ignore]
     fn real_simulation_flags_hidden_receivers() {
-        let holder = "0x28C6c06298d514Db089934071355E5743bf21d60";
+        let holder = "0x000000000000000000000000000000000000dEaD";
         let (link, render) = (
             token("link", "evm_mainnet").unwrap(),
             token("render", "sol_mainnet").unwrap(),
@@ -1565,6 +1615,27 @@ mod tests {
             .is_err(),
             "autre montant"
         );
+        // Our name in the quote: missing or empty, accepted; another one, refused.
+        for (name, accepted) in [
+            (Value::Null, true),
+            ("".into(), true),
+            ("openpgp-wallet".into(), true),
+            ("lifi-api".into(), false),
+        ] {
+            let mut q = q.clone();
+            q["integrator"] = name;
+            let parsed = parse_quote(
+                &q,
+                "btc_mainnet",
+                &from,
+                "evm_mainnet",
+                &to,
+                1_000_000,
+                user,
+                evm_user,
+            );
+            assert_eq!(parsed.is_ok(), accepted, "{}", q["integrator"]);
+        }
         let LifiTx::Bitcoin {
             psbt,
             deposit,

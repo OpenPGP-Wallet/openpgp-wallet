@@ -159,8 +159,8 @@ enum Session {
 /// Device connected over USB. In development builds and tests only (never compiled
 /// into the shipped app), `PGP_WALLET_LEDGER_EMULATOR` (e.g. `127.0.0.1:9999`) and
 /// `PGP_WALLET_TREZOR_EMULATOR` (e.g. `127.0.0.1:21424`) point to the official
-/// emulators instead, to test the app without a device. (The test profile disables
-/// `debug_assertions`, see Cargo.toml, hence `test` as well.)
+/// emulators instead, to test the app without a device. (`test` as well, for tests run
+/// with `--release`.)
 fn open(device: Device) -> Result<Session> {
     match device {
         Device::Ledger => {

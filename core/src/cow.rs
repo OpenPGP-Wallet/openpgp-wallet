@@ -725,12 +725,13 @@ mod tests {
     }
 
     /// Real EthFlow quote, then `createOrder` SIMULATED (eth_call, nothing is sent)
-    /// from a well-funded public address: the contract accepts the call and computes
-    /// the order hash itself, identical to ours.
+    /// from the burn address, whose coins nobody can move: the contract accepts the call
+    /// and computes the order hash itself, identical to ours. (CoW refuses the quotes of
+    /// some exchange wallets: "deny-listed", seen on 2026-12-11.)
     #[test]
     #[ignore]
     fn real_eth_flow_order_simulated() {
-        let owner = "0x28C6c06298d514Db089934071355E5743bf21d60";
+        let owner = "0x000000000000000000000000000000000000dEaD";
         for (network, buy, amount) in [
             ("evm_mainnet", "usdc", 50_000_000_000_000_000u128),
             ("bsc_mainnet", "aster", 100_000_000_000_000_000),

@@ -5,6 +5,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+## [2.22.0] - 2026-12-25
+
 ### Changed
 - **FROST is retired on Mainnet.** A Zcash ZIP editor
   [recommends against any further deployment of FROST](https://github.com/zcash/pqzcash/issues/49#issuecomment-7879162707):
@@ -21,7 +23,33 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
     README).
 
 ### Fixed
+- **LI.FI swaps from Ethereum, Arbitrum, Base, BNB Smart Chain, Avalanche and Polygon work again.** Since mid-December
+  LI.FI no longer writes the name of the app that asked for the swap in the transactions it builds. The wallet looked
+  for its own name there and refused to sign, so every such swap stopped before anything was sent. An empty name is now
+  accepted, there and in LI.FI's quotes; another app's name is still refused. The checks that protect the funds
+  (recipient, destination network, token, amount) have not changed. Swaps from Solana and Bitcoin were not affected.
+- **XRP: payments go through when the network is busy.** While a ledger is full, the fee to get in at once rises above
+  the wallet's limit of 0.001 XRP, for a few seconds at a time, and the wallet refused to send. It now offers up to that
+  limit and lets the payment wait in the network's queue for one of the next ledgers. The fee signed is never higher
+  than the one shown, and "Max" sets 0.001 XRP aside for it. Until a payment is validated, the wallet does not prepare
+  another one from the same account, which could have taken its place in the queue.
+- **NEAR: a payment is no longer refused at random as "expired".** The wallet referred to the very latest block, which
+  part of the network's servers may not know yet. It now refers to a finalized block, as NEAR's own library does. The
+  backup server, shut down by its operator, is replaced.
+- Solana swaps (Jupiter): the wallet no longer goes through Manifest, a market whose prices often change between the
+  quote and the check made before signing. On 25 December, that check refused 6 of 37 swaps through it and none of
+  102 through the others. Doing without it costs less than 0.01% of the amount. When Jupiter refuses a request, the
+  wallet now gives its reason.
+- Solana swaps and xStocks prices: Jupiter is gradually closing the address the wallet used. The wallet now uses the
+  one that replaces it, and keeps the old one as a backup.
 - FROST tab: after waiting for a sync, the transfer window no longer keeps "Syncing: one moment…" next to the result.
+- Secrets in memory: Windows unlocks a memory page at once, whatever the number of locks set on it. When two operations
+  running at the same time each had a secret on the same page, the end of the first one also ended the protection of the
+  other secret against being written to the swap file, while it was still in use. The wallet now counts the secrets on
+  each page and unlocks it after the last one. Wiping itself was not affected.
+- Command-line demos: a transfer pays the gas its recipient costs, as in the app, instead of a fixed 21,000. That amount
+  is too low for an address that runs code and, on a network that runs Glamsterdam, for an address never used: the
+  transfer failed and its fee was lost.
 
 ## [2.21.0] - 2026-12-16
 
@@ -576,7 +604,8 @@ The app is renamed "PGP Wallet".
 First working proof of concept: a non-custodial Bitcoin, Ethereum and Solana wallet whose master key is
 protected by 2-of-3 Shamir secret sharing and OpenPGP, with no seed phrase.
 
-[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.21.0...HEAD
+[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.22.0...HEAD
+[2.22.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.0
 [2.21.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.21.0
 [2.20.2]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.2
 [2.20.1]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.1

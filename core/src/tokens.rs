@@ -34,10 +34,11 @@ pub enum TokenKind {
 }
 
 /// Metadata update authority of every xStock on Solana (read back from each mint on
-/// 2026-10-09, see `xstocks_match_the_real_mints`): together with the metadata
+/// 2026-12-25, see `xstocks_match_the_real_mints`): together with the metadata
 /// address at Backed, this is what tells a real xStock from a copy with the same
-/// name.
-pub const XSTOCKS_UPDATE_AUTHORITY: &str = "5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq";
+/// name. On 2026-12-15 the issuer moved it here, mint by mint, from its former multisig
+/// (5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq).
+pub const XSTOCKS_UPDATE_AUTHORITY: &str = "FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC";
 
 /// Size of an xStocks token account (immutableOwner, pausableAccount and
 /// transferHookAccount extensions, required by the mint): 179 bytes, read from real

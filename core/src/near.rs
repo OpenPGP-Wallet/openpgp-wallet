@@ -35,17 +35,14 @@ pub struct Network {
 }
 
 pub const MAINNET: Network = Network {
-    rpc: [
-        "https://rpc.mainnet.fastnear.com",
-        "https://rpc.mainnet.near.org",
-    ],
+    rpc: ["https://rpc.mainnet.fastnear.com", "https://rpc.intea.rs"],
     tx_index: "https://tx.main.fastnear.com",
 };
 #[cfg(test)]
 const TESTNET: Network = Network {
     rpc: [
         "https://rpc.testnet.fastnear.com",
-        "https://rpc.testnet.near.org",
+        "https://testnet-rpc.intea.rs",
     ],
     tx_index: "https://tx.test.fastnear.com",
 };
@@ -466,7 +463,11 @@ pub fn send(net: &Network, key: &SigningKey, to: &str, plan: &NearPlan) -> Resul
     let nonce = access["nonce"]
         .as_u64()
         .context("clé d'accès NEAR illisible")?;
-    let block_hash: [u8; 32] = access["block_hash"]
+    // Reference block: a finalized one, like NEAR's own library. Requests are spread over
+    // several servers, and one that does not know the block yet refuses the transaction as
+    // "Expired" (seen on 2026-12-25 with the latest block).
+    let block = rpc_ok(net, "block", json!({ "finality": "final" }))?;
+    let block_hash: [u8; 32] = block["header"]["hash"]
         .as_str()
         .and_then(|h| bs58::decode(h).into_vec().ok())
         .and_then(|h| h.try_into().ok())
@@ -1047,14 +1048,32 @@ mod tests {
         assert!(found.iter().any(|e| e.id == sent
             && e.net_amount_minor
                 .is_some_and(|n| n < -10_000_000_000_000_000_000_000)));
-        // Mainnet: reads.
-        let main = costs(&MAINNET).unwrap();
-        println!(
-            "principal : gaz {} yocto, frais virement {} NEAR, création {} NEAR",
-            main.gas_price,
-            format_near_exact(main.fee(false).unwrap().0),
-            format_near_exact(main.fee(true).unwrap().0)
-        );
-        assert!(balance(&MAINNET, "relay.tg").unwrap() > 0);
+    }
+
+    /// Live, mainnet: each node, on its own, answers the reads the app makes. A dead backup
+    /// goes unnoticed as long as the first node answers (`rpc.mainnet.near.org`, seen on
+    /// 2026-12-25). `cargo test -- --ignored real_near_mainnet --nocapture`
+    #[test]
+    #[ignore]
+    fn real_near_mainnet_nodes_all_answer() {
+        for node in MAINNET.rpc {
+            let only = Network {
+                rpc: [node; 2],
+                tx_index: MAINNET.tx_index,
+            };
+            let main = costs(&only).unwrap();
+            println!(
+                "{node} : gaz {} yocto, frais virement {} NEAR, création {} NEAR",
+                main.gas_price,
+                format_near_exact(main.fee(false).unwrap().0),
+                format_near_exact(main.fee(true).unwrap().0)
+            );
+            assert!(balance(&only, "relay.tg").unwrap() > 0);
+            assert!(account_state(&only, "personne-ici-123.near")
+                .unwrap()
+                .is_none());
+            let block = rpc_ok(&only, "block", json!({ "finality": "final" })).unwrap();
+            assert!(block["header"]["hash"].is_string());
+        }
     }
 }

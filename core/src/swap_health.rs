@@ -5,7 +5,8 @@
 //! the in-progress swaps the interface tracks.
 //!
 //! Lightweight requests without a key (except SwapKit, with the app's key), in
-//! parallel, 6 s at most each; no user data is sent.
+//! parallel, 6 s at most each; no user data is sent. A service with several addresses
+//! (Jupiter) is flagged only when none of them answers.
 
 use crate::http_limit::Limited;
 use crate::swap_routes::Protocol;
@@ -32,11 +33,11 @@ pub struct Issue {
     pub kind: &'static str,
 }
 
-/// One check: URL, optional header, expected content.
+/// One check: URLs of the same service, optional header, expected content.
 struct Probe {
     protocol: Protocol,
     provider: &'static str,
-    url: &'static str,
+    urls: &'static [&'static str],
     api_key: Option<&'static str>,
     /// Fragment expected in the response (empty: a 200 status is enough).
     expect: &'static str,
@@ -47,16 +48,20 @@ const PROBES: [Probe; 7] = [
     Probe {
         protocol: Protocol::Jupiter,
         provider: "Jupiter",
-        url: "https://lite-api.jup.ag/swap/v1/quote?inputMint=So11111111111111111111111111111111111111112&outputMint=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v&amount=1000000&slippageBps=50",
+        // The addresses of `jupiter_rpc::HOSTS`.
+        urls: &[
+            "https://api.jup.ag/swap/v1/quote?inputMint=So11111111111111111111111111111111111111112&outputMint=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v&amount=1000000&slippageBps=50",
+            "https://lite-api.jup.ag/swap/v1/quote?inputMint=So11111111111111111111111111111111111111112&outputMint=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v&amount=1000000&slippageBps=50",
+        ],
         api_key: None,
         expect: "outAmount",
     },
-    Probe { protocol: Protocol::Lifi, provider: "LI.FI", url: "https://li.quest/v1/chains?chainTypes=SVM", api_key: None, expect: "chains" },
-    Probe { protocol: Protocol::Cow, provider: "CoW", url: "https://api.cow.fi/mainnet/api/v1/version", api_key: None, expect: "" },
-    Probe { protocol: Protocol::Swapkit, provider: "SwapKit", url: "https://api.swapkit.dev/providers", api_key: crate::swapkit::API_KEY, expect: "" },
-    Probe { protocol: Protocol::Swapkit, provider: "NEAR Intents", url: "https://1click.chaindefuser.com/v0/tokens", api_key: None, expect: "assetId" },
-    Probe { protocol: Protocol::Swapkit, provider: "Chainflip", url: "https://chainflip-swap.chainflip.io/healthcheck", api_key: None, expect: "" },
-    Probe { protocol: Protocol::Moonpay, provider: "MoonPay Trade", url: "https://api-v2.swaps.xyz/api/getChainList", api_key: crate::moonpay_trade::API_KEY, expect: "chainId" },
+    Probe { protocol: Protocol::Lifi, provider: "LI.FI", urls: &["https://li.quest/v1/chains?chainTypes=SVM"], api_key: None, expect: "chains" },
+    Probe { protocol: Protocol::Cow, provider: "CoW", urls: &["https://api.cow.fi/mainnet/api/v1/version"], api_key: None, expect: "" },
+    Probe { protocol: Protocol::Swapkit, provider: "SwapKit", urls: &["https://api.swapkit.dev/providers"], api_key: crate::swapkit::API_KEY, expect: "" },
+    Probe { protocol: Protocol::Swapkit, provider: "NEAR Intents", urls: &["https://1click.chaindefuser.com/v0/tokens"], api_key: None, expect: "assetId" },
+    Probe { protocol: Protocol::Swapkit, provider: "Chainflip", urls: &["https://chainflip-swap.chainflip.io/healthcheck"], api_key: None, expect: "" },
+    Probe { protocol: Protocol::Moonpay, provider: "MoonPay Trade", urls: &["https://api-v2.swaps.xyz/api/getChainList"], api_key: crate::moonpay_trade::API_KEY, expect: "chainId" },
 ];
 
 fn responds(probe: &Probe) -> bool {
@@ -67,19 +72,21 @@ fn responds(probe: &Probe) -> bool {
     else {
         return false;
     };
-    let mut request = client.get(probe.url);
-    if let Some(key) = probe.api_key {
-        request = request.header("x-api-key", key);
-    }
-    match request.send() {
-        Ok(response) if response.status().is_success() => {
-            probe.expect.is_empty()
-                || response
-                    .text_limited()
-                    .is_ok_and(|body| body.contains(probe.expect))
+    probe.urls.iter().any(|url| {
+        let mut request = client.get(*url);
+        if let Some(key) = probe.api_key {
+            request = request.header("x-api-key", key);
         }
-        _ => false,
-    }
+        match request.send() {
+            Ok(response) if response.status().is_success() => {
+                probe.expect.is_empty()
+                    || response
+                        .text_limited()
+                        .is_ok_and(|body| body.contains(probe.expect))
+            }
+            _ => false,
+        }
+    })
 }
 
 /// Providers that are not answering right now.
@@ -136,16 +143,32 @@ mod tests {
         );
     }
 
-    /// An unreachable provider is flagged (an address that does not answer).
+    /// An unreachable provider is flagged (an address that does not answer), unless its
+    /// second address answers.
     #[test]
     fn an_unreachable_service_is_reported() {
-        let probe = Probe {
+        let probe = |urls| Probe {
             protocol: Protocol::Cow,
             provider: "CoW",
-            url: "http://127.0.0.1:9/",
+            urls,
             api_key: None,
-            expect: "",
+            expect: "outAmount",
         };
-        assert!(!responds(&probe));
+        const CLOSED: &str = "http://127.0.0.1:9/";
+        assert!(!responds(&probe(&[CLOSED])));
+        assert!(!responds(&probe(&[CLOSED, CLOSED])));
+        let (spare, _) = crate::btc_rpc::tests::local_server("200 OK", r#"{"outAmount":"82410"}"#);
+        assert!(responds(&probe(vec![CLOSED, spare].leak())));
+    }
+
+    /// Jupiter is checked at the addresses the swaps use, in the same order.
+    #[test]
+    fn jupiter_is_checked_at_the_addresses_in_use() {
+        let hosts: Vec<_> = PROBES[0]
+            .urls
+            .iter()
+            .map(|url| url.split_once("/swap/").unwrap().0)
+            .collect();
+        assert_eq!(hosts, crate::jupiter_rpc::HOSTS);
     }
 }

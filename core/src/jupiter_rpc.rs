@@ -14,7 +14,6 @@
 
 use crate::http_limit::Limited;
 use anyhow::{anyhow, Context, Result};
-use serde::Deserialize;
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -30,8 +29,10 @@ fn shared_client() -> &'static reqwest::blocking::Client {
 
 /// Jupiter API free tier, no key required; checked with a real call before being
 /// written here (quote + swap-instructions/swap tested live, responses matching
-/// what follows).
-const JUPITER_BASE: &str = "https://lite-api.jup.ag";
+/// what follows). Jupiter is closing the second address step by step, in favor of the
+/// first one (their migration page, read on 2026-12-25). That day both answer, with the
+/// same paths and one quota for the two; the second one stays as a backup.
+pub const HOSTS: [&str; 2] = ["https://api.jup.ag", "https://lite-api.jup.ag"];
 
 pub const SOL_MINT: &str = "So11111111111111111111111111111111111111112";
 
@@ -65,15 +66,64 @@ pub struct JupiterQuote {
 /// valid for a few blocks ("replay: slot window"). By the time the app had
 /// simulated the transaction on its own node the price was stale, and the swap
 /// failed on slippage (error 6001, seen on 2026-10-05 with HumidiFi on a real SOL →
-/// USDC). Measured cost of the exclusion on SOL → USDC: 0.0003% (Whirlpool,
-/// Manifest… routes). Labels from Jupiter (`/swap/v1/program-id-to-label`), with
-/// spaces encoded.
+/// USDC). Measured cost of the exclusion on SOL → USDC: 0.0003%. Manifest, an order
+/// book whose makers keep moving their orders, fails the same way: 6 simulations out of
+/// 37 through it on 2026-12-25, none out of 102 elsewhere, and doing without it costs
+/// 0.004%. Labels from Jupiter (`/swap/v1/program-id-to-label`), with spaces encoded.
 const EXCLUDED_DEXES: &str =
-    "HumidiFi,SolFi,SolFi%20V2,TesseraV,ZeroFi,GoonFi%20V2,Obric%20V2,AlphaQ,BisonFi,Aquifer";
+    "HumidiFi,SolFi,SolFi%20V2,TesseraV,ZeroFi,GoonFi%20V2,Obric%20V2,AlphaQ,BisonFi,Aquifer,Manifest";
 
 /// Priority fee cap requested from Jupiter (0.001 SOL), see
 /// `build_swap_transaction`; also set aside by a swap's "Max" (`api::swap_max`).
 pub const PRIORITY_FEE_MAX_LAMPORTS: u64 = 1_000_000;
+
+/// Jupiter's answer (`what`: "devis" or "swap") holding the text field `expected`, from the
+/// first of `hosts` that gives one. A request the service refuses (`error`, status 400 or
+/// 422) is refused for good. An address that is closed or unreachable, or whose gateway
+/// receives too many requests (`message`; on 2026-12-25, 5 swaps every 10 seconds for both
+/// addresses together, refusals not counted), leaves it to the next one. Asking twice is
+/// harmless: nothing here is sent to the network.
+fn ask(
+    hosts: &[&str],
+    what: &str,
+    expected: &str,
+    request: impl Fn(&str) -> reqwest::blocking::RequestBuilder,
+) -> Result<Value> {
+    let mut last = anyhow!("requête de {what} Jupiter impossible");
+    for host in hosts {
+        let response = match request(host).send() {
+            Ok(response) => response,
+            Err(e) => {
+                last =
+                    anyhow::Error::new(e).context(format!("requête de {what} Jupiter impossible"));
+                continue;
+            }
+        };
+        let refused = matches!(response.status().as_u16(), 400 | 422);
+        let answer: Value = match response.json_limited() {
+            Ok(answer) => answer,
+            Err(e) => {
+                last =
+                    anyhow::Error::new(e).context(format!("réponse de {what} Jupiter illisible"));
+                continue;
+            }
+        };
+        if let Some(error) = answer["error"].as_str() {
+            last = anyhow!("{what} Jupiter refusé : {error}");
+            if refused {
+                break;
+            }
+        } else if answer[expected].is_string() {
+            return Ok(answer);
+        } else {
+            last = match answer["message"].as_str() {
+                Some(message) => anyhow!("{what} Jupiter refusé : {message}"),
+                None => anyhow!("réponse de {what} Jupiter incomplète"),
+            };
+        }
+    }
+    Err(last)
+}
 
 /// `amount` in the source asset's smallest unit (lamports for SOL, micro-USDC for
 /// USDC). `slippage_bps`: price slippage tolerance, in basis points (e.g. 50 = 0.50%).
@@ -112,22 +162,13 @@ pub fn quote_with_fee(
     } else {
         String::new()
     };
-    let url = format!("{JUPITER_BASE}/swap/v1/quote?inputMint={input_mint}&outputMint={output_mint}&amount={amount}&slippageBps={slippage_bps}{fee}&excludeDexes={EXCLUDED_DEXES}");
-    let raw: Value = shared_client()
-        .get(&url)
-        .send()
-        .context("requête de devis Jupiter impossible")?
-        .json_limited()
-        .context("réponse de devis Jupiter illisible")?;
+    let raw = ask(&HOSTS, "devis", "outAmount", |host| {
+        shared_client().get(format!("{host}/swap/v1/quote?inputMint={input_mint}&outputMint={output_mint}&amount={amount}&slippageBps={slippage_bps}{fee}&excludeDexes={EXCLUDED_DEXES}"))
+    })?;
 
-    if let Some(error) = raw.get("error").and_then(Value::as_str) {
-        anyhow::bail!("devis Jupiter refusé : {error}");
-    }
-
-    let out_amount = raw
-        .get("outAmount")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("devis Jupiter sans montant de sortie"))?
+    let out_amount = raw["outAmount"]
+        .as_str()
+        .unwrap_or_default()
         .parse::<u64>()
         .context("montant de sortie Jupiter illisible")?;
 
@@ -184,13 +225,6 @@ pub fn fee_account(mint: &[u8; 32]) -> Result<[u8; 32]> {
     ))
 }
 
-#[derive(Deserialize)]
-struct SwapResponseJson {
-    #[serde(rename = "swapTransaction")]
-    swap_transaction: Option<String>,
-    error: Option<String>,
-}
-
 /// Builds the swap transaction (still UNSIGNED, signature slot zeroed); see the
 /// module docs: never rebuilt by hand, only signed as is after checking the fee
 /// payer.
@@ -219,22 +253,16 @@ pub fn build_swap_transaction(quote: &JupiterQuote, user_pubkey: &str) -> Result
     if let Some(mint) = quote.fee_mint {
         body["feeAccount"] = Value::String(bs58::encode(fee_account(&mint)?).into_string());
     }
-    let response: SwapResponseJson = shared_client()
-        .post(format!("{JUPITER_BASE}/swap/v1/swap"))
-        .json(&body)
-        .send()
-        .context("requête de construction de swap Jupiter impossible")?
-        .json_limited()
-        .context("réponse de swap Jupiter illisible")?;
-
-    if let Some(error) = response.error {
-        anyhow::bail!("construction du swap Jupiter refusée : {error}");
-    }
-    let swap_transaction = response
-        .swap_transaction
-        .ok_or_else(|| anyhow!("réponse de swap Jupiter sans transaction"))?;
-    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, swap_transaction)
-        .context("transaction Jupiter illisible (base64 invalide)")
+    let response = ask(&HOSTS, "swap", "swapTransaction", |host| {
+        shared_client()
+            .post(format!("{host}/swap/v1/swap"))
+            .json(&body)
+    })?;
+    base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        response["swapTransaction"].as_str().unwrap_or_default(),
+    )
+    .context("transaction Jupiter illisible (base64 invalide)")
 }
 
 /// Reads a "compact-u16" (shortvec) integer as used by the Solana message format;
@@ -508,6 +536,89 @@ mod tests {
             .into_vec()
             .expect("base58 valide");
         assert_eq!(bytes.len(), 32, "une adresse Solana fait 32 octets");
+    }
+
+    /// Real refusals (2026-12-25): the service's own is final and gives its reason, the
+    /// gateway's leaves it to the next address, like an address closed (whatever it says
+    /// then) or unreachable.
+    #[test]
+    fn the_next_address_takes_over_and_a_refusal_gives_its_reason() {
+        use crate::btc_rpc::tests::local_server;
+        use std::sync::atomic::Ordering::SeqCst;
+        let swap = |hosts: &[&str]| {
+            ask(hosts, "swap", "swapTransaction", |host| {
+                shared_client().post(format!("{host}/swap/v1/swap"))
+            })
+            .map(|answer| answer["swapTransaction"].as_str().unwrap().to_string())
+            .map_err(|e| e.to_string())
+        };
+        // An answer that comes with a notice is still an answer.
+        let (good, asked) = local_server(
+            "200 OK",
+            r#"{"swapTransaction":"AQ==","simulationError":null,"message":"notice"}"#,
+        );
+        let (busy, _) = local_server(
+            "429 Too Many Requests",
+            r#"{"code":429,"message":"[API Gateway] Too many requests"}"#,
+        );
+        let (closed, _) = local_server("410 Gone", "<html>closed</html>");
+        let (moved, _) = local_server("403 Forbidden", r#"{"error":"use another address"}"#);
+        let unreachable = "http://127.0.0.1:9";
+        for first in [busy, closed, moved, unreachable] {
+            assert_eq!(swap(&[first, good]).unwrap(), "AQ==", "{first}");
+        }
+        assert_eq!(asked.load(SeqCst), 4);
+        let (refusing, _) = local_server(
+            "400 Bad Request",
+            r#"{"error":"feeAccount is required for swap with platformFee","errorCode":"NOT_SUPPORTED"}"#,
+        );
+        assert_eq!(
+            swap(&[refusing, good]).unwrap_err(),
+            "swap Jupiter refusé : feeAccount is required for swap with platformFee"
+        );
+        assert_eq!(asked.load(SeqCst), 4, "refus définitif");
+        // Nobody left: the last reason.
+        for (hosts, reason) in [
+            (
+                [closed, busy],
+                "swap Jupiter refusé : [API Gateway] Too many requests",
+            ),
+            ([busy, closed], "réponse de swap Jupiter illisible"),
+            ([busy, moved], "swap Jupiter refusé : use another address"),
+            ([busy, unreachable], "requête de swap Jupiter impossible"),
+        ] {
+            assert_eq!(swap(&hosts).unwrap_err(), reason);
+        }
+    }
+
+    /// Live: each address, on its own, gives a quote then a swap transaction. A dead
+    /// second address would go unnoticed as long as the first one answers.
+    /// `cargo test -- --ignored real_jupiter_hosts --nocapture`
+    #[test]
+    #[ignore]
+    fn real_jupiter_hosts_all_answer() {
+        let user = "AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2";
+        for host in HOSTS {
+            let quote = ask(&[host], "devis", "outAmount", |host| {
+                shared_client().get(format!("{host}/swap/v1/quote?inputMint={SOL_MINT}&outputMint=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v&amount=100000000&slippageBps=50&excludeDexes={EXCLUDED_DEXES}"))
+            })
+            .unwrap();
+            let body = serde_json::json!({ "quoteResponse": quote, "userPublicKey": user });
+            let swap = ask(&[host], "swap", "swapTransaction", |host| {
+                shared_client()
+                    .post(format!("{host}/swap/v1/swap"))
+                    .json(&body)
+            })
+            .unwrap();
+            let transaction = swap["swapTransaction"].as_str().unwrap();
+            println!(
+                "{host} : {} USDC, transaction de {} caractères",
+                quote["outAmount"],
+                transaction.len()
+            );
+            assert!(transaction.len() > 300);
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
     }
 
     /// Minimal legacy message: header [1 signer, 0, 1 unsigned read-only], keys [user,

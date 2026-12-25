@@ -6,9 +6,9 @@
 //! Etherscan) require no API key, which keeps them in line with Bitcoin/Solana:
 //! zero configuration for the user.
 //!
-//! Since October 2026, the public sites for Arbitrum, Base and Polygon sit behind
-//! Cloudflare's bot check (403, seen on 2026-10-10; Ethereum and Sepolia still
-//! answer). A network whose site refuses goes through Blockscout's official API
+//! The public sites have moved behind Cloudflare's bot check (403): Arbitrum, Base and
+//! Polygon (seen on 2026-10-10), then Ethereum and Sepolia (seen on 2026-12-24). A
+//! network whose site refuses goes through Blockscout's official API
 //! (`api.blockscout.com`, same v2 routes) with the app's free key: 100,000 credits
 //! per day and 5 requests per second, shared by all its users (20 credits per page
 //! of transactions, 30 per page of token transfers). Measured on 2026-10-10:

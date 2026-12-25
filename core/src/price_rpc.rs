@@ -158,6 +158,22 @@ pub struct StockPrice {
     pub market_cap_usd: Option<f64>,
 }
 
+/// Raw answer of Jupiter's price API at one of its addresses (`jupiter_rpc::HOSTS`).
+fn jupiter_prices(host: &str, mints: &[&str]) -> Result<serde_json::Value> {
+    let response = shared_client()
+        .get(format!("{host}/price/v3?ids={}", mints.join(",")))
+        .send()
+        .context("appel des prix Jupiter impossible")?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "les prix Jupiter ont répondu {}",
+        response.status()
+    );
+    response
+        .json_limited()
+        .context("réponse des prix Jupiter illisible")
+}
+
 /// Prices of the `mints` xStocks through Jupiter's price API (free, no key; no data
 /// about the user). Purely informative: never used to build or sign a transaction.
 /// A mint without a valid price is left out.
@@ -169,19 +185,14 @@ pub fn jupiter_stock_prices(mints: &[&str]) -> Result<Vec<StockPrice>> {
     if mints.is_empty() {
         return Ok(Vec::new());
     }
-    let url = format!("https://lite-api.jup.ag/price/v3?ids={}", mints.join(","));
-    let response = shared_client()
-        .get(url)
-        .send()
-        .context("appel des prix Jupiter impossible")?;
-    anyhow::ensure!(
-        response.status().is_success(),
-        "les prix Jupiter ont répondu {}",
-        response.status()
-    );
-    let body: serde_json::Value = response
-        .json_limited()
-        .context("réponse des prix Jupiter illisible")?;
+    let mut body = Err(anyhow::anyhow!("appel des prix Jupiter impossible"));
+    for host in crate::jupiter_rpc::HOSTS {
+        body = jupiter_prices(host, mints);
+        if body.is_ok() {
+            break;
+        }
+    }
+    let body = body?;
     Ok(mints
         .iter()
         .filter_map(|mint| {

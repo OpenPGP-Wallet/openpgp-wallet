@@ -15,22 +15,6 @@ lto = true
 opt-level = 3
 strip = true
 
-# The `region` crate (real memory locking, see core/src/memory_guard.rs) has a
-# `debug_assert!` in its LockGuard's Drop that fails intermittently under
-# `cargo test`: our locked buffers are tiny (32 bytes for the entropy), so several
-# DIFFERENT test buffers running in parallel can share the same memory page (rounded
-# to the page, 4 KB). The second unlock of a page already unlocked by another thread
-# fails on the OS side, which `region` only detects through `debug_assert!` (not a
-# real error returned). This is NOT a bug that can happen in the real release binary:
-# `debug-assertions` is already `false` there by default (never enabled explicitly
-# above), so the assertion never runs in the shipped app; it is only a false positive
-# caused by running tests in parallel. The `test` profile is aligned with that same
-# behavior rather than working around it artificially (e.g. --test-threads=1), and it
-# disables NONE of our own assertions (`assert!`/`assert_eq!` in our tests are not
-# affected, only `debug_assert!` macros are).
-[profile.test]
-debug-assertions = false
-
 # Monero: scanning blocks (one curve multiplication per transaction) takes ~27 ms
 # per transaction without optimization, so a day of blocks (~20,000 transactions)
 # would take 10 minutes in the development app and the tests. Only the compute
