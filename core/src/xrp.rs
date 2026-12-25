@@ -348,6 +348,21 @@ fn read_fees(drops: &Value) -> Result<Fees> {
     })
 }
 
+/// Whether a transaction of this account is still waiting, in the open ledger or in the
+/// queue. The next one would take the same sequence: refused in the first case; in the
+/// second, it would even replace the one that waits, already announced as sent, if it
+/// paid 25% more. `current`: `account_info` on the open ledger, with the queue;
+/// `validated`: sequence in the last validated ledger. A field missing from the answer
+/// does not block payments.
+fn is_waiting(current: &Value, validated: u32) -> bool {
+    current["queue_data"]["txn_count"]
+        .as_u64()
+        .is_some_and(|n| n > 0)
+        || current["account_data"]["Sequence"]
+            .as_u64()
+            .is_some_and(|next| next > u64::from(validated))
+}
+
 /// Total balance (drops), reserve included; 0 for an account that is not activated.
 pub fn balance(net: &Network, address: &str) -> Result<u64> {
     Ok(account_state(net, address)?.map_or(0, |a| a.balance))
@@ -390,6 +405,15 @@ pub fn plan_xrp(
     let ledger = ledger_state(net)?;
     let sender = account_state(net, from)?
         .context("compte XRP pas encore activé : il doit d'abord recevoir au moins 1 XRP")?;
+    let current = rpc(
+        net,
+        "account_info",
+        json!({ "account": from.trim(), "ledger_index": "current", "queue": true }),
+    )?;
+    ensure!(
+        !is_waiting(&current, sender.sequence),
+        "un paiement XRP de ce compte attend encore d'être validé par le réseau : réessayez dans quelques secondes"
+    );
     let reserve = ledger.base_reserve + ledger.owner_reserve * sender.owner_count;
     let Fees {
         offered: fee,
@@ -721,6 +745,39 @@ mod tests {
         assert!(read_fees(&Value::Null).is_err());
     }
 
+    /// Real answers of 2026-12-25: a quiet account, one with a payment in the queue (its
+    /// sequence is still the validated one), one with others in the open ledger as well.
+    #[test]
+    fn a_second_payment_waits_for_the_first_one() {
+        let current = |sequence: u32, queued: Option<u32>| {
+            json!({
+                "account_data": { "Sequence": sequence },
+                "queue_data": match queued {
+                    Some(at) => json!({
+                        "auth_change_queued": false, "highest_sequence": at,
+                        "lowest_sequence": at, "sequence_count": 1, "txn_count": 1
+                    }),
+                    None => json!({ "txn_count": 0 }),
+                }
+            })
+        };
+        assert!(!is_waiting(&current(95_999_520, None), 95_999_520));
+        assert!(is_waiting(
+            &current(108_802_648, Some(108_802_648)),
+            108_802_648
+        ));
+        assert!(is_waiting(
+            &current(108_988_527, Some(108_988_527)),
+            108_988_525
+        ));
+        assert!(is_waiting(&current(8, None), 7));
+        // A node one ledger behind, or one that does not know the queue.
+        assert!(!is_waiting(&current(7, None), 8));
+        let bare = json!({ "account_data": { "Sequence": 7 } });
+        assert!(!is_waiting(&bare, 7));
+        assert!(!is_waiting(&json!({ "error": "invalidParams" }), 7));
+    }
+
     const SEED: &str = "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4";
 
     /// Vectors computed with bip32 + ripple-address-codec / ripple-binary-codec
@@ -966,6 +1023,11 @@ mod tests {
         )
         .unwrap();
         println!("activation : {activated}");
+        // Not validated yet: a second payment is not prepared before the first one is.
+        let error = plan_xrp(&TESTNET, &alice_address, &bob_address, 250_000, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("attend encore"), "{error}");
         assert_eq!(wait_balance(&bob_address, Some(2_000_000)), 2_000_000);
         let second =
             plan_xrp(&TESTNET, &alice_address, &bob_address, 250_000, Some(12345)).unwrap();

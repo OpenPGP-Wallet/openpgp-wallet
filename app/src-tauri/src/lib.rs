@@ -397,6 +397,10 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("registre XRP illisible", "unreadable XRP ledger"),
     ("frais XRP illisibles", "unreadable XRP fee"),
     ("envoi vers votre propre adresse XRP", "sending to your own XRP address"),
+    (
+        "un paiement XRP de ce compte attend encore d'être validé par le réseau : réessayez dans quelques secondes",
+        "an XRP payment from this account is still waiting for the network to validate it: try again in a few seconds",
+    ),
     ("compte XRP pas encore activé : il doit d'abord recevoir au moins 1 XRP", "XRP account not activated yet: it must first receive at least 1 XRP"),
     ("compte XRP pas encore activé", "XRP account not activated yet"),
     ("ce destinataire exige un tag de destination (plateforme d'échange) : renseignez-le", "this recipient requires a destination tag (exchange): fill it in"),
@@ -13130,6 +13134,7 @@ mod tests {
             "registre XRP illisible",
             "frais XRP illisibles",
             "envoi vers votre propre adresse XRP",
+            "un paiement XRP de ce compte attend encore d'être validé par le réseau : réessayez dans quelques secondes",
             "compte XRP pas encore activé : il doit d'abord recevoir au moins 1 XRP",
             "compte XRP pas encore activé",
             "ce destinataire exige un tag de destination (plateforme d'échange) : renseignez-le",

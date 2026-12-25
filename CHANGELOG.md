@@ -31,7 +31,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - **XRP: payments go through when the network is busy.** While a ledger is full, the fee to get in at once rises above
   the wallet's limit of 0.001 XRP, for a few seconds at a time, and the wallet refused to send. It now offers up to that
   limit and lets the payment wait in the network's queue for one of the next ledgers. The fee signed is never higher
-  than the one shown, and "Max" sets 0.001 XRP aside for it.
+  than the one shown, and "Max" sets 0.001 XRP aside for it. Until a payment is validated, the wallet does not prepare
+  another one from the same account, which could have taken its place in the queue.
 - **NEAR: a payment is no longer refused at random as "expired".** The wallet referred to the very latest block, which
   part of the network's servers may not know yet. It now refers to a finalized block, as NEAR's own library does. The
   backup server, shut down by its operator, is replaced.
