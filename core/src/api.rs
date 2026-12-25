@@ -4773,10 +4773,12 @@ pub fn send_xrp(
         units,
         destination_tag,
     )?;
+    // The price to get in at once swings within seconds: the fee shown stays good as long as
+    // the network takes it in its queue.
     anyhow::ensure!(
-        plan.fee <= shown_fee,
+        plan.queue_fee <= shown_fee,
         "les frais XRP ont augmenté depuis la confirmation ({} au lieu de {} XRP) — relancez l'envoi",
-        xrp::format_xrp(plan.fee),
+        xrp::format_xrp(plan.queue_fee),
         xrp::format_xrp(shown_fee)
     );
     xrp::send_xrp(
@@ -4784,12 +4786,12 @@ pub fn send_xrp(
         &key,
         &recipient,
         units,
-        plan.fee,
+        plan.fee.min(shown_fee),
         destination_tag,
     )
 }
 
-/// "Max" button: balance minus the reserve and the fee.
+/// "Max" button: balance minus the reserve and the highest fee.
 pub fn xrp_max(from: &str) -> Result<String> {
     Ok(xrp::format_xrp(xrp::max_xrp(&xrp::MAINNET, from)?))
 }

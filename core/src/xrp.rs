@@ -44,7 +44,10 @@ const TESTNET: Network = Network {
     nodes: &["https://s.altnet.rippletest.net:51234"],
 };
 pub const DECIMALS: u8 = 6;
-/// Cap on the accepted fee (0.001 XRP; 0.00001 when the network is quiet).
+/// Highest fee offered: 0.001 XRP (0.00001 when the network is quiet). Once a ledger is
+/// full, getting in at once costs 0.005 XRP or more, for a few seconds at a time; a payment
+/// that offers less waits in the network's queue, highest fee first, for the next ledgers
+/// (seen on 2026-12-25: 60 queued payments out of 60 validated one or two ledgers later).
 const MAX_FEE_DROPS: u64 = 1_000;
 /// Validity of a transaction: 20 ledgers (about 1 min) after the last validated
 /// one.
@@ -312,20 +315,37 @@ fn ledger_state(net: &Network) -> Result<LedgerState> {
     })
 }
 
-/// Current fee (drops), capped.
-fn current_fee(net: &Network) -> Result<u64> {
-    let result = rpc(net, "fee", json!({}))?;
-    let fee = result["drops"]["open_ledger_fee"]
-        .as_str()
-        .and_then(|f| f.parse::<u64>().ok())
-        .context("frais XRP illisibles")?
-        .max(10);
+/// Fees of the moment (drops).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fees {
+    /// Offered: the price to get in the open ledger, `MAX_FEE_DROPS` at most.
+    offered: u64,
+    /// Lowest one the network takes, in its queue.
+    queue: u64,
+}
+
+fn current_fees(net: &Network) -> Result<Fees> {
+    read_fees(&rpc(net, "fee", json!({}))?["drops"])
+}
+
+fn read_fees(drops: &Value) -> Result<Fees> {
+    let read = |key: &str| {
+        drops[key]
+            .as_str()
+            .and_then(|f| f.parse::<u64>().ok())
+            .context("frais XRP illisibles")
+    };
+    let queue = read("minimum_fee")?.max(10);
+    // The queue itself is full, and only takes the dearest payments.
     ensure!(
-        fee <= MAX_FEE_DROPS,
+        queue <= MAX_FEE_DROPS,
         "frais du réseau XRP anormalement élevés ({} XRP) — réessayez plus tard",
-        format_xrp(fee)
+        format_xrp(queue)
     );
-    Ok(fee)
+    Ok(Fees {
+        offered: read("open_ledger_fee")?.clamp(queue, MAX_FEE_DROPS),
+        queue,
+    })
 }
 
 /// Total balance (drops), reserve included; 0 for an account that is not activated.
@@ -346,6 +366,8 @@ pub fn address_activity(net: &Network, address: &str) -> Result<(bool, bool)> {
 pub struct XrpPlan {
     pub amount: u64,
     pub fee: u64,
+    /// Lowest fee the network takes at the moment, in its queue.
+    pub queue_fee: u64,
     /// XRP locked by the reserve on the source account.
     pub reserve: u64,
     /// Recipient never activated (the payment activates it).
@@ -369,7 +391,10 @@ pub fn plan_xrp(
     let sender = account_state(net, from)?
         .context("compte XRP pas encore activé : il doit d'abord recevoir au moins 1 XRP")?;
     let reserve = ledger.base_reserve + ledger.owner_reserve * sender.owner_count;
-    let fee = current_fee(net)?;
+    let Fees {
+        offered: fee,
+        queue: queue_fee,
+    } = current_fees(net)?;
     let spendable = sender.balance.saturating_sub(reserve);
     ensure!(
         amount.checked_add(fee).is_some_and(|need| need <= spendable),
@@ -407,12 +432,14 @@ pub fn plan_xrp(
     Ok(XrpPlan {
         amount,
         fee,
+        queue_fee,
         reserve,
         activates: destination.is_none(),
     })
 }
 
-/// Largest amount that can be sent: balance minus reserve and fee.
+/// Largest amount that can be sent: balance minus reserve and highest fee (the current one
+/// swings within seconds, and this amount has to stay payable until it is signed).
 pub fn max_xrp(net: &Network, from: &str) -> Result<u64> {
     let ledger = ledger_state(net)?;
     let sender = account_state(net, from)?
@@ -421,7 +448,7 @@ pub fn max_xrp(net: &Network, from: &str) -> Result<u64> {
     sender
         .balance
         .saturating_sub(reserve)
-        .checked_sub(current_fee(net)?)
+        .checked_sub(MAX_FEE_DROPS)
         .filter(|m| *m > 0)
         .context("XRP insuffisants : tout le solde est bloqué par la réserve du réseau")
 }
@@ -669,6 +696,31 @@ mod tests {
             .starts_with("transaction XRP refusée"));
     }
 
+    /// Real answers of 2026-12-25 (a quiet moment, then two full ledgers): the payment is
+    /// never refused for the price of getting in at once, only when the queue is too dear.
+    #[test]
+    fn a_full_ledger_does_not_block_payments() {
+        let fees = |open: &str, minimum: &str| {
+            read_fees(&json!({
+                "base_fee": "10", "median_fee": "5000",
+                "minimum_fee": minimum, "open_ledger_fee": open
+            }))
+        };
+        let expected = |offered, queue| Fees { offered, queue };
+        assert_eq!(fees("10", "10").unwrap(), expected(10, 10));
+        assert_eq!(fees("5054", "10").unwrap(), expected(1_000, 10));
+        assert_eq!(fees("53530", "10").unwrap(), expected(1_000, 10));
+        // Queue full: its price is the least to offer, up to the cap.
+        assert_eq!(fees("60000", "640").unwrap(), expected(1_000, 640));
+        assert_eq!(fees("10", "640").unwrap(), expected(640, 640));
+        assert!(fees("60000", "1001")
+            .unwrap_err()
+            .to_string()
+            .contains("anormalement élevés (0.001001 XRP)"));
+        assert!(fees("", "10").is_err());
+        assert!(read_fees(&Value::Null).is_err());
+    }
+
     const SEED: &str = "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4";
 
     /// Vectors computed with bip32 + ripple-address-codec / ripple-binary-codec
@@ -779,11 +831,11 @@ mod tests {
         println!("solde {} XRP", format_xrp(balance(&MAINNET, rich).unwrap()));
         let net = ledger_state(&MAINNET).unwrap();
         println!(
-            "réserve {} + {} XRP, registre {}, frais {} drops",
+            "réserve {} + {} XRP, registre {}, frais {:?}",
             format_xrp(net.base_reserve),
             format_xrp(net.owner_reserve),
             net.validated_ledger,
-            current_fee(&MAINNET).unwrap()
+            current_fees(&MAINNET).unwrap()
         );
         println!(
             "{} paiements récents",
