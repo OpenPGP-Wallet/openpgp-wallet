@@ -61,7 +61,7 @@ fn cardano(value: &Value) -> Option<f64> {
     let rewards: f64 = epoch["total_rewards"].as_str()?.parse().ok()?;
     let stake: f64 = epoch["active_stake"].as_str()?.parse().ok()?;
     (stake > 0.0)
-        .then(|| rewards / stake * 73.0 * 100.0)
+        .then_some(rewards / stake * 73.0 * 100.0)
         .and_then(plausible)
 }
 
