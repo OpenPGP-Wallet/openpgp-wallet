@@ -14,7 +14,6 @@
 
 use crate::http_limit::Limited;
 use anyhow::{anyhow, Context, Result};
-use serde::Deserialize;
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -65,15 +64,24 @@ pub struct JupiterQuote {
 /// valid for a few blocks ("replay: slot window"). By the time the app had
 /// simulated the transaction on its own node the price was stale, and the swap
 /// failed on slippage (error 6001, seen on 2026-10-05 with HumidiFi on a real SOL →
-/// USDC). Measured cost of the exclusion on SOL → USDC: 0.0003% (Whirlpool,
-/// Manifest… routes). Labels from Jupiter (`/swap/v1/program-id-to-label`), with
-/// spaces encoded.
+/// USDC). Measured cost of the exclusion on SOL → USDC: 0.0003%. Manifest, an order
+/// book whose makers keep moving their orders, fails the same way: 6 simulations out of
+/// 37 through it on 2026-12-25, none out of 102 elsewhere, and doing without it costs
+/// 0.004%. Labels from Jupiter (`/swap/v1/program-id-to-label`), with spaces encoded.
 const EXCLUDED_DEXES: &str =
-    "HumidiFi,SolFi,SolFi%20V2,TesseraV,ZeroFi,GoonFi%20V2,Obric%20V2,AlphaQ,BisonFi,Aquifer";
+    "HumidiFi,SolFi,SolFi%20V2,TesseraV,ZeroFi,GoonFi%20V2,Obric%20V2,AlphaQ,BisonFi,Aquifer,Manifest";
 
 /// Priority fee cap requested from Jupiter (0.001 SOL), see
 /// `build_swap_transaction`; also set aside by a swap's "Max" (`api::swap_max`).
 pub const PRIORITY_FEE_MAX_LAMPORTS: u64 = 1_000_000;
+
+/// The reason Jupiter gives for a refusal: `error`, or `message` when its gateway receives
+/// too many requests.
+fn refusal(response: &Value) -> Option<&str> {
+    ["error", "message"]
+        .iter()
+        .find_map(|key| response[*key].as_str())
+}
 
 /// `amount` in the source asset's smallest unit (lamports for SOL, micro-USDC for
 /// USDC). `slippage_bps`: price slippage tolerance, in basis points (e.g. 50 = 0.50%).
@@ -120,8 +128,8 @@ pub fn quote_with_fee(
         .json_limited()
         .context("réponse de devis Jupiter illisible")?;
 
-    if let Some(error) = raw.get("error").and_then(Value::as_str) {
-        anyhow::bail!("devis Jupiter refusé : {error}");
+    if let Some(reason) = refusal(&raw) {
+        anyhow::bail!("devis Jupiter refusé : {reason}");
     }
 
     let out_amount = raw
@@ -184,13 +192,6 @@ pub fn fee_account(mint: &[u8; 32]) -> Result<[u8; 32]> {
     ))
 }
 
-#[derive(Deserialize)]
-struct SwapResponseJson {
-    #[serde(rename = "swapTransaction")]
-    swap_transaction: Option<String>,
-    error: Option<String>,
-}
-
 /// Builds the swap transaction (still UNSIGNED, signature slot zeroed); see the
 /// module docs: never rebuilt by hand, only signed as is after checking the fee
 /// payer.
@@ -219,7 +220,7 @@ pub fn build_swap_transaction(quote: &JupiterQuote, user_pubkey: &str) -> Result
     if let Some(mint) = quote.fee_mint {
         body["feeAccount"] = Value::String(bs58::encode(fee_account(&mint)?).into_string());
     }
-    let response: SwapResponseJson = shared_client()
+    let response: Value = shared_client()
         .post(format!("{JUPITER_BASE}/swap/v1/swap"))
         .json(&body)
         .send()
@@ -227,11 +228,11 @@ pub fn build_swap_transaction(quote: &JupiterQuote, user_pubkey: &str) -> Result
         .json_limited()
         .context("réponse de swap Jupiter illisible")?;
 
-    if let Some(error) = response.error {
-        anyhow::bail!("construction du swap Jupiter refusée : {error}");
+    if let Some(reason) = refusal(&response) {
+        anyhow::bail!("construction du swap Jupiter refusée : {reason}");
     }
-    let swap_transaction = response
-        .swap_transaction
+    let swap_transaction = response["swapTransaction"]
+        .as_str()
         .ok_or_else(|| anyhow!("réponse de swap Jupiter sans transaction"))?;
     base64::Engine::decode(&base64::engine::general_purpose::STANDARD, swap_transaction)
         .context("transaction Jupiter illisible (base64 invalide)")
@@ -508,6 +509,24 @@ mod tests {
             .into_vec()
             .expect("base58 valide");
         assert_eq!(bytes.len(), 32, "une adresse Solana fait 32 octets");
+    }
+
+    /// Real refusals (2026-12-25), and an answer that is not one.
+    #[test]
+    fn a_refusal_gives_its_reason() {
+        let gateway =
+            serde_json::json!({ "code": 429, "message": "[API Gateway] Too many requests" });
+        assert_eq!(refusal(&gateway), Some("[API Gateway] Too many requests"));
+        let service = serde_json::json!({
+            "error": "feeAccount is required for swap with platformFee",
+            "errorCode": "NOT_SUPPORTED"
+        });
+        assert_eq!(
+            refusal(&service),
+            Some("feeAccount is required for swap with platformFee")
+        );
+        let accepted = serde_json::json!({ "swapTransaction": "AQ==", "simulationError": null });
+        assert_eq!(refusal(&accepted), None);
     }
 
     /// Minimal legacy message: header [1 signer, 0, 1 unsigned read-only], keys [user,
