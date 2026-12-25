@@ -9290,12 +9290,19 @@ mod tests {
         for _ in 0..MAX_FREE_ATTEMPTS {
             assert!(decrypt_incoming_message(&dir, "mauvais mot de passe", "peu importe").is_err());
         }
-        assert!(
-            enforce_unlock_lockout(&dir).is_err(),
-            "les échecs de decrypt_incoming_message doivent déclencher le même verrou que unlock_wallet"
+        assert_eq!(
+            read_unlock_attempts(&dir).consecutive_failures,
+            MAX_FREE_ATTEMPTS,
+            "les échecs de decrypt_incoming_message doivent alimenter le même compteur que unlock_wallet"
         );
         // Since the lock is shared, even the RIGHT password stays blocked while it is active.
-        assert!(unlock_wallet(&dir, password).is_err());
+        // More failures first, for the longest delay: the first one (5 seconds) could end
+        // while this test waits for `UNLOCK_MUTEX`, held by the tests running in parallel.
+        for _ in 0..6 {
+            record_unlock_failure(&dir);
+        }
+        let refused = unlock_wallet(&dir, password).err().unwrap().to_string();
+        assert!(refused.contains("trop de tentatives"), "{refused}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10711,10 +10718,10 @@ mod tests {
     }
 
     /// Calibration AND a guard against false rejections: real Jupiter swaps built for a
-    /// heavily funded public mainnet address (a Binance hot wallet, read-only: simulation
-    /// without a signature), run through the REAL production code path
-    /// (`check_swap_effects`). Prints the real loss measured beyond the amount, to size the
-    /// fee budget. An isolated failure is possible without a bug: this hot wallet receives
+    /// heavily funded public mainnet address (an exchange's hot wallet holding SOL, USDC and
+    /// USDT; read-only: simulation without a signature), run through the REAL production code
+    /// path (`check_swap_effects`). Prints the real loss measured beyond the amount, to size
+    /// the fee budget. An isolated failure is possible without a bug: this hot wallet receives
     /// and sends SOL continuously, so its balance can move between the "before" read and the
     /// simulation (seen once, 3/3 on rerun). For a personal wallet, only an incoming
     /// transfer could slip in between; it would inflate the gain, and an attacker would have
@@ -10723,7 +10730,7 @@ mod tests {
     #[test]
     #[ignore]
     fn jupiter_swap_effects_pass_on_real_mainnet_swaps() {
-        let owner_b58 = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+        let owner_b58 = "AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2";
         let owner: [u8; 32] = bs58::decode(owner_b58)
             .into_vec()
             .unwrap()
@@ -10754,6 +10761,8 @@ mod tests {
                     "absents (aucun compte de frais)"
                 }
             );
+            // Jupiter only takes a few swap requests in a row ("Too many requests").
+            std::thread::sleep(std::time::Duration::from_secs(2));
             let q = jupiter_rpc::quote(&input, &output, amount, 50, fee_mint).unwrap();
             let tx = jupiter_rpc::build_swap_transaction(&q, owner_b58).unwrap();
             let addresses = resolve_writable_addresses(&rpc, &tx).unwrap();
@@ -11443,7 +11452,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A path the previous test never exercised (the Binance hot wallet already has its USDC account): a SOL -> USDC
+    /// A path the previous test never exercised (that hot wallet already has its USDC account): a SOL -> USDC
     /// swap for a wallet that does NOT have a USDC account yet, which the Jupiter transaction must therefore CREATE.
     /// This is the "account that becomes the user's" branch of `verify_swap_effects`. Public mainnet validator
     /// identities (SOL for voting fees, never any USDC in practice): the first one with no USDC account and enough

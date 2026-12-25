@@ -693,7 +693,7 @@ mod tests {
             "pages sans doublon"
         );
         // Low-activity address: walk back through the pages until past 100,000 blocks.
-        let quiet = "0x000000000000000000000000000000000000dead";
+        let quiet = "0xd8da6bf26964af9d7eed9e03e53415d37aa96045";
         let mut cursor = None;
         let mut oldest = i64::MAX;
         let newest = tx_history_page(quiet, None)

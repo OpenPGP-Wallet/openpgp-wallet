@@ -979,9 +979,9 @@ mod tests {
             _ => panic!(),
         }
 
-        let binance = Account {
+        let exchange = Account {
             evm: String::new(),
-            solana: "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9".to_string(),
+            solana: "AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2".to_string(),
         };
         let q = jupiter_rpc::quote(
             jupiter_rpc::SOL_MINT,
@@ -991,9 +991,9 @@ mod tests {
             None,
         )
         .unwrap();
-        let tx = jupiter_rpc::build_swap_transaction(&q, &binance.solana).unwrap();
+        let tx = jupiter_rpc::build_swap_transaction(&q, &exchange.solana).unwrap();
         let params = json!({"transaction": base64::engine::general_purpose::STANDARD.encode(&tx)});
-        match prepare("solana_signTransaction", &params, SOLANA_MAINNET, &binance).unwrap() {
+        match prepare("solana_signTransaction", &params, SOLANA_MAINNET, &exchange).unwrap() {
             Prepared::SolanaTransaction { effects, send, .. } => {
                 assert!(!send);
                 for e in &effects {

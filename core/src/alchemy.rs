@@ -495,7 +495,8 @@ mod tests {
     /// from the node at the previous block and at its own block. The change must be
     /// exactly the net amount minus the fee (including Base's L1 fee) when it is the
     /// address's only transaction in that block.
-    /// `cargo test -- --ignored real_alchemy --nocapture`
+    /// On Base, the sender is found in the latest blocks (one written here ends up only
+    /// receiving). `cargo test -- --ignored real_alchemy --nocapture`
     #[test]
     #[ignore]
     fn real_alchemy() {
@@ -507,10 +508,34 @@ mod tests {
             let reply = call(chain, &json!({ "jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [address, format!("0x{block:x}")] }), 20).unwrap();
             i128::try_from(nodereal::number(&reply["result"]).unwrap()).unwrap()
         };
+        let base = crate::eth_rpc::EthRpc::new(crate::wallet_flow::BASE_MAINNET.rpc);
+        let head = nodereal::number(&base.call("eth_blockNumber", json!([])).unwrap()).unwrap();
+        let base_sender = (1..=60)
+            .find_map(|step| {
+                let block = format!("0x{:x}", head - step * 25);
+                let block = base
+                    .call("eth_getBlockByNumber", json!([block, true]))
+                    .unwrap();
+                // An ordinary account: a plain transfer, 60 to 3,000 transactions sent, no code.
+                block["transactions"].as_array()?.iter().find_map(|tx| {
+                    let from = tx["from"].as_str()?;
+                    let sent = nodereal::number(&tx["nonce"])?;
+                    (tx["input"] == "0x"
+                        && tx["value"] != "0x0"
+                        && (60..3_000).contains(&sent)
+                        && base.code(from).unwrap().is_empty())
+                    .then(|| from.to_string())
+                })
+            })
+            .expect("aucun expéditeur ordinaire dans les derniers blocs de Base");
         // Polygon: vitalik.eth sends nothing there, so we use an ordinary address that
         // does (49 sends in separate blocks, recorded on 2026-10-10).
         let networks = [
-            (8_453, ME, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+            (
+                8_453,
+                base_sender.as_str(),
+                "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            ),
             (
                 137,
                 "0x1d296189638ec7509b58eea83c681cde6bf90871",

@@ -3,8 +3,8 @@
 //! quotes, through the SAME functions as the app (memo check, LI.FI transaction
 //! check, CoW order check...), then the value received is compared with the value
 //! sent in dollars: a decimals mistake would show up as a 10^k gap. A second run
-//! goes as far as simulation, with funded public addresses (exchanges), without
-//! ever signing anything.
+//! goes as far as simulation, with funded public addresses, without ever signing
+//! anything.
 //!
 //! `cargo test --lib swap_matrix -- --ignored --nocapture --test-threads=1`
 
@@ -34,10 +34,11 @@ fn lifi_budget() -> usize {
 
 const EVM_DEST: &str = "0x59D78c44ac60F09369b544778358704B7b18E6ba";
 const BTC_DEST: &str = "bc1qp0jus87dalh7xku22tx3uhyhlf8cjuc0vvkhjz";
-/// Funded public addresses (exchanges), used as the sender of the quotes that
-/// require one and for simulations.
-const EVM_FUNDED: &str = "0x28C6c06298d514Db089934071355E5743bf21d60";
-const SOL_FUNDED: &str = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+/// Funded public addresses, used as the sender of the quotes that require one and for
+/// simulations. EVM: the burn address, whose coins nobody can move (CoW refuses the quotes
+/// of some exchange wallets). Solana: an exchange.
+const EVM_FUNDED: &str = "0x000000000000000000000000000000000000dEaD";
+const SOL_FUNDED: &str = "AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2";
 /// Bitcoin: an exchange address for quotes (LI.FI reads its outputs); for the PSBT
 /// check, an ordinary address (`btc_funded`), since Esplora refuses to list the
 /// outputs of an address with a huge history.
@@ -418,13 +419,39 @@ fn swap_simulations_real() {
         pause();
     }
 
-    // LI.FI: full check (EVM / Solana simulation, Bitcoin PSBT).
+    // LI.FI: full check (EVM / Solana simulation, Bitcoin PSBT), starting from every
+    // network it serves: a change in its transactions shows up here.
     let btc_sender = btc_funded();
     for (from, to, sender) in [
         (a("evm", "evm_mainnet"), a("btc", "btc_mainnet"), EVM_FUNDED),
         (
             a("usdc", "evm_mainnet"),
             a("sol", "sol_mainnet"),
+            EVM_FUNDED,
+        ),
+        (
+            a("evm", "arbitrum_mainnet"),
+            a("sol", "sol_mainnet"),
+            EVM_FUNDED,
+        ),
+        (
+            a("evm", "base_mainnet"),
+            a("evm", "evm_mainnet"),
+            EVM_FUNDED,
+        ),
+        (
+            a("bnb", "bsc_mainnet"),
+            a("evm", "base_mainnet"),
+            EVM_FUNDED,
+        ),
+        (
+            a("avax", "avax_mainnet"),
+            a("evm", "base_mainnet"),
+            EVM_FUNDED,
+        ),
+        (
+            a("pol", "polygon_mainnet"),
+            a("evm", "arbitrum_mainnet"),
             EVM_FUNDED,
         ),
         (a("sol", "sol_mainnet"), a("evm", "evm_mainnet"), SOL_FUNDED),

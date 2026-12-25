@@ -1534,24 +1534,25 @@ mod tests {
         assert_eq!(entries[1].2, -(50_000 + i128::from(outgoing.fee)));
     }
 
+    /// The address of the all-zero key hash: a few payments, that nobody can spend.
+    fn burn_address() -> String {
+        p2pkh_address(&[0; 20])
+    }
+
     /// Live (read-only): a mainnet server, a consensus branch the library knows,
-    /// balance and outputs of a funded public address (Maya deposit address).
+    /// balance and outputs of a funded public address (the burn address).
     #[test]
     #[ignore]
     fn real_chain_and_utxos() {
         let info = chain_info().unwrap();
         println!("hauteur {} branche {:08x}", info.height, info.branch_id);
         branch_for(info.height + 1, info.branch_id).unwrap();
-        let vault = "t1VtnnhTYhmADh7L2uKU3Sev7GscBHT6HfE";
-        let coins = utxos(vault).unwrap();
+        let burn = burn_address();
+        let coins = utxos(&burn).unwrap();
         let total: u64 = coins.iter().map(|u| u.value).sum();
-        println!(
-            "{} sorties, {} ZEC (solde {})",
-            coins.len(),
-            format_zec(total),
-            format_zec(balance(vault).unwrap())
-        );
+        println!("{} sorties, {} ZEC", coins.len(), format_zec(total));
         assert!(!coins.is_empty());
+        assert_eq!(balance(&burn).unwrap(), total);
     }
 
     /// Real broadcast of a well-formed transaction spending an output that does not
@@ -1612,14 +1613,16 @@ mod tests {
         assert!(truncated.contains("refusée"), "{truncated}");
     }
 
-    /// Real activity (read-only): a funded address (Maya deposit address) and an
-    /// address that has never been used (test key).
+    /// Real activity (read-only): a funded address (the burn address), an address used
+    /// then emptied (a former Maya deposit address), and an address that has never been
+    /// used (test key).
     #[test]
     #[ignore]
     fn real_address_activity() {
+        assert_eq!(address_activity(&burn_address()).unwrap(), (true, true));
         assert_eq!(
             address_activity("t1VtnnhTYhmADh7L2uKU3Sev7GscBHT6HfE").unwrap(),
-            (true, true)
+            (false, true)
         );
         let (_, h) = own();
         assert_eq!(

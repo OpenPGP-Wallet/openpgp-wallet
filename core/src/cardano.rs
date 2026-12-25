@@ -1414,6 +1414,30 @@ mod tests {
         );
     }
 
+    /// An address owned by a key that received ADA about 20 minutes ago and still holds
+    /// it (one written here ends up emptied, one just paid is often emptied at once).
+    fn funded_address() -> String {
+        let blocks = koios_get("/blocks?select=hash&offset=60&limit=10").unwrap();
+        for block in blocks.as_array().unwrap() {
+            let txs =
+                koios_post("/block_txs", json!({ "_block_hashes": [block["hash"]] })).unwrap();
+            let hashes: Vec<&Value> = (txs.as_array().unwrap().iter())
+                .map(|tx| &tx["tx_hash"])
+                .take(5)
+                .collect();
+            let details = koios_post("/tx_utxos", json!({ "_tx_hashes": hashes })).unwrap();
+            for tx in details.as_array().unwrap() {
+                for output in tx["outputs"].as_array().unwrap() {
+                    let address = output["payment_addr"]["bech32"].as_str().unwrap_or("");
+                    if parse_address(address).is_ok() && !utxos(address).unwrap().0.is_empty() {
+                        return address.to_string();
+                    }
+                }
+            }
+        }
+        panic!("aucune sortie de référence dans les derniers blocs");
+    }
+
     /// Live, mainnet: reads, then a well-formed signed transaction spending a
     /// NON-EXISTENT input. The node must refuse it for the input (BadInputs) and NOT
     /// for the signature; the same transaction with a tampered signature is refused for
@@ -1422,9 +1446,9 @@ mod tests {
     #[test]
     #[ignore]
     fn real_cardano_reads_and_signature() {
-        let rich = "addr1qx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgse35a3x";
+        let rich = &funded_address();
         println!(
-            "solde {} ADA, {} transactions récentes",
+            "{rich} : solde {} ADA, {} transactions récentes",
             format_ada(balance(rich).unwrap()),
             history(rich, 5).unwrap().len()
         );
@@ -1441,11 +1465,7 @@ mod tests {
         // input outright, before the signatures): the node checks the signatures provided
         // and only asks for the input owner's.
         let (theirs, _) = utxos(rich).unwrap();
-        let input = theirs
-            .first()
-            .expect("aucune sortie de référence")
-            .input
-            .clone();
+        let input = theirs[0].input.clone();
         let body = Body {
             inputs: vec![input.clone()],
             outputs: vec![Output {
