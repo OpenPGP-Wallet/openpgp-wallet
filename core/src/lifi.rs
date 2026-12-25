@@ -376,9 +376,13 @@ fn parse_quote(
         same_address(&text(action, &["toAddress"]), to_address, to_evm),
         "devis LI.FI pour un autre destinataire"
     );
+    // Our name, if the quote has one: it is optional there, and already gone from the
+    // transactions (see `check_bridge_data`).
     if let Some(integrator) = INTEGRATOR {
         ensure!(
-            q["integrator"].as_str() == Some(integrator),
+            q["integrator"]
+                .as_str()
+                .is_none_or(|name| name.is_empty() || name == integrator),
             "devis LI.FI pour un autre intégrateur"
         );
     }
@@ -832,9 +836,9 @@ fn check_bridge_data(bridge: &BridgeData, expected: &Expected) -> Result<()> {
     );
     ensure!(!bridge.has_destination_call, "la transaction LI.FI appellerait un contrat à l'arrivée (destinataire final invérifiable) — refus de signer");
     // LI.FI leaves the name empty for every integrator since mid-December 2026 (seen on the
-    // chain and in quotes on 2026-12-25). It protects no funds: the recipient, the network,
-    // the token and the amount do, and are checked apart; the quote still names us
-    // (`parse_quote`). Another name would be a transaction made for somebody else.
+    // chain and in quotes on 2026-12-25; our fee still goes to our address in them). It
+    // protects no funds: the recipient, the network, the token and the amount do, and are
+    // checked apart. Another name would be a transaction made for somebody else.
     if let Some(integrator) = expected.integrator {
         ensure!(
             bridge.integrator.is_empty() || bridge.integrator == integrator,
@@ -1611,6 +1615,27 @@ mod tests {
             .is_err(),
             "autre montant"
         );
+        // Our name in the quote: missing or empty, accepted; another one, refused.
+        for (name, accepted) in [
+            (Value::Null, true),
+            ("".into(), true),
+            ("openpgp-wallet".into(), true),
+            ("lifi-api".into(), false),
+        ] {
+            let mut q = q.clone();
+            q["integrator"] = name;
+            let parsed = parse_quote(
+                &q,
+                "btc_mainnet",
+                &from,
+                "evm_mainnet",
+                &to,
+                1_000_000,
+                user,
+                evm_user,
+            );
+            assert_eq!(parsed.is_ok(), accepted, "{}", q["integrator"]);
+        }
         let LifiTx::Bitcoin {
             psbt,
             deposit,

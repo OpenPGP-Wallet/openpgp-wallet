@@ -26,8 +26,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - **LI.FI swaps from Ethereum, Arbitrum, Base, BNB Smart Chain, Avalanche and Polygon work again.** Since mid-December
   LI.FI no longer writes the name of the app that asked for the swap in the transactions it builds. The wallet looked
   for its own name there and refused to sign, so every such swap stopped before anything was sent. An empty name is now
-  accepted; another app's name is still refused. The checks that protect the funds (recipient, destination network,
-  token, amount) have not changed. Swaps from Solana and Bitcoin were not affected.
+  accepted, there and in LI.FI's quotes; another app's name is still refused. The checks that protect the funds
+  (recipient, destination network, token, amount) have not changed. Swaps from Solana and Bitcoin were not affected.
 - **XRP: payments go through when the network is busy.** While a ledger is full, the fee to get in at once rises above
   the wallet's limit of 0.001 XRP, for a few seconds at a time, and the wallet refused to send. It now offers up to that
   limit and lets the payment wait in the network's queue for one of the next ledgers. The fee signed is never higher
