@@ -40,6 +40,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   quote and the check made before signing. On 25 December, that check refused 6 of 37 swaps through it and none of
   102 through the others. Doing without it costs 0.004% of the amount. When Jupiter refuses a request, the wallet now
   gives its reason.
+- Solana swaps and xStocks prices: Jupiter is gradually closing the address the wallet used. The wallet now uses the
+  one that replaces it, and keeps the old one as a backup.
 - FROST tab: after waiting for a sync, the transfer window no longer keeps "Syncing: one moment…" next to the result.
 - Secrets in memory: Windows unlocks a memory page at once, whatever the number of locks set on it. When two operations
   running at the same time each had a secret on the same page, the end of the first one also ended the protection of the

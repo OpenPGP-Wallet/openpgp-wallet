@@ -411,7 +411,7 @@ impl EsploraClient {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -419,7 +419,10 @@ mod tests {
 
     /// Small local HTTP server: answers every request with `status` and `body`, and
     /// counts the requests received.
-    fn local_server(status: &'static str, body: &'static str) -> (&'static str, Arc<AtomicUsize>) {
+    pub(crate) fn local_server(
+        status: &'static str,
+        body: &'static str,
+    ) -> (&'static str, Arc<AtomicUsize>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url: &'static str =
             Box::leak(format!("http://{}", listener.local_addr().unwrap()).into_boxed_str());

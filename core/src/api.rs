@@ -10761,8 +10761,8 @@ mod tests {
                     "absents (aucun compte de frais)"
                 }
             );
-            // Jupiter only takes a few swap requests in a row ("Too many requests").
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            // Jupiter takes 5 swap requests every 10 seconds ("Too many requests").
+            std::thread::sleep(std::time::Duration::from_millis(2_500));
             let q = jupiter_rpc::quote(&input, &output, amount, 50, fee_mint).unwrap();
             let tx = jupiter_rpc::build_swap_transaction(&q, owner_b58).unwrap();
             let addresses = resolve_writable_addresses(&rpc, &tx).unwrap();
