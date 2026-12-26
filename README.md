@@ -5,9 +5,9 @@ is backed up as a 2-of-3 Shamir kit whose shares are encrypted with OpenPGP, ins
 paper.
 
 > [!WARNING]
-> **Proof of concept, not audited.** OpenPGP Wallet works end to end and is used with small real amounts, but no
-> independent auditor has reviewed it and the Windows binaries are not code-signed yet. Do not use it with funds you
-> cannot afford to lose. See [SECURITY.md](SECURITY.md) and the [threat model](docs/THREAT_MODEL.md).
+> **Proof of concept, not audited.** Some features have not been tried in real use yet, no independent auditor has
+> reviewed the wallet, and the Windows binaries are not code-signed. Do not use it with funds you cannot afford to
+> lose. See [SECURITY.md](SECURITY.md) and the [threat model](docs/THREAT_MODEL.md).
 
 Website and video guides: <https://khadevs.github.io/openpgp-wallet-site/en.html>
 
