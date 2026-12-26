@@ -5,6 +5,19 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+### Fixed
+- **FROST tab: an account that received more than four payments can be emptied.** "Move everything to my ZEC account"
+  put them all in one transaction, but a signature with the co-signer covers four at most: beyond that, the transfer
+  was refused. A transfer now takes the four largest. The confirmation and the end of the transfer say how many payments
+  stay and what they hold; the same button moves them next, without waiting. The old account of a recovery is emptied
+  the same way.
+- FROST tab: when what is left in an account is no more than the network fee, the wallet says so. It used to answer that
+  the funds were not spendable yet and to try again in a moment.
+- FROST tab, on Mainnet: two messages still pointed to a new FROST account, which can no longer be created there. The
+  removal window no longer offers one. When the wallet cannot open its own share of the key, after a restore with
+  another password for example, the message now says that the co-signer and the backup can empty the account with
+  `frost-zec qr sign-local`.
+
 ## [2.22.0] - 2026-12-25
 
 ### Changed
