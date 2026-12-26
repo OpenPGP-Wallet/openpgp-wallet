@@ -10473,7 +10473,7 @@ function openFrostFinish(network) {
 }
 
 // Asked in a native window by the backend, which sets the account's files
-// aside (nothing is deleted); a new account can then be created on that network.
+// aside (nothing is deleted); on testnet, a new account can then be created.
 async function removeFrostAccount(network) {
   try {
     if (await invoke("frost_remove", { network })) delete frostSyncErrors[network];

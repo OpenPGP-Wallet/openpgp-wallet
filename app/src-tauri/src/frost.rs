@@ -256,10 +256,10 @@ pub async fn frost_clipboard() -> Result<Option<String>, String> {
     .await
 }
 
-/// Takes the FROST account on `network` out of the wallet, so that a new one
-/// can be set up there (core: `zcash_frost::remove`, which sets its files
-/// aside and deletes nothing). Asked in a native window the web page cannot
-/// draw or click. Returns false if the user said no.
+/// Takes the FROST account on `network` out of the wallet (core:
+/// `zcash_frost::remove`, which sets its files aside and deletes nothing); on
+/// the test network, a new one can then be set up. Asked in a native window the
+/// web page cannot draw or click. Returns false if the user said no.
 #[tauri::command]
 pub async fn frost_remove(network: String, app: tauri::AppHandle) -> Result<bool, String> {
     let net = net(&network)?;
@@ -300,10 +300,18 @@ pub async fn frost_remove(network: String, app: tauri::AppHandle) -> Result<bool
             )
             .to_string(),
         };
+        // No FROST account is created on Mainnet any more (zcash/pqzcash#49).
+        let next = match net {
+            Net::Main => "",
+            Net::Test => lang(
+                "\n\nVous pourrez ensuite créer un nouveau compte FROST sur ce réseau.",
+                "\n\nYou can then create a new FROST account on this network.",
+            ),
+        };
         let message = if english {
-            format!("Remove the FROST account ({network_name}) from this wallet?{funds}\n\nNothing is deleted: its files are set aside in the wallet's data folder ({}). Putting them back restores the account and its funds.\n\nYou can then create a new FROST account on this network.", zcash_frost::REMOVED_DIR)
+            format!("Remove the FROST account ({network_name}) from this wallet?{funds}\n\nNothing is deleted: its files are set aside in the wallet's data folder ({}). Putting them back restores the account and its funds.{next}", zcash_frost::REMOVED_DIR)
         } else {
-            format!("Retirer le compte FROST ({network_name}) de ce portefeuille ?{funds}\n\nRien n'est effacé : ses fichiers sont mis de côté dans le dossier de données du portefeuille ({}). Les remettre en place rend le compte et ses fonds.\n\nVous pourrez ensuite créer un nouveau compte FROST sur ce réseau.", zcash_frost::REMOVED_DIR)
+            format!("Retirer le compte FROST ({network_name}) de ce portefeuille ?{funds}\n\nRien n'est effacé : ses fichiers sont mis de côté dans le dossier de données du portefeuille ({}). Les remettre en place rend le compte et ses fonds.{next}", zcash_frost::REMOVED_DIR)
         };
         if !shielded_dialog(
             &app,

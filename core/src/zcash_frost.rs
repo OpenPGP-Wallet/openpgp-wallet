@@ -306,8 +306,8 @@ fn mainnet_viewing_keys(data_dir: &Path) -> Result<Vec<String>> {
 /// Where removed accounts go, inside the data directory.
 pub const REMOVED_DIR: &str = "zcash_frost_removed";
 
-/// Takes the FROST account on `net` out of the app, so that a new one can be
-/// set up on that network. Nothing is deleted: the account's files move to
+/// Takes the FROST account on `net` out of the app; on testnet, a new one can
+/// then be set up. Nothing is deleted: the account's files move to
 /// `zcash_frost_removed/<network>-<seconds>/`, the seat still encrypted as
 /// before, and moving them back gives the account, and any funds left on it,
 /// back to this wallet. Returns that folder.
@@ -405,6 +405,10 @@ const TAG_LEN: usize = 16;
 /// The seat can't be opened with this seed and password: the message for a
 /// version 2 seat, which a restore with a new password leaves locked.
 pub const SEAT_LOCKED: &str = "siège FROST : déchiffrement impossible (autre mot de passe ou autre portefeuille ? après une restauration, passez par la récupération FROST)";
+
+/// [`SEAT_LOCKED`] on Mainnet, where a recovery is refused
+/// ([`NO_MAINNET_RECOVERY`]): the two other members can still empty the account.
+pub const SEAT_LOCKED_MAINNET: &str = "siège FROST : déchiffrement impossible (autre mot de passe ou autre portefeuille ?). Après une restauration, le co-signataire et la sauvegarde (membre 3) peuvent vider le compte vers une adresse ordinaire : « frost-zec qr sign-local » (voir le README de frost-zec)";
 
 /// Argon2id's costs, as stored in a version 2 seat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -647,7 +651,12 @@ fn decrypt_v2(
                     aad: &aad,
                 },
             )
-            .map_err(|_| anyhow!(SEAT_LOCKED))?,
+            .map_err(|_| {
+                anyhow!(match net {
+                    Net::Main => SEAT_LOCKED_MAINNET,
+                    Net::Test => SEAT_LOCKED,
+                })
+            })?,
     ))
 }
 
@@ -2304,7 +2313,11 @@ mod tests {
         std::fs::copy(&path, Net::Test.slot_file(&dir, Slot::Old, "seat")).unwrap();
         assert!(load_seat_slot(&dir, Net::Test, Slot::Old, &test_unlock()).is_err());
         std::fs::rename(&path, Net::Main.file(&dir, "seat")).unwrap();
-        assert!(load_seat(&dir, Net::Main, &test_unlock()).is_err());
+        // On Mainnet the message does not lead to a recovery, refused there.
+        let error = load_seat(&dir, Net::Main, &test_unlock())
+            .err()
+            .expect("a testnet seat must not open as a Mainnet one");
+        assert_eq!(error.to_string(), SEAT_LOCKED_MAINNET);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

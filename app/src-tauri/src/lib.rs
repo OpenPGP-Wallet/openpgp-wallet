@@ -161,6 +161,10 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
         openpgp_wallet_core::zcash_frost::SEAT_LOCKED,
         "FROST seat: cannot decrypt it (another password or another wallet? after a restore, use FROST recovery)",
     ),
+    (
+        openpgp_wallet_core::zcash_frost::SEAT_LOCKED_MAINNET,
+        "FROST seat: cannot decrypt it (another password or another wallet?). After a restore, the co-signer and the backup (member 3) can empty the account to an ordinary address: “frost-zec qr sign-local” (see frost-zec's README)",
+    ),
     ("siège FROST illisible", "FROST seat unreadable"),
     ("siège FROST : coûts Argon2 refusés", "FROST seat: Argon2 costs refused"),
     (
@@ -13120,6 +13124,52 @@ mod tests {
                 .unwrap(),
             "Tron transaction refused: CONTRACT_VALIDATE_ERROR x"
         );
+    }
+
+    /// FROST messages: each one `core` names has its English text (the names are read
+    /// from its code, so that a new one cannot be forgotten), and so do the failures of
+    /// the two transfers that empty an account.
+    #[test]
+    fn frost_messages_have_a_translation() {
+        let source = include_str!("../../../core/src/zcash_frost.rs");
+        let messages: Vec<&str> = source
+            .split("\npub const ")
+            .skip(1)
+            .filter_map(|constant| {
+                let (name, value) = constant.split_once(": &str =")?;
+                // The folder of the removed accounts is not a message.
+                let is_message = !name.contains(':') && name != "REMOVED_DIR";
+                is_message.then(|| value.split('"').nth(1)).flatten()
+            })
+            .collect();
+        assert!(messages.len() > 10, "messages not found in the code");
+        for message in messages {
+            assert!(
+                EXACT_ERROR_TRANSLATIONS
+                    .iter()
+                    .any(|(fr, _)| *fr == message),
+                "no English text: {message}"
+            );
+        }
+        for (fr, en) in [
+            (
+                "transfert de l'ancien compte impossible",
+                "moving the old account impossible",
+            ),
+            (
+                "transfert du compte FROST impossible",
+                "moving the FROST account impossible",
+            ),
+        ] {
+            assert!(
+                source.contains(&format!("\"{fr}\"")),
+                "no longer in the code: {fr}"
+            );
+            assert_eq!(
+                translate_dynamic_error(&format!("{fr} (x)")),
+                Some(format!("{en} (x)"))
+            );
+        }
     }
 
     /// XRP error messages: present in the code, translated (fixed and variable).
