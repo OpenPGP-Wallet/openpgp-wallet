@@ -23,9 +23,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 ### Changed
 - **FROST is retired on Mainnet.** A Zcash ZIP editor
   [recommends against any further deployment of FROST](https://github.com/zcash/pqzcash/issues/49#issuecomment-7879162707):
-  the interim post-quantum protocol is not expected to support FROST keys made with `use_qsk` at first, and ZEC still
-  held by a FROST group when it deploys would likely be frozen, while funds in ordinary shielded accounts would stay
-  recoverable.
+  the interim post-quantum protocol is not expected to work with FROST, and ZEC still held by a FROST group when it
+  deploys would likely be frozen, while funds in ordinary shielded accounts would stay recoverable.
   - The FROST tab no longer creates or recovers an account on Mainnet. The testnet stays available for trials.
   - The card of an existing Mainnet FROST account warns about this and offers one action: "Move everything to my ZEC
     account". Every coin, less the fee, goes to the profile's ordinary shielded ZEC account, after the usual native
@@ -64,7 +63,7 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   is too low for an address that runs code and, on a network that runs Glamsterdam, for an address never used: the
   transfer failed and its fee was lost.
 
-## [2.21.0] - 2026-12-16
+## [2.21.0] - 2026-12-17
 
 ### Fixed
 - **Ready for Glamsterdam, the Ethereum upgrade planned for 26 January 2027.** Sepolia, a test network, already runs
@@ -407,7 +406,7 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - Development build: the Zcash libraries are optimized like the Monero ones, so syncing shielded funds takes
   about a minute instead of six.
 
-## [2.14.0] - 2026-10-17
+## [2.14.0] - 2026-10-16
 
 ### Security
 - The backup kit no longer goes through the interface. The encrypted shares and their private keys stay in
