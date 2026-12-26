@@ -278,6 +278,6 @@ code that implements it.
 2. Security audit by an independent firm.
 3. Encryption of the local state files (shielded Zcash, Monero, address book) with a key derived from the
    vault, for privacy against A1.
-4. Real-world tests: Monero spends, shielded Zcash spends since the NU8 upgrade of 2026-12-17, swaps from
-   BTC/ZEC, restore from a USB drive, Ledger/Trezor on real devices, WalletConnect transactions.
+4. Real-world tests: Monero spends, a first Tezos send on mainnet, shielded Zcash spends since the NU8 upgrade of
+   2026-12-17, swaps from BTC/ZEC, restore from a USB drive, Ledger/Trezor on real devices, WalletConnect transactions.
 5. Reproducible build and verification of updates.

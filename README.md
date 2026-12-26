@@ -142,10 +142,11 @@ Zcash Foundation asks everyone to
 [stop new FROST deployments and move funds out of FROST multisigs](https://zfnd.org/frost-on-zcash-stop-new-deployments-and-move-funds-out-of-frost-multisigs/):
 Zcash's first post-quantum upgrade is not expected to include a way to spend funds held under FROST keys, so ZEC left
 in a FROST group would likely be frozen. The wallet no longer creates or recovers FROST accounts on Mainnet.
-**If you have one, move its funds now**: its card offers one action, which sends them to the wallet's ordinary shielded
-account. An account that received more than four payments takes several transfers with the same button (version 2.22.0
-refuses it). The co-signer needs [frost-zec](https://github.com/OpenPGP-Wallet/frost-zec) 0.3.0 or later. The FROST tab
-stays available on the test network.
+**If you have one, move its funds now**, before the next network upgrade, targeted for January 2027: its card offers one
+action, which sends them to the wallet's ordinary shielded account. An account that received more than four payments
+takes several transfers with the same button (version 2.22.0 refuses it). The co-signer needs
+[frost-zec](https://github.com/OpenPGP-Wallet/frost-zec) 0.3.0 or later. The FROST tab stays available on the test
+network.
 
 ## Contributing
 
