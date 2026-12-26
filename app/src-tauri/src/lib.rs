@@ -91,6 +91,10 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
         "the FROST account is empty: nothing to move, you can remove it from the wallet",
     ),
     (
+        openpgp_wallet_core::zcash_frost::NO_MORE_THAN_FEE,
+        "what is left in this FROST account is no more than the network fee: nothing more to move, you can remove this account from the wallet",
+    ),
+    (
         "phrase de passe incorrecte, ou fichier de sauvegarde abîmé",
         "wrong passphrase, or a damaged backup file",
     ),
@@ -1140,6 +1144,10 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
         (
             "transfert de l'ancien compte impossible (",
             "moving the old account impossible (",
+        ),
+        (
+            "transfert du compte FROST impossible (",
+            "moving the FROST account impossible (",
         ),
         ("serveur Zcash ", "Zcash server "),
         (

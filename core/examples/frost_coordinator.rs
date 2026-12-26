@@ -10,7 +10,8 @@
 //!   send    --net test|main --dir DIR --via EXCHANGE --to ADDRESS --amount ZATOSHIS [--memo TEXT]
 //!   move-out --net test|main --dir DIR --via EXCHANGE --to ADDRESS
 //!           every spendable note, less the fee, to ADDRESS (the app's "Move everything
-//!           to my ZEC account"); `setup` is refused on Mainnet, like in the app
+//!           to my ZEC account"), the largest four at a time: run it again for the others;
+//!           `setup` is refused on Mainnet, like in the app
 //!
 //! The co-signer side: `frost-zec qr setup --as cosigner --network test --via EXCHANGE`
 //! then `frost-zec qr sign --as cosigner --via EXCHANGE`. Messages are the same
@@ -127,6 +128,9 @@ fn main() -> Result<()> {
                 "  prepared: {} zat to {}, fee {} zat",
                 prepared.summary.amount, prepared.summary.recipient, prepared.summary.fee
             );
+            if let Some(left) = prepared.remaining {
+                println!("  left for the next move-out: {} notes, {} zat", left.notes, left.amount);
+            }
             let seed = seed(&dir)?;
             let unlock = SeatUnlock { seed: &seed, password: EXAMPLE_PASSWORD };
             let (pending, payload, report) = zcash_frost::send_request(&dir, &prepared, &unlock)?;

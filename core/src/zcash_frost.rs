@@ -26,7 +26,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use frost_zec::channel::{Initiator, Pairing, PendingPairing};
-use frost_zec::cosigning::{CoordinatorSession, Member, Reply};
+use frost_zec::cosigning::{CoordinatorSession, Member, Reply, MAX_SPENDS};
 use frost_zec::setup::{self as frost_setup, CoordinatorSetup, Done, Group, Round1, Round2};
 use frost_zec::wire::{self, kind, Message, WireError};
 use frost_zec::{check, keys, signing};
@@ -44,17 +44,19 @@ use zcash_client_backend::data_api::wallet::{
 use zcash_client_backend::data_api::{
     AccountBirthday, AccountPurpose, MaxSpendMode, WalletRead, WalletWrite,
 };
-use zcash_client_backend::fees::{zip317::SingleOutputChangeStrategy, DustOutputPolicy};
-use zcash_client_backend::proposal::Proposal;
+use zcash_client_backend::fees::{
+    zip317::SingleOutputChangeStrategy, DustOutputPolicy, TransactionBalance,
+};
+use zcash_client_backend::proposal::{Proposal, ShieldedInputs};
 use zcash_client_backend::proto::service::{
     compact_tx_streamer_client::CompactTxStreamerClient, BlockId, ChainSpec,
 };
-use zcash_client_backend::wallet::OvkPolicy;
+use zcash_client_backend::wallet::{Note, OvkPolicy, ReceivedNote};
 use zcash_client_backend::zip321::{Payment, TransactionRequest};
 use zcash_client_sqlite::{util::SystemClock, wallet::init::init_wallet_db, AccountUuid, WalletDb};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::builder::BundlePadding;
-use zcash_protocol::consensus::{Network, NetworkType, NetworkUpgrade, Parameters};
+use zcash_protocol::consensus::{BlockHeight, Network, NetworkType, NetworkUpgrade, Parameters};
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::ShieldedPool;
@@ -1420,11 +1422,17 @@ pub const SWEEP_NOT_SPENDABLE: &str = "rien à transférer pour l'instant : les 
 /// Whether an account is scanned up to the chain tip it knows and holds
 /// nothing, spendable or pending. Before its first sync it is not "empty".
 fn is_empty_and_synced(balance: &ShieldedBalance) -> bool {
+    holds_only(balance, 0)
+}
+
+/// Whether an account is scanned up to the chain tip it knows and holds
+/// `spendable` zatoshis that can be spent, with nothing still to confirm.
+fn holds_only(balance: &ShieldedBalance, spendable: u64) -> bool {
     let synced = matches!(
         (balance.scanned_height, balance.chain_height),
         (Some(scanned), Some(tip)) if scanned >= tip
     );
-    synced && balance.spendable == 0 && balance.pending == 0
+    synced && balance.spendable == spendable && balance.pending == 0
 }
 
 /// Shown when the old account, synced to the chain tip, holds nothing.
@@ -1435,8 +1443,9 @@ pub const OLD_EMPTY: &str =
 pub const NO_OLD_ACCOUNT: &str = "aucun ancien compte à vider sur ce réseau";
 
 /// The sweep of a recovery: every spendable note of the old account, less the
-/// fee, to the new account's address. Signed like any send, by the restored
-/// member 3 and the co-signer.
+/// fee, to the new account's address, in several transfers when one session
+/// cannot sign them all ([`PreparedSend::remaining`]). Signed like any send, by
+/// the restored member 3 and the co-signer.
 pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
     let current = account(data_dir, net)?.context("aucun compte FROST sur ce réseau")?;
     if !current.confirmed {
@@ -1449,7 +1458,7 @@ pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
     let recipient = zcash_address::ZcashAddress::try_from_encoded(&current.address)
         .map_err(|_| anyhow!("adresse du nouveau compte illisible"))?;
     let memo = MemoBytes::from_bytes(b"FROST recovery").expect("a short memo");
-    let (pczt, amount, fee) = prepare_max(
+    let (pczt, amount, fee, remaining) = prepare_max(
         data_dir,
         net,
         Slot::Old,
@@ -1467,6 +1476,7 @@ pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
             fee,
             recipient: current.address,
         },
+        remaining,
     })
 }
 
@@ -1479,8 +1489,10 @@ pub const MOVE_OUT_EMPTY: &str =
 
 /// Moves a FROST account out: every spendable note of the current account,
 /// less the fee, to `to`, an ordinary shielded address (on Mainnet, the
-/// wallet's own shielded account: the caller checks it is). Signed like any
-/// send, by this member and the co-signer.
+/// wallet's own shielded account: the caller checks it is), in several
+/// transfers when one session cannot sign them all
+/// ([`PreparedSend::remaining`]). Signed like any send, by this member and the
+/// co-signer.
 pub fn move_out_prepare(data_dir: &Path, net: Net, to: &str) -> Result<PreparedSend> {
     if !account(data_dir, net)?
         .context("aucun compte FROST sur ce réseau")?
@@ -1493,7 +1505,7 @@ pub fn move_out_prepare(data_dir: &Path, net: Net, to: &str) -> Result<PreparedS
         bail!(MOVE_OUT_EMPTY);
     }
     let (to, recipient) = crate::zcash::canonical_address(to)?;
-    let (pczt, amount, fee) = prepare_max(
+    let (pczt, amount, fee, remaining) = prepare_max(
         data_dir,
         net,
         Slot::Current,
@@ -1511,13 +1523,132 @@ pub fn move_out_prepare(data_dir: &Path, net: Net, to: &str) -> Result<PreparedS
             fee,
             recipient: to,
         },
+        remaining,
     })
 }
 
-/// Every spendable note of the account in `slot`, less the fee, to
-/// `recipient`: the serialized PCZT, the amount paid and the fee.
-/// `not_spendable` is the error when nothing is spendable yet; `failed`
-/// starts any other error.
+/// Shown when all an account has left, with nothing still to confirm, would not
+/// even pay for its own transfer.
+pub const NO_MORE_THAN_FEE: &str = "ce qui reste sur ce compte FROST ne dépasse pas les frais du réseau : plus rien à transférer, vous pouvez retirer ce compte du portefeuille";
+
+/// What a transfer that empties an account leaves for the next one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Remaining {
+    /// How many notes stay: one per payment received.
+    pub notes: usize,
+    /// What they hold together, in zatoshis.
+    pub amount: u64,
+}
+
+/// Which of an account's notes one transfer takes, `value` giving each one's
+/// zatoshis. A signing session covers [`MAX_SPENDS`] at most (frost-zec
+/// docs/spec.md § 5): the largest go first, the others wait for the next
+/// transfer. They are reported only if that transfer could pay more than its
+/// own fee (`fee`, for a number of notes), so that nobody is sent to sign one
+/// that cannot be made.
+fn notes_of_one_transfer<T>(
+    mut notes: Vec<T>,
+    value: impl Fn(&T) -> u64,
+    fee: impl Fn(usize) -> Result<u64>,
+) -> Result<(Vec<T>, Option<Remaining>)> {
+    let total = |notes: &[T]| notes.iter().map(&value).sum::<u64>();
+    notes.sort_by_key(|note| std::cmp::Reverse(value(note)));
+    let others = notes.split_off(notes.len().min(MAX_SPENDS));
+    let next = &others[..others.len().min(MAX_SPENDS)];
+    let remaining = (total(next) > fee(next.len())?).then(|| Remaining {
+        notes: others.len(),
+        amount: total(&others),
+    });
+    Ok((notes, remaining))
+}
+
+/// The network fee of a transfer from `notes` Ironwood notes to one address,
+/// counted as the library does when it builds the transaction, which fails if
+/// the two differ.
+fn transfer_fee(net: Net, target_height: BlockHeight, notes: usize) -> Result<u64> {
+    use zcash_primitives::transaction::fees::FeeRule as _;
+    let actions = orchard::builder::BundleType::DEFAULT
+        .num_actions(
+            orchard::bundle::BundleVersion::ironwood_v3().default_flags(),
+            notes,
+            1,
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    let fee = crate::zcash::fee_rule()
+        .fee_required(&net.params(), target_height, [], [], 0, 0, 0, actions)
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok(u64::from(fee))
+}
+
+/// Cuts a proposal that empties an account down to what one signing session
+/// covers. With more than [`MAX_SPENDS`] notes, it is made again from the
+/// largest: all they hold, less the fee, to the same recipient with the same
+/// memo. Any other proposal is returned as it is. Also returns what stays for
+/// the next transfer.
+fn within_one_session<N: Clone>(
+    net: Net,
+    proposal: Proposal<crate::zcash::FeeRule, N>,
+) -> Result<(Proposal<crate::zcash::FeeRule, N>, Option<Remaining>)> {
+    let step = proposal.steps().first();
+    let Some(inputs) = step
+        .shielded_inputs()
+        .filter(|inputs| inputs.notes().len() > MAX_SPENDS)
+    else {
+        return Ok((proposal, None));
+    };
+    let target_height = BlockHeight::from(proposal.min_target_height());
+    let value = |note: &ReceivedNote<N, Note>| u64::from(note.note().value());
+    let fee = |notes: usize| transfer_fee(net, target_height, notes);
+    let (notes, remaining) =
+        notes_of_one_transfer(inputs.notes().iter().cloned().collect(), value, fee)?;
+    let fee = fee(notes.len())?;
+    let amount = notes
+        .iter()
+        .map(value)
+        .sum::<u64>()
+        .checked_sub(fee)
+        .filter(|amount| *amount > 0)
+        .context("the notes do not cover the fee")?;
+    let payment = step
+        .transaction_request()
+        .payments()
+        .values()
+        .next()
+        .context("no payment")?;
+    let payment = Payment::new(
+        payment.recipient_address().clone(),
+        Some(Zatoshis::from_u64(amount)?),
+        payment.memo().cloned(),
+        None,
+        None,
+        vec![],
+    )
+    .map_err(|e| anyhow!("{e:?}"))?;
+    let mut notes = notes.into_iter();
+    let notes = (notes.next().context("no note")?, notes.collect());
+    let cut = Proposal::single_step(
+        TransactionRequest::new(vec![payment]).map_err(|e| anyhow!("{e:?}"))?,
+        step.payment_pools().clone(),
+        vec![],
+        Some(ShieldedInputs::from_parts(notes.into())),
+        step.anchor_height().context("no anchor")?,
+        TransactionBalance::new(vec![], Zatoshis::from_u64(fee)?).map_err(|e| anyhow!("{e}"))?,
+        proposal.fee_rule().clone(),
+        proposal.min_target_height(),
+        proposal.confirmations_policy(),
+        step.is_shielding(),
+        net.params()
+            .is_nu_active(NetworkUpgrade::Nu6_3, target_height),
+    )
+    .map_err(|e| anyhow!("{e}"))?
+    .with_proposed_version(proposal.proposed_version());
+    Ok((cut, remaining))
+}
+
+/// The spendable notes of the account in `slot`, as many as one session signs,
+/// less the fee, to `recipient`: the serialized PCZT, the amount paid, the fee,
+/// and what stays for a next transfer. `not_spendable` is the error when
+/// nothing is spendable yet; `failed` starts any other error.
 fn prepare_max(
     data_dir: &Path,
     net: Net,
@@ -1526,7 +1657,7 @@ fn prepare_max(
     memo: Option<MemoBytes>,
     not_spendable: &str,
     failed: &str,
-) -> Result<(Vec<u8>, u64, u64)> {
+) -> Result<(Vec<u8>, u64, u64, Option<Remaining>)> {
     let mut db = open_slot(data_dir, net, slot)?;
     let account = the_account(&db)?;
     let proposal = propose_send_max_transfer::<_, _, _, std::convert::Infallible>(
@@ -1543,15 +1674,26 @@ fn prepare_max(
         None,
     )
     .map_err(|e| {
+        use zcash_client_backend::data_api::error::Error;
+        if let Error::InsufficientFunds { available, .. } = e {
+            // Nothing left to wait for, and still not enough: it never will be.
+            let all_there_is = balance_slot(data_dir, net, slot)
+                .is_ok_and(|balance| holds_only(&balance, available.into()));
+            return if all_there_is {
+                anyhow!("{NO_MORE_THAN_FEE}")
+            } else {
+                anyhow!("{not_spendable}")
+            };
+        }
         let detail = e.to_string();
         if detail.contains("Must scan blocks first") {
             anyhow!("{NOT_SYNCED}")
-        } else if detail.contains("Insufficient balance") {
-            anyhow!("{not_spendable}")
         } else {
             anyhow!("{failed} ({detail})")
         }
     })?;
+    let (proposal, remaining) =
+        within_one_session(net, proposal).map_err(|e| anyhow!("{failed} ({e})"))?;
     let fee = proposal_fee(&proposal);
     let amount: u64 = proposal
         .steps()
@@ -1582,7 +1724,7 @@ fn prepare_max(
     )
     .map_err(|e| anyhow!("PCZT impossible ({e})"))?;
     let pczt = pczt.serialize().map_err(|e| anyhow!("PCZT : {e:?}"))?;
-    Ok((pczt, amount, fee))
+    Ok((pczt, amount, fee, remaining))
 }
 
 // --- Sending ------------------------------------------------------------------------
@@ -1597,6 +1739,9 @@ pub struct PreparedSend {
     pub slot: Slot,
     pub pczt: Vec<u8>,
     pub summary: SpendSummary,
+    /// What stays for a next transfer, when an account is emptied and this one
+    /// cannot take every note. Always `None` for an ordinary send.
+    pub remaining: Option<Remaining>,
 }
 
 fn change_strategy() -> SingleOutputChangeStrategy<crate::zcash::FeeRule, Db> {
@@ -1724,6 +1869,7 @@ pub fn send_prepare(
             fee,
             recipient: to.trim().to_string(),
         },
+        remaining: None,
     })
 }
 
@@ -1782,6 +1928,19 @@ pub fn read_reply(pending: &PendingSignature, payload: &[u8]) -> Result<Reply> {
 /// part, aggregates, proves, stores and broadcasts. Consumes the session and
 /// its nonces, whatever happens. Returns the transaction id.
 pub fn send_finish(data_dir: &Path, pending: PendingSignature, reply: &Reply) -> Result<String> {
+    let net = pending.net;
+    let (txid, raw) = sign_and_store(data_dir, pending, reply)?;
+    broadcast(net, raw)?;
+    Ok(txid)
+}
+
+/// [`send_finish`] up to the broadcast: the id of the transaction, stored as
+/// sent (its notes are no longer spendable), and its bytes.
+fn sign_and_store(
+    data_dir: &Path,
+    pending: PendingSignature,
+    reply: &Reply,
+) -> Result<(String, Vec<u8>)> {
     let signed = pending.session.finish(reply).map_err(|e| anyhow!("{e}"))?;
     let proved = prove(signed)?;
     let mut db = open_slot(data_dir, pending.net, pending.slot)?;
@@ -1800,8 +1959,7 @@ pub fn send_finish(data_dir: &Path, pending: PendingSignature, reply: &Reply) ->
     let mut raw = Vec::new();
     tx.write(&mut raw)
         .context("sérialisation de la transaction impossible")?;
-    broadcast(pending.net, raw)?;
-    Ok(txid.to_string())
+    Ok((txid.to_string(), raw))
 }
 
 /// Orchard-protocol proofs for the Ironwood bundle, with the circuit of the
@@ -2593,6 +2751,11 @@ mod tests {
         // Funds still to confirm, or spendable: not empty.
         assert!(!is_empty_and_synced(&balance(0, 1, Some(100), Some(100))));
         assert!(!is_empty_and_synced(&balance(1, 0, Some(100), Some(100))));
+        // The same for an account said to hold one amount and nothing more.
+        assert!(holds_only(&balance(7, 0, Some(100), Some(100)), 7));
+        assert!(!holds_only(&balance(8, 0, Some(100), Some(100)), 7));
+        assert!(!holds_only(&balance(7, 1, Some(100), Some(100)), 7));
+        assert!(!holds_only(&balance(7, 0, Some(90), Some(100)), 7));
     }
 
     #[test]
@@ -2701,5 +2864,307 @@ mod tests {
         assert!(account.confirmed);
         assert_eq!(account.address, cosigner.group.address);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first block of the made-up chain an account below receives its notes
+    /// on, after NU8.
+    fn chain_start(net: Net) -> u32 {
+        match net {
+            Net::Main => 3_690_001,
+            Net::Test => 4_730_001,
+        }
+    }
+
+    /// An account stored as after a setup and its acknowledgement, which no
+    /// longer exists on Mainnet, and the co-signer's side of it.
+    fn stored_account(dir: &Path, net: Net, slot: Slot) -> Cosigner {
+        let mut rng = UnwrapErr(SysRng);
+        let (initiator, init) = Initiator::start(&mut rng);
+        let (responder, response) =
+            frost_zec::channel::Responder::respond(&init, &mut rng).unwrap();
+        let (pending, confirm) = initiator.finish(&response).unwrap();
+        let pairing = responder.finish(&confirm).unwrap().confirm();
+        let (mine, group) = group_on(net.network_type());
+        store(
+            dir,
+            net,
+            slot,
+            &pending.confirm(),
+            &mine,
+            &test_unlock(),
+            &test_birthday(chain_start(net)),
+            true,
+        )
+        .unwrap();
+        Cosigner { pairing, group }
+    }
+
+    /// Pays the account in `slot` one note of each of `values`, with their ten
+    /// confirmations, then one of each of `unconfirmed` in the last block. The
+    /// blocks are made up; the notes are real ones, found by the ordinary scan.
+    fn fund(dir: &Path, net: Net, slot: Slot, values: &[u64], unconfirmed: &[u64]) {
+        use zcash_client_backend::data_api::chain::{scan_cached_blocks, BlockCache};
+        use zcash_client_backend::proto::compact_formats::{
+            ChainMetadata, CompactBlock, CompactOrchardAction, CompactTx,
+        };
+        let account = account_slot(dir, net, slot).unwrap().unwrap();
+        let Some(zcash_keys::address::Address::Unified(address)) =
+            zcash_keys::address::Address::decode(&net.params(), &account.address)
+        else {
+            panic!("a group's address is unified");
+        };
+        let ironwood = orchard::bundle::BundleVersion::ironwood_v3();
+        let payment = |(value, tag): (&u64, u8)| {
+            let mut builder = orchard::builder::Builder::new(
+                orchard::builder::BundleType::DEFAULT,
+                ironwood,
+                ironwood.default_flags(),
+                orchard::Anchor::empty_tree(),
+            )
+            .unwrap();
+            builder
+                .add_output(
+                    None,
+                    *address.orchard().unwrap(),
+                    orchard::value::NoteValue::from_raw(*value),
+                    [0; 512],
+                )
+                .unwrap();
+            let (bundle, _) = builder
+                .build::<i64>(&mut UnwrapErr(SysRng))
+                .unwrap()
+                .unwrap();
+            CompactTx {
+                index: tag.into(),
+                txid: vec![tag; 32],
+                ironwood_actions: bundle
+                    .actions()
+                    .iter()
+                    .map(CompactOrchardAction::from)
+                    .collect(),
+                ..Default::default()
+            }
+        };
+        let start = chain_start(net);
+        let mut tree_size = 0;
+        let blocks: Vec<CompactBlock> = (0u8..=10)
+            .map(|after| {
+                let vtx: Vec<CompactTx> = match after {
+                    0 => values.iter().zip(1u8..).map(payment).collect(),
+                    10 => unconfirmed.iter().zip(101u8..).map(payment).collect(),
+                    _ => vec![],
+                };
+                tree_size += vtx
+                    .iter()
+                    .map(|tx| tx.ironwood_actions.len())
+                    .sum::<usize>();
+                CompactBlock {
+                    height: u64::from(start) + u64::from(after),
+                    hash: vec![after + 1; 32],
+                    prev_hash: vec![after; 32],
+                    vtx,
+                    chain_metadata: Some(ChainMetadata {
+                        ironwood_commitment_tree_size: tree_size as u32,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let count = blocks.len();
+        let cache = crate::zcash_shielded::MemoryCache::default();
+        runtime().unwrap().block_on(cache.insert(blocks)).unwrap();
+        let mut db = open_slot(dir, net, slot).unwrap();
+        db.update_chain_tip((start + 10).into()).unwrap();
+        scan_cached_blocks(
+            &net.params(),
+            &cache,
+            &mut db,
+            start.into(),
+            test_birthday(start).prior_chain_state(),
+            count,
+        )
+        .unwrap();
+    }
+
+    /// What the co-signer saw in a transfer it approved.
+    struct Approved {
+        /// How many notes the transfer spends.
+        spends: usize,
+        report: check::Report,
+        pending: PendingSignature,
+        reply: Reply,
+    }
+
+    /// Has the co-signer check and approve `prepared`, as the app does over QR
+    /// codes.
+    fn approve(dir: &Path, prepared: &PreparedSend, cosigner: &Cosigner) -> Approved {
+        let (pending, shown, report) = send_request(dir, prepared, &test_unlock()).unwrap();
+        let (session, request) = wire::decode_payload(&shown).unwrap()[0]
+            .open(&cosigner.pairing, kind::SIGN_REQUEST)
+            .unwrap();
+        let request = frost_zec::cosigning::Request::from_bytes(&request).unwrap();
+        let reply = frost_zec::cosigning::review(&cosigner.group.member, &request)
+            .ok()
+            .expect("the co-signer accepts the request")
+            .approve();
+        let reply = wire::encode_payload(&[Message::seal(
+            &cosigner.pairing,
+            kind::SIGN_REPLY,
+            &session,
+            &reply.to_bytes().unwrap(),
+            &mut UnwrapErr(SysRng),
+        )
+        .unwrap()]);
+        Approved {
+            spends: request.commitments.len(),
+            report,
+            reply: read_reply(&pending, &reply).unwrap(),
+            pending,
+        }
+    }
+
+    /// The shielded address of an ordinary ZEC account, as the wallet's own.
+    fn ordinary_address() -> String {
+        let key = crate::zcash_shielded::viewing_key(&TEST_SEED, 0).unwrap();
+        crate::zcash_shielded::address(&key).unwrap()
+    }
+
+    #[test]
+    fn one_transfer_takes_the_four_largest_notes() {
+        let height = BlockHeight::from_u32(chain_start(Net::Main));
+        let fee = |notes: usize| transfer_fee(Net::Main, height, notes);
+        let choose =
+            |values: &[u64]| notes_of_one_transfer(values.to_vec(), |value| *value, fee).unwrap();
+        let left = |notes, amount| Some(Remaining { notes, amount });
+        // ZIP 317: 1,000 zatoshis per action, two actions at least.
+        for (notes, expected) in [(1, 2_000), (2, 2_000), (3, 3_000), (4, 4_000)] {
+            assert_eq!(fee(notes).unwrap(), expected);
+        }
+
+        // More than four notes: the largest go, the others wait.
+        assert_eq!(
+            choose(&[70_000, 20_000, 60_000, 10_000, 50_000, 40_000]),
+            (vec![70_000, 60_000, 50_000, 40_000], left(2, 30_000))
+        );
+        assert_eq!(choose(&[5_000; 11]), (vec![5_000; 4], left(7, 35_000)));
+        // Exactly four, or fewer: all of them.
+        assert_eq!(
+            choose(&[1_500, 9_000, 3_000, 5_000]),
+            (vec![9_000, 5_000, 3_000, 1_500], None)
+        );
+        assert_eq!(choose(&[7_000]), (vec![7_000], None));
+        assert_eq!(choose(&[]), (vec![], None));
+
+        // Dust: a last note that could not pay more than its own fee is not
+        // promised a transfer. One more zatoshi, or a second such note, and it
+        // can be moved. The database offers no note of 1,000 zatoshis or less.
+        let with = |others: &[u64]| choose(&[&[9_000; 4], others].concat()).1;
+        assert_eq!(with(&[2_000]), None);
+        assert_eq!(with(&[2_001]), left(1, 2_001));
+        assert_eq!(with(&[1_001, 1_001]), left(2, 2_002));
+        // The smallest four still pay something.
+        assert!(4 * 1_001 > fee(4).unwrap());
+    }
+
+    #[test]
+    fn a_move_out_of_more_notes_than_a_session_signs_takes_several_transfers() {
+        let dir = temp_dir("many-notes");
+        let cosigner = stored_account(&dir, Net::Main, Slot::Current);
+        let notes = [70_000, 20_000, 60_000, 10_000, 50_000, 40_000];
+        fund(&dir, Net::Main, Slot::Current, &notes, &[]);
+        let spendable = || balance(&dir, Net::Main).unwrap().spendable;
+        assert_eq!(spendable(), 250_000);
+        let to = ordinary_address();
+
+        // The four largest first: all they hold, less the fee, and no change.
+        let first = move_out_prepare(&dir, Net::Main, &to).unwrap();
+        assert_eq!((first.summary.amount, first.summary.fee), (216_000, 4_000));
+        assert_eq!(first.summary.recipient, to);
+        let left = Remaining {
+            notes: 2,
+            amount: 30_000,
+        };
+        assert_eq!(first.remaining, Some(left));
+        let approved = approve(&dir, &first, &cosigner);
+        assert_eq!(approved.spends, 4);
+        assert_eq!(approved.report.spent_zat, 220_000);
+        assert_eq!(approved.report.change_zat, 0);
+        let paid: Vec<u64> = approved.report.payments.iter().map(|p| p.zat).collect();
+        assert_eq!(paid, [216_000]);
+        sign_and_store(&dir, approved.pending, &approved.reply).unwrap();
+
+        // The other two at once: they need no new confirmation.
+        assert_eq!(spendable(), 30_000);
+        let second = move_out_prepare(&dir, Net::Main, &to).unwrap();
+        assert_eq!((second.summary.amount, second.summary.fee), (28_000, 2_000));
+        assert_eq!(second.remaining, None);
+        let approved = approve(&dir, &second, &cosigner);
+        assert_eq!(approved.spends, 2);
+        assert_eq!(approved.report.spent_zat, 30_000);
+        assert_eq!(approved.report.change_zat, 0);
+        sign_and_store(&dir, approved.pending, &approved.reply).unwrap();
+
+        // Only now is the account empty.
+        let refused = move_out_prepare(&dir, Net::Main, &to).err().unwrap();
+        assert_eq!(refused.to_string(), MOVE_OUT_EMPTY);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sweep_of_more_notes_than_a_session_signs_takes_the_largest_first() {
+        let dir = temp_dir("sweep-many");
+        stored_account(&dir, Net::Test, Slot::Current);
+        let cosigner = stored_account(&dir, Net::Test, Slot::Old);
+        fund(
+            &dir,
+            Net::Test,
+            Slot::Old,
+            &[5_000, 9_000, 6_000, 8_000, 7_000],
+            &[],
+        );
+        let sweep = sweep_prepare(&dir, Net::Test).unwrap();
+        assert_eq!((sweep.summary.amount, sweep.summary.fee), (26_000, 4_000));
+        let left = Remaining {
+            notes: 1,
+            amount: 5_000,
+        };
+        assert_eq!(sweep.remaining, Some(left));
+        let approved = approve(&dir, &sweep, &cosigner);
+        assert_eq!(approved.spends, 4);
+        // The memo every sweep has, read by the co-signer.
+        let lines = approved.report.lines.join("\n");
+        assert!(lines.contains("FROST recovery"), "{lines}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn four_notes_or_fewer_move_out_together() {
+        let dir = temp_dir("few-notes");
+        let cosigner = stored_account(&dir, Net::Main, Slot::Current);
+        let notes = [10_000, 1_500, 30_000, 20_000];
+        fund(&dir, Net::Main, Slot::Current, &notes, &[]);
+        let all = move_out_prepare(&dir, Net::Main, &ordinary_address()).unwrap();
+        assert_eq!((all.summary.amount, all.summary.fee), (57_500, 4_000));
+        assert_eq!(all.remaining, None);
+        assert_eq!(approve(&dir, &all, &cosigner).spends, 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_note_that_cannot_pay_its_transfer_is_said_to_stay() {
+        let refused = |notes: &[u64], unconfirmed: &[u64]| {
+            let dir = temp_dir("dust");
+            stored_account(&dir, Net::Main, Slot::Current);
+            fund(&dir, Net::Main, Slot::Current, notes, unconfirmed);
+            let refused = move_out_prepare(&dir, Net::Main, &ordinary_address());
+            let _ = std::fs::remove_dir_all(&dir);
+            refused.err().unwrap().to_string()
+        };
+        // Alone, 2,000 zatoshis only cover the fee: there is nothing to wait for.
+        assert_eq!(refused(&[2_000], &[]), NO_MORE_THAN_FEE);
+        // With more still to confirm, the account is not done with.
+        assert_eq!(refused(&[2_000], &[50_000]), MOVE_OUT_NOT_SPENDABLE);
+        assert_eq!(refused(&[], &[50_000]), MOVE_OUT_NOT_SPENDABLE);
     }
 }
