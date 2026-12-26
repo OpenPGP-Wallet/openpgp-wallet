@@ -49,7 +49,7 @@ use zcash_client_backend::fees::{
 };
 use zcash_client_backend::proposal::{Proposal, ShieldedInputs};
 use zcash_client_backend::proto::service::{
-    compact_tx_streamer_client::CompactTxStreamerClient, BlockId, ChainSpec,
+    compact_tx_streamer_client::CompactTxStreamerClient, BlockId, ChainSpec, RawTransaction,
 };
 use zcash_client_backend::wallet::{Note, OvkPolicy, ReceivedNote};
 use zcash_client_backend::zip321::{Payment, TransactionRequest};
@@ -188,7 +188,7 @@ pub const NOT_CONFIRMED: &str =
     "création du compte FROST pas terminée : il manque le dernier message du co-signataire";
 
 /// Shown when the co-signer acknowledges another group than this device's.
-pub const DIFFERENT_GROUP: &str = "le co-signataire a terminé la création avec un autre groupe que ce portefeuille : n'utilisez pas ce compte, retirez-le et recommencez la création";
+pub const DIFFERENT_GROUP: &str = "le co-signataire a terminé la création avec un autre groupe que ce portefeuille : n'utilisez pas ce compte et retirez-le";
 
 /// Shown for a message from a co-signer that speaks draft v0.1 of the protocol.
 pub const OLD_COSIGNER: &str = "ce message vient d'un co-signataire d'une version précédente : mettez à jour le co-signataire (frost-zec)";
@@ -315,8 +315,26 @@ pub const REMOVED_DIR: &str = "zcash_frost_removed";
 /// The database moves first, since an open one (a sync running) is what can
 /// refuse to move, and the account file last: if a move fails, the account is
 /// still listed, and removing it again moves what is left.
+///
+/// Refused for an account another one still needs ([`check_removal`]).
 pub fn remove(data_dir: &Path, net: Net) -> Result<PathBuf> {
+    check_removal(data_dir, net)?;
     remove_slot(data_dir, net, Slot::Current)
+}
+
+/// Shown when the account in use on Mainnet cannot be removed yet: the old
+/// account of a recovery can only be swept into it, and no other can replace it
+/// ([`NO_NEW_MAINNET_ACCOUNT`]).
+pub const OLD_ACCOUNT_FIRST: &str = "un ancien compte FROST est encore dans ce portefeuille, qui ne peut le vider que vers ce compte-ci : videz l'ancien compte et retirez-le d'abord. Si c'est impossible, le co-signataire et le membre 3 peuvent aussi le vider : « frost-zec qr sign-local » (voir le README de frost-zec)";
+
+/// Whether the account in use on `net` can be removed, checked before the user
+/// is asked: not on Mainnet while an old one is there ([`OLD_ACCOUNT_FIRST`]).
+/// On testnet, another account can be created to sweep the old one into.
+pub fn check_removal(data_dir: &Path, net: Net) -> Result<()> {
+    if net == Net::Main && old_account(data_dir, net)?.is_some() {
+        bail!(OLD_ACCOUNT_FIRST);
+    }
+    Ok(())
 }
 
 /// Sets the old account of a recovery aside, once it is swept, as [`remove`]
@@ -1547,11 +1565,11 @@ pub const NO_MORE_THAN_FEE: &str = "ce qui reste sur ce compte FROST ne dépasse
 
 /// Shown instead of an offer to remove the account while its last transfer waits
 /// for a block.
-pub const LAST_TRANSFER_WAITING: &str = "plus rien à transférer, mais le dernier transfert de ce compte FROST n'est pas encore confirmé : attendez qu'il le soit avant de retirer ce compte du portefeuille";
+pub const LAST_TRANSFER_WAITING: &str = "plus rien à transférer, mais le dernier transfert de ce compte FROST n'est pas encore confirmé : réessayez dans quelques minutes et ne retirez pas ce compte d'ici là. S'il n'est jamais confirmé, les fonds reviendront sur ce compte au bout d'une heure environ";
 
-/// Whether a transfer from the account in `slot` still waits for a block. The
-/// notes it spends have left the balance, but would come back to the account if
-/// it expired.
+/// Whether a transfer from the account in `slot` still waits for a block, as of
+/// the last sync. The notes it spends have left the balance, but come back to
+/// the account if it expires: 120 blocks after it was made, or 50 minutes.
 pub fn transfer_waiting(data_dir: &Path, net: Net, slot: Slot) -> Result<bool> {
     use crate::history::{TxKind, TxStatus};
     if account_slot(data_dir, net, slot)?.is_none() {
@@ -1967,23 +1985,19 @@ pub fn read_reply(pending: &PendingSignature, payload: &[u8]) -> Result<Reply> {
     Ok(reply)
 }
 
-/// Takes the co-signer's reply (from [`read_reply`]): signs this member's
-/// part, aggregates, proves, stores and broadcasts. Consumes the session and
-/// its nonces, whatever happens. Returns the transaction id.
-pub fn send_finish(data_dir: &Path, pending: PendingSignature, reply: &Reply) -> Result<String> {
-    let net = pending.net;
-    let (txid, raw) = sign_and_store(data_dir, pending, reply)?;
-    broadcast(net, raw)?;
-    Ok(txid)
+/// A transfer signed by both members, for [`send_broadcast`]. It is stored as
+/// sent: the notes it spends come back to the account only if it expires.
+pub struct SignedSend {
+    net: Net,
+    txid: String,
+    raw: Vec<u8>,
 }
 
-/// [`send_finish`] up to the broadcast: the id of the transaction, stored as
-/// sent (its notes are no longer spendable), and its bytes.
-fn sign_and_store(
-    data_dir: &Path,
-    pending: PendingSignature,
-    reply: &Reply,
-) -> Result<(String, Vec<u8>)> {
+/// Takes the co-signer's reply (from [`read_reply`]): signs this member's
+/// part, aggregates, proves and stores. Consumes the session and its nonces,
+/// whatever happens: after an error nothing was sent, and the transfer has to be
+/// made again.
+pub fn send_sign(data_dir: &Path, pending: PendingSignature, reply: &Reply) -> Result<SignedSend> {
     let signed = pending.session.finish(reply).map_err(|e| anyhow!("{e}"))?;
     let proved = prove(signed)?;
     let mut db = open_slot(data_dir, pending.net, pending.slot)?;
@@ -2002,7 +2016,11 @@ fn sign_and_store(
     let mut raw = Vec::new();
     tx.write(&mut raw)
         .context("sérialisation de la transaction impossible")?;
-    Ok((txid.to_string(), raw))
+    Ok(SignedSend {
+        net: pending.net,
+        txid: txid.to_string(),
+        raw,
+    })
 }
 
 /// Orchard-protocol proofs for the Ironwood bundle, with the circuit of the
@@ -2035,14 +2053,19 @@ fn prove(pczt: pczt::Pczt) -> Result<pczt::Pczt> {
     Ok(prover.finish())
 }
 
-fn broadcast(net: Net, raw: Vec<u8>) -> Result<()> {
+/// Hands a signed transfer to the network and returns its id. After an error it
+/// may have gone out all the same, when only the server's answer was lost.
+pub fn send_broadcast(signed: SignedSend) -> Result<String> {
     runtime()?.block_on(async {
-        let mut client = client(net).await?;
+        let mut client = client(signed.net).await?;
+        let mut request = tonic::Request::new(RawTransaction {
+            data: signed.raw,
+            height: 0,
+        });
+        // As long as an ordinary send waits (`zcash::broadcast`).
+        request.set_timeout(std::time::Duration::from_secs(30));
         let response = client
-            .send_transaction(zcash_client_backend::proto::service::RawTransaction {
-                data: raw,
-                height: 0,
-            })
+            .send_transaction(request)
             .await
             .map_err(|e| anyhow!("diffusion impossible : {}", e.message()))?
             .into_inner();
@@ -2052,7 +2075,7 @@ fn broadcast(net: Net, raw: Vec<u8>) -> Result<()> {
                 response.error_message
             );
         }
-        Ok(())
+        Ok(signed.txid)
     })
 }
 
@@ -2254,6 +2277,32 @@ mod tests {
         assert_eq!(kept, main);
         assert!(remove(&dir, Net::Main).is_err(), "nothing left to remove");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// On Mainnet the account in use stays while a recovery's old one is there:
+    /// nothing else can empty that one. On testnet it can go first.
+    #[test]
+    fn an_account_an_old_one_is_emptied_into_stays() {
+        let dir = temp_dir("old-first");
+        for net in [Net::Main, Net::Test] {
+            let group = &group_on(net.network_type()).0;
+            for slot in [Slot::Current, Slot::Old] {
+                write_account(&net.slot_file(&dir, slot, "json"), group);
+            }
+        }
+        assert_eq!(
+            remove(&dir, Net::Main).unwrap_err().to_string(),
+            OLD_ACCOUNT_FIRST
+        );
+        assert!(account(&dir, Net::Main).unwrap().is_some());
+        remove(&dir, Net::Test).unwrap();
+        assert!(old_account(&dir, Net::Test).unwrap().is_some());
+
+        // Once the old one is out, the other can follow.
+        remove_old(&dir, Net::Main).unwrap();
+        remove(&dir, Net::Main).unwrap();
+        assert!(account(&dir, Net::Main).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     const TEST_SEED: [u8; 64] = [3u8; 64];
@@ -3153,7 +3202,7 @@ mod tests {
         assert_eq!(approved.report.change_zat, 0);
         let paid: Vec<u64> = approved.report.payments.iter().map(|p| p.zat).collect();
         assert_eq!(paid, [216_000]);
-        sign_and_store(&dir, approved.pending, &approved.reply).unwrap();
+        send_sign(&dir, approved.pending, &approved.reply).unwrap();
 
         // The other two at once: they need no new confirmation.
         assert_eq!(spendable(), 30_000);
@@ -3164,7 +3213,7 @@ mod tests {
         assert_eq!(approved.spends, 2);
         assert_eq!(approved.report.spent_zat, 30_000);
         assert_eq!(approved.report.change_zat, 0);
-        sign_and_store(&dir, approved.pending, &approved.reply).unwrap();
+        send_sign(&dir, approved.pending, &approved.reply).unwrap();
 
         // Nothing is left to move, but neither transfer is in a block yet: the
         // account is not said to be removable.
@@ -3251,7 +3300,7 @@ mod tests {
         let transfer = move_out_prepare(&dir, Net::Main, &ordinary_address()).unwrap();
         assert_eq!(transfer.remaining, None);
         let approved = approve(&dir, &transfer, &cosigner);
-        sign_and_store(&dir, approved.pending, &approved.reply).unwrap();
+        send_sign(&dir, approved.pending, &approved.reply).unwrap();
         let refused = || {
             let refused = move_out_prepare(&dir, Net::Main, &ordinary_address());
             refused.err().unwrap().to_string()

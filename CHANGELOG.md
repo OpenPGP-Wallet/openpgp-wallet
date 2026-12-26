@@ -10,16 +10,23 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   put them all in one transaction, but a signature with the co-signer covers four at most: beyond that, the transfer
   was refused. A transfer now takes the four largest. The confirmation and the end of the transfer say how many payments
   stay and what they hold; the same button moves them next, without waiting. The old account of a recovery is emptied
-  the same way.
+  the same way. Move the funds soon: Zcash's next network upgrade is targeted for January 2027.
 - FROST tab: when what is left in an account is no more than the network fee, the wallet says so. It used to answer that
   the funds were not spendable yet and to try again in a moment.
 - FROST tab: an account whose last transfer still waits for a block is no longer called empty and ready to be removed. If
   that transfer never reached a block, the funds would come back to the account. The removal window says so too and, on
   Mainnet, asks to move what is left first.
-- FROST tab, on Mainnet: two messages still pointed to a new FROST account, which can no longer be created there. The
-  removal window no longer offers one. When the wallet cannot open its own share of the key, after a restore with
-  another password for example, the message now says that the co-signer and the backup can empty the account with
-  `frost-zec qr sign-local`.
+- FROST tab: the wallet syncs an account before it empties or removes it. Both used to rely on the last sync: a transfer
+  prepared long after it could reach the network already expired. When the network cannot be reached, the wallet says so
+  before the co-signer is asked to sign.
+- FROST tab: when a signed transfer could not be sent, the window says so, and that the funds come back to the account
+  after about an hour if it is never confirmed. It used to show the same request again, which cannot be answered twice.
+- FROST tab, on Mainnet: the account in use stays while the old account of a recovery is still in the wallet. The old
+  one can only be emptied into it, and no other can be created there.
+- FROST tab, on Mainnet: some messages still pointed to a new FROST account, which can no longer be created there. When
+  the wallet cannot open its own share of the key, after a restore with another password for example, the message now
+  says that the co-signer and the backup can empty the account with `frost-zec qr sign-local`.
+- FROST tab in English: some errors, such as a Zcash server that cannot be reached, were partly in French.
 
 ## [2.22.0] - 2026-12-25
 

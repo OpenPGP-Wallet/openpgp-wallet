@@ -7,6 +7,7 @@
 //! read with the camera (`frost_scan`) or pasted as `ur:zcash-frost/...` text.
 //! The state of a setup or a send lives in `FrostState` between two scans.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -272,18 +273,8 @@ pub async fn frost_remove(network: String, app: tauri::AppHandle) -> Result<bool
             )
             .to_string());
         }
-        // A broken account must stay removable: an unreadable balance is said
-        // as such, it does not block.
-        let held = zcash_frost::balance(&dir, net)
-            .ok()
-            .map(|balance| balance.spendable.saturating_add(balance.pending));
-        let waiting = zcash_frost::transfer_waiting(&dir, net, Slot::Current).unwrap_or(false);
-        let english = crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
-        if !shielded_dialog(
-            &app,
-            ("Retirer le compte FROST", "Remove the FROST account"),
-            removal_text(net, held, waiting, english),
-        ) {
+        zcash_frost::check_removal(&dir, net).t_err()?;
+        if !removal_confirmed(&app, &dir, net, Slot::Current) {
             return Ok(false);
         }
         // A setup or a send left half-way goes with the account.
@@ -294,19 +285,46 @@ pub async fn frost_remove(network: String, app: tauri::AppHandle) -> Result<bool
     .await
 }
 
+/// Asks, in a native window the web page cannot draw or click, whether to take
+/// the account in `slot` out of the wallet, from what its last sync read (the
+/// page syncs just before). A broken account must stay removable: an unreadable
+/// balance is said as such and blocks nothing.
+fn removal_confirmed(app: &tauri::AppHandle, dir: &Path, net: Net, slot: Slot) -> bool {
+    let (title, balance) = match slot {
+        Slot::Current => (
+            ("Retirer le compte FROST", "Remove the FROST account"),
+            zcash_frost::balance(dir, net),
+        ),
+        Slot::Old => (
+            ("Retirer l'ancien compte", "Remove the old account"),
+            zcash_frost::balance_old(dir, net),
+        ),
+    };
+    let held = balance
+        .ok()
+        .map(|balance| balance.spendable.saturating_add(balance.pending));
+    let waiting = zcash_frost::transfer_waiting(dir, net, slot).unwrap_or(false);
+    let english = crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
+    shielded_dialog(app, title, removal_text(net, slot, held, waiting, english))
+}
+
 /// The question of the removal window: what the account still holds (`held`, if
 /// its balance could be read), and whether its last transfer still waits for a
-/// block, since its funds would come back to the account if it expired.
-fn removal_text(net: Net, held: Option<u64>, waiting: bool, english: bool) -> String {
+/// block, since its funds come back to the account if it expires.
+fn removal_text(net: Net, slot: Slot, held: Option<u64>, waiting: bool, english: bool) -> String {
     let say = |fr: &'static str, en: &'static str| if english { en } else { fr };
     let network_name = match net {
         Net::Main => "Mainnet",
         Net::Test => say("réseau de test", "testnet"),
     };
+    let account = match slot {
+        Slot::Current => say("le compte FROST", "the FROST account"),
+        Slot::Old => say("l'ancien compte FROST", "the old FROST account"),
+    };
     let mut text = if english {
-        format!("Remove the FROST account ({network_name}) from this wallet?")
+        format!("Remove {account} ({network_name}) from this wallet?")
     } else {
-        format!("Retirer le compte FROST ({network_name}) de ce portefeuille ?")
+        format!("Retirer {account} ({network_name}) de ce portefeuille ?")
     };
     match held {
         Some(0) => {}
@@ -320,11 +338,18 @@ fn removal_text(net: Net, held: Option<u64>, waiting: bool, english: bool) -> St
             };
             // The smallest fee a transfer pays: with no more than that, there is
             // nothing to move.
-            if net == Net::Main && zats > 2 * openpgp_wallet_core::zcash::MARGINAL_FEE {
-                text += say(
-                    " Transférez-les d'abord vers votre compte ZEC : laissés sur un compte FROST, ils risquent d'être gelés par le protocole post-quantique intérimaire de Zcash.",
-                    " Move them to your ZEC account first: left in a FROST account, they may be frozen by Zcash's interim post-quantum protocol.",
-                );
+            if zats > 2 * openpgp_wallet_core::zcash::MARGINAL_FEE {
+                text += match (slot, net) {
+                    (Slot::Old, _) => say(
+                        " Transférez-les d'abord vers le nouveau compte.",
+                        " Move them to the new account first.",
+                    ),
+                    (Slot::Current, Net::Main) => say(
+                        " Transférez-les d'abord vers votre compte ZEC : laissés sur un compte FROST, ils risquent d'être gelés par le protocole post-quantique intérimaire de Zcash.",
+                        " Move them to your ZEC account first: left in a FROST account, they may be frozen by Zcash's interim post-quantum protocol.",
+                    ),
+                    (Slot::Current, Net::Test) => "",
+                };
             }
         }
         None => {
@@ -336,17 +361,19 @@ fn removal_text(net: Net, held: Option<u64>, waiting: bool, english: bool) -> St
     }
     if waiting {
         text += say(
-            "\n\nSon dernier transfert n'est pas encore confirmé : attendez qu'il le soit. S'il expirait, les fonds reviendraient sur ce compte.",
-            "\n\nIts last transfer is not confirmed yet: wait until it is. If it expired, the funds would come back to this account.",
+            "\n\nSon dernier transfert n'est pas encore confirmé : attendez quelques minutes avant de retirer ce compte. S'il n'est jamais confirmé, les fonds reviendront sur ce compte au bout d'une heure environ.",
+            "\n\nIts last transfer is not confirmed yet: wait a few minutes before you remove this account. If it is never confirmed, the funds come back to this account after about an hour.",
         );
     }
-    text += &if english {
-        format!("\n\nNothing is deleted: its files are set aside in the wallet's data folder ({}). Putting them back restores the account and its funds.", zcash_frost::REMOVED_DIR)
-    } else {
-        format!("\n\nRien n'est effacé : ses fichiers sont mis de côté dans le dossier de données du portefeuille ({}). Les remettre en place rend le compte et ses fonds.", zcash_frost::REMOVED_DIR)
+    let folder = zcash_frost::REMOVED_DIR;
+    text += &match (slot, english) {
+        (Slot::Current, true) => format!("\n\nNothing is deleted: its files are set aside in the wallet's data folder ({folder}). Putting them back restores the account and its funds."),
+        (Slot::Current, false) => format!("\n\nRien n'est effacé : ses fichiers sont mis de côté dans le dossier de données du portefeuille ({folder}). Les remettre en place rend le compte et ses fonds."),
+        (Slot::Old, true) => format!("\n\nNothing is deleted: its files, member 3 restored included, are set aside in the wallet's data folder ({folder}). Delete them yourself once the transfer is confirmed."),
+        (Slot::Old, false) => format!("\n\nRien n'est effacé : ses fichiers, membre 3 restauré compris, sont mis de côté dans le dossier de données du portefeuille ({folder}). Supprimez-les vous-même une fois le transfert confirmé."),
     };
     // No FROST account is created on Mainnet any more (zcash/pqzcash#49).
-    if net == Net::Test {
+    if slot == Slot::Current && net == Net::Test {
         text += say(
             "\n\nVous pourrez ensuite créer un nouveau compte FROST sur ce réseau.",
             "\n\nYou can then create a new FROST account on this network.",
@@ -569,38 +596,13 @@ pub async fn frost_move_out_prepare(
 }
 
 /// Takes a swept old account out of the wallet (core: `zcash_frost::remove_old`,
-/// which sets its files aside and deletes nothing). Asked in a native window.
+/// which sets its files aside and deletes nothing). Asked as in [`frost_remove`].
 #[tauri::command]
 pub async fn frost_remove_old(network: String, app: tauri::AppHandle) -> Result<bool, String> {
     let net = net(&network)?;
     run_blocking(move || {
         let dir = data_dir(&app)?;
-        let held = zcash_frost::balance_old(&dir, net)
-            .ok()
-            .map(|b| b.spendable.saturating_add(b.pending));
-        let unit = unit(net);
-        let funds = match held {
-            Some(0) => String::new(),
-            Some(zats) => {
-                let amount = openpgp_wallet_core::zcash::format_zec(zats);
-                if crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
-                    format!("\n\nIt still holds {amount} {unit}: move it to the new account first.")
-                } else {
-                    format!("\n\nIl contient encore {amount} {unit} : transférez-les d'abord vers le nouveau compte.")
-                }
-            }
-            None => String::new(),
-        };
-        let message = if crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
-            format!("Remove the old FROST account from this wallet?{funds}\n\nNothing is deleted: its files, member 3 restored included, are set aside in the wallet's data folder ({}). Delete them yourself once the transfer is confirmed.", zcash_frost::REMOVED_DIR)
-        } else {
-            format!("Retirer l'ancien compte FROST de ce portefeuille ?{funds}\n\nRien n'est effacé : ses fichiers, membre 3 restauré compris, sont mis de côté dans le dossier de données du portefeuille ({}). Supprimez-les vous-même une fois le transfert confirmé.", zcash_frost::REMOVED_DIR)
-        };
-        if !shielded_dialog(
-            &app,
-            ("Retirer l'ancien compte", "Remove the old account"),
-            message,
-        ) {
+        if !removal_confirmed(&app, &dir, net, Slot::Old) {
             return Ok(false);
         }
         zcash_frost::remove_old(&dir, net).t_err()?;
@@ -954,14 +956,43 @@ pub async fn frost_send_request(
     .await
 }
 
+/// How a signing session ended, once the co-signer's reply was used: the id of
+/// the transaction sent, or what went wrong. The request is over either way.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SigningEnd {
+    Sent(String),
+    Failed(String),
+}
+
+/// What the window says when the transfer could not be signed.
+fn not_signed(why: &str, english: bool) -> String {
+    if english {
+        format!("The transfer could not be signed: {why}. Nothing was sent: start it again.")
+    } else {
+        format!("Le transfert n'a pas pu être signé : {why}. Rien n'a été envoyé : recommencez-le.")
+    }
+}
+
+/// What the window says when a signed transfer was not sent, or not for sure:
+/// its funds have left the balance until it expires.
+fn not_sent(why: &str, english: bool) -> String {
+    if english {
+        format!("The transfer is signed, but sending it failed: {why}. Wait a few minutes before you start again. If it is never confirmed, the funds come back to this account after about an hour.")
+    } else {
+        format!("Le transfert est signé, mais son envoi n'a pas abouti : {why}. Attendez quelques minutes avant de recommencer. S'il n'est jamais confirmé, les fonds reviendront sur ce compte au bout d'une heure environ.")
+    }
+}
+
 /// Takes the co-signer's reply: signs this member's part, aggregates, proves
-/// and broadcasts. Returns the transaction id. A paste that is not this
-/// session's reply leaves the session waiting; a reply for it ends the session,
-/// whatever happens next, since its nonces are then used.
+/// and broadcasts. A paste that is not this session's reply is an error and
+/// leaves the session waiting; a reply for it ends the session, whatever
+/// happens next, since its nonces are then used.
 #[tauri::command]
-pub async fn frost_send_finish(ur: String, app: tauri::AppHandle) -> Result<String, String> {
+pub async fn frost_send_finish(ur: String, app: tauri::AppHandle) -> Result<SigningEnd, String> {
     run_blocking(move || {
         let state = app.state::<FrostState>();
+        let dir = data_dir(&app)?;
         let reply = payload(&ur)?;
         let no_session =
             || lang("Aucune signature en cours.", "No signature in progress.").to_string();
@@ -973,7 +1004,15 @@ pub async fn frost_send_finish(ur: String, app: tauri::AppHandle) -> Result<Stri
                 .t_err()?;
             (pending.take().ok_or_else(no_session)?, reply)
         };
-        zcash_frost::send_finish(&data_dir(&app)?, pending, &reply).t_err()
+        let english = crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
+        let signed = match zcash_frost::send_sign(&dir, pending, &reply).t_err() {
+            Ok(signed) => signed,
+            Err(why) => return Ok(SigningEnd::Failed(not_signed(&why, english))),
+        };
+        Ok(match zcash_frost::send_broadcast(signed).t_err() {
+            Ok(txid) => SigningEnd::Sent(txid),
+            Err(why) => SigningEnd::Failed(not_sent(&why, english)),
+        })
     })
     .await
 }
@@ -1008,13 +1047,14 @@ mod tests {
                 || text.contains("Transférez-les d'abord vers votre compte ZEC")
         };
         let wait = |text: &str| {
-            text.contains("wait until it is") || text.contains("attendez qu'il le soit")
+            text.contains("wait a few minutes") || text.contains("attendez quelques minutes")
         };
         let new_account = |text: &str| {
             text.contains("You can then create") || text.contains("Vous pourrez ensuite créer")
         };
         for english in [true, false] {
-            let says = |net, held, waiting| removal_text(net, held, waiting, english);
+            let says =
+                |net, held, waiting| removal_text(net, Slot::Current, held, waiting, english);
 
             let funded = says(Net::Main, Some(30_000), false);
             assert!(funded.contains("0.00030000 ZEC"), "{funded}");
@@ -1044,7 +1084,32 @@ mod tests {
             } else {
                 "n'a pas pu être lu"
             }));
+
+            // The old account of a recovery, on either network: the same, but
+            // its funds go to the new account, and no other account is offered.
+            for net in [Net::Main, Net::Test] {
+                let says = |held, waiting| removal_text(net, Slot::Old, held, waiting, english);
+                let to_the_new_one = |text: &str| {
+                    text.contains("Move them to the new account first")
+                        || text.contains("Transférez-les d'abord vers le nouveau compte")
+                };
+                let funded = says(Some(2_001), false);
+                assert!(to_the_new_one(&funded) && !wait(&funded), "{funded}");
+                assert!(!move_first(&funded) && !new_account(&funded), "{funded}");
+                assert!(!to_the_new_one(&says(Some(2_000), false)));
+                let sent = says(Some(0), true);
+                assert!(wait(&sent) && !to_the_new_one(&sent), "{sent}");
+                assert!(!wait(&says(Some(0), false)));
+            }
         }
+    }
+
+    /// What the page reads once the reply was used (main.js, `frostSigning`).
+    #[test]
+    fn the_page_is_told_how_a_signing_ended() {
+        let json = |end: SigningEnd| serde_json::to_value(end).unwrap();
+        assert_eq!(json(SigningEnd::Sent("ab".into()))["sent"], "ab");
+        assert_eq!(json(SigningEnd::Failed("no".into()))["failed"], "no");
     }
 
     /// What the page reads to say it again (main.js, `frostSayRemaining`): null

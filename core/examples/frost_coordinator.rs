@@ -140,7 +140,8 @@ fn main() -> Result<()> {
             write(&via, "sign-1-request.ur", &payload)?;
             let reply = zcash_frost::read_reply(&pending, &read(&via, "sign-2-reply.ur")?)?;
             println!("  proving and broadcasting…");
-            let txid = zcash_frost::send_finish(&dir, pending, &reply)?;
+            let signed = zcash_frost::send_sign(&dir, pending, &reply)?;
+            let txid = zcash_frost::send_broadcast(signed)?;
             println!("  broadcast: {txid}");
         }
         _ => bail!("usage: frost_coordinator <setup | sync | balance | send | move-out> --net test|main --dir DIR ..."),
