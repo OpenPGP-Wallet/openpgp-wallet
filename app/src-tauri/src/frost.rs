@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use frost_zec::wire;
 use openpgp_wallet_core::api;
 use openpgp_wallet_core::zcash_frost::{
-    self, Net, PendingSignature, PreparedSend, RecoveryInput, SetupStep,
+    self, Net, PendingSignature, PreparedSend, RecoveryInput, Remaining, SetupStep,
 };
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -412,8 +412,9 @@ pub async fn frost_recover_start(
 }
 
 /// The sweep of a recovery: every spendable note of the old account to the
-/// new one. Confirmed in a native window, then the cancellation delay; the
-/// signing goes on as for any send (`frost_send_request`, `frost_send_finish`).
+/// new one, in several transfers when one signature cannot cover them all.
+/// Confirmed in a native window, then the cancellation delay; the signing goes
+/// on as for any send (`frost_send_request`, `frost_send_finish`).
 #[tauri::command]
 pub async fn frost_sweep_prepare(
     network: String,
@@ -432,10 +433,14 @@ pub async fn frost_sweep_prepare(
             Net::Main => "Zcash",
             Net::Test => lang("Zcash (réseau de test)", "Zcash (testnet)"),
         };
-        let message = if crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
-            format!("Move everything from the old FROST account to the new one ({network_name})\n\nTo the new account: {recipient}\nAmount: {amount} {unit}\nNetwork fee: {fee} {unit}\n\nThe co-signer will check and approve it too, with member 3 restored on this computer.\nThis is irreversible once signed.\n\nConfirm this transfer?")
+        let english = crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
+        let remaining = prepared.remaining.map(RemainingDto::from);
+        let old = ("l'ancien compte", "the old account");
+        let stays = what_stays(remaining.as_ref(), unit, old, english);
+        let message = if english {
+            format!("Move everything from the old FROST account to the new one ({network_name})\n\nTo the new account: {recipient}\nAmount: {amount} {unit}\nNetwork fee: {fee} {unit}{stays}\n\nThe co-signer will check and approve it too, with member 3 restored on this computer.\nThis is irreversible once signed.\n\nConfirm this transfer?")
         } else {
-            format!("Tout transférer de l'ancien compte FROST vers le nouveau ({network_name})\n\nVers le nouveau compte : {recipient}\nMontant : {amount} {unit}\nFrais réseau : {fee} {unit}\n\nLe co-signataire le vérifiera et l'approuvera aussi, avec le membre 3 restauré sur cet ordinateur.\nC'est irréversible une fois signé.\n\nConfirmer ce transfert ?")
+            format!("Tout transférer de l'ancien compte FROST vers le nouveau ({network_name})\n\nVers le nouveau compte : {recipient}\nMontant : {amount} {unit}\nFrais réseau : {fee} {unit}{stays}\n\nLe co-signataire le vérifiera et l'approuvera aussi, avec le membre 3 restauré sur cet ordinateur.\nC'est irréversible une fois signé.\n\nConfirmer ce transfert ?")
         };
         if !shielded_dialog(
             &app,
@@ -458,6 +463,7 @@ pub async fn frost_sweep_prepare(
             amount,
             fee,
             recipient,
+            remaining,
         })
     })
     .await
@@ -465,10 +471,11 @@ pub async fn frost_sweep_prepare(
 
 /// Moves a FROST account out: every spendable note, less the fee, to `to`,
 /// which must be one of this wallet's own shielded addresses (the page passes
-/// the current profile's). Confirmed in a native window, then the cancellation
-/// delay; the signing goes on as for any send (`frost_send_request`,
-/// `frost_send_finish`). The one thing a Mainnet account still offers, since no
-/// FROST account is created there any more (zcash/pqzcash#49).
+/// the current profile's), in several transfers when one signature cannot cover
+/// them all. Confirmed in a native window, then the cancellation delay; the
+/// signing goes on as for any send (`frost_send_request`, `frost_send_finish`).
+/// The one thing a Mainnet account still offers, since no FROST account is
+/// created there any more (zcash/pqzcash#49).
 #[tauri::command]
 pub async fn frost_move_out_prepare(
     network: String,
@@ -490,10 +497,14 @@ pub async fn frost_move_out_prepare(
             Net::Main => "Zcash",
             Net::Test => lang("Zcash (réseau de test)", "Zcash (testnet)"),
         };
-        let message = if crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
-            format!("Move everything from your FROST account to your ZEC account ({network_name})\n\nTo your shielded ZEC account: {recipient}\nAmount: {amount} {unit}\nNetwork fee: {fee} {unit}\n\nYour co-signer will check and approve it too.\nThis is irreversible once signed.\n\nConfirm this transfer?")
+        let english = crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
+        let remaining = prepared.remaining.map(RemainingDto::from);
+        let frost = ("le compte FROST", "the FROST account");
+        let stays = what_stays(remaining.as_ref(), unit, frost, english);
+        let message = if english {
+            format!("Move everything from your FROST account to your ZEC account ({network_name})\n\nTo your shielded ZEC account: {recipient}\nAmount: {amount} {unit}\nNetwork fee: {fee} {unit}{stays}\n\nYour co-signer will check and approve it too.\nThis is irreversible once signed.\n\nConfirm this transfer?")
         } else {
-            format!("Tout transférer du compte FROST vers votre compte ZEC ({network_name})\n\nVers votre compte ZEC protégé : {recipient}\nMontant : {amount} {unit}\nFrais réseau : {fee} {unit}\n\nVotre co-signataire le vérifiera et l'approuvera aussi.\nC'est irréversible une fois signé.\n\nConfirmer ce transfert ?")
+            format!("Tout transférer du compte FROST vers votre compte ZEC ({network_name})\n\nVers votre compte ZEC protégé : {recipient}\nMontant : {amount} {unit}\nFrais réseau : {fee} {unit}{stays}\n\nVotre co-signataire le vérifiera et l'approuvera aussi.\nC'est irréversible une fois signé.\n\nConfirmer ce transfert ?")
         };
         if !shielded_dialog(
             &app,
@@ -516,6 +527,7 @@ pub async fn frost_move_out_prepare(
             amount,
             fee,
             recipient,
+            remaining,
         })
     })
     .await
@@ -740,6 +752,68 @@ pub struct SummaryDto {
     amount: String,
     fee: String,
     recipient: String,
+    /// What stays, when an account is emptied and one transfer cannot take
+    /// everything.
+    remaining: Option<RemainingDto>,
+}
+
+/// What a transfer that empties an account leaves for the next one (core:
+/// `zcash_frost::Remaining`), said before signing and again once it is sent.
+#[derive(Serialize)]
+struct RemainingDto {
+    /// How many notes one signature covers at most.
+    most: usize,
+    /// How many stay, and what they hold together.
+    notes: usize,
+    amount: String,
+}
+
+impl From<Remaining> for RemainingDto {
+    fn from(remaining: Remaining) -> Self {
+        Self {
+            most: frost_zec::cosigning::MAX_SPENDS,
+            notes: remaining.notes,
+            amount: openpgp_wallet_core::zcash::format_zec(remaining.amount),
+        }
+    }
+}
+
+/// The paragraph of the confirmation window about what stays: how many
+/// payments, what they hold, and that the same button moves them next. Empty
+/// when nothing does. `account` is the one being emptied, in French and in
+/// English.
+fn what_stays(
+    remaining: Option<&RemainingDto>,
+    unit: &str,
+    account: (&str, &str),
+    english: bool,
+) -> String {
+    let Some(RemainingDto {
+        most,
+        notes,
+        amount,
+    }) = remaining
+    else {
+        return String::new();
+    };
+    let one = *notes == 1;
+    if english {
+        let account = account.1;
+        let (others, stay, them) = if one {
+            ("other", "stays", "it")
+        } else {
+            ("others", "stay", "them")
+        };
+        format!("\n\nOne signature covers {most} received payments at most: this transfer takes the {most} largest. {notes} {others} ({amount} {unit}) {stay} in {account}: once this transfer is sent, click the same button again to move {them}.")
+    } else {
+        let account = account.0;
+        let (others, stay, them) = if one {
+            ("autre", "reste", "le")
+        } else {
+            ("autres", "restent", "les")
+        };
+        format!("\n\nUne signature couvre {most} paiements reçus au plus : ce transfert prend les {most} plus gros. {notes} {others} ({amount} {unit}) {stay} sur {account} : une fois ce transfert envoyé, cliquez de nouveau sur le même bouton pour {them} transférer.")
+    }
 }
 
 /// Builds the PCZT for a payment, then asks for confirmation in a native
@@ -799,7 +873,7 @@ pub async fn frost_send_prepare(
             GraceRecap::new(network_name, format!("{amount} {unit}"), recipient.clone()).on("zec_shielded"),
         )?;
         *locked(&app.state::<FrostState>().prepared) = Some(prepared);
-        Ok(SummaryDto { amount, fee, recipient })
+        Ok(SummaryDto { amount, fee, recipient, remaining: None })
     })
     .await
 }
@@ -867,4 +941,49 @@ pub async fn frost_send_finish(ur: String, app: tauri::AppHandle) -> Result<Stri
         zcash_frost::send_finish(&data_dir(&app)?, pending, &reply).t_err()
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The confirmation window says how many payments stay, what they hold and
+    /// how to move them; nothing when one transfer takes them all.
+    #[test]
+    fn the_confirmation_says_what_stays() {
+        let says = |notes, amount, english| {
+            let remaining = RemainingDto::from(Remaining { notes, amount });
+            let account = ("le compte FROST", "the FROST account");
+            what_stays(Some(&remaining), "ZEC", account, english)
+        };
+        assert_eq!(says(2, 30_000, true), "\n\nOne signature covers 4 received payments at most: this transfer takes the 4 largest. 2 others (0.00030000 ZEC) stay in the FROST account: once this transfer is sent, click the same button again to move them.");
+        assert_eq!(says(1, 5_000, true), "\n\nOne signature covers 4 received payments at most: this transfer takes the 4 largest. 1 other (0.00005000 ZEC) stays in the FROST account: once this transfer is sent, click the same button again to move it.");
+        assert_eq!(says(2, 30_000, false), "\n\nUne signature couvre 4 paiements reçus au plus : ce transfert prend les 4 plus gros. 2 autres (0.00030000 ZEC) restent sur le compte FROST : une fois ce transfert envoyé, cliquez de nouveau sur le même bouton pour les transférer.");
+        assert_eq!(says(1, 5_000, false), "\n\nUne signature couvre 4 paiements reçus au plus : ce transfert prend les 4 plus gros. 1 autre (0.00005000 ZEC) reste sur le compte FROST : une fois ce transfert envoyé, cliquez de nouveau sur le même bouton pour le transférer.");
+        assert_eq!(what_stays(None, "ZEC", ("", ""), true), "");
+    }
+
+    /// What the page reads to say it again (main.js, `frostSayRemaining`): null
+    /// when nothing stays.
+    #[test]
+    fn the_page_is_told_what_stays() {
+        let remaining = |remaining: Option<Remaining>| {
+            let summary = SummaryDto {
+                amount: String::new(),
+                fee: String::new(),
+                recipient: String::new(),
+                remaining: remaining.map(RemainingDto::from),
+            };
+            serde_json::to_value(summary).unwrap()["remaining"].clone()
+        };
+        let two = Remaining {
+            notes: 2,
+            amount: 30_000,
+        };
+        assert_eq!(
+            remaining(Some(two)),
+            serde_json::json!({ "most": 4, "notes": 2, "amount": "0.00030000" })
+        );
+        assert!(remaining(None).is_null());
+    }
 }

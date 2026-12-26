@@ -1293,6 +1293,12 @@ const I18N = {
     "frost.moveOutTitle": "Tout transférer vers mon compte ZEC",
     "frost.moveOutStep2": "{amount} {unit} vers votre compte ZEC protégé (frais {fee} {unit}). Entrez votre mot de passe pour créer la demande de signature.",
     "frost.moveOutNoAddress": "Adresse ZEC protégée du profil introuvable : déverrouillez le portefeuille avec votre mot de passe, puis réessayez.",
+    "frost.staysOne": "Une signature couvre {most} paiements reçus au plus : ce transfert prend les {most} plus gros. 1 autre ({amount} {unit}) reste sur {account} : une fois ce transfert envoyé, cliquez de nouveau sur « {button} » pour le transférer.",
+    "frost.staysMany": "Une signature couvre {most} paiements reçus au plus : ce transfert prend les {most} plus gros. {notes} autres ({amount} {unit}) restent sur {account} : une fois ce transfert envoyé, cliquez de nouveau sur « {button} » pour les transférer.",
+    "frost.leftOne": "Il reste 1 paiement reçu ({amount} {unit}) sur {account} : cliquez de nouveau sur « {button} » pour le transférer.",
+    "frost.leftMany": "Il reste {notes} paiements reçus ({amount} {unit}) sur {account} : cliquez de nouveau sur « {button} » pour les transférer.",
+    "frost.leftIn": "le compte FROST",
+    "frost.leftInOld": "l'ancien compte",
     "frost.removeOld": "Retirer l'ancien compte du portefeuille",
     "frost.waitSync": "Synchronisation en cours : un instant…",
     "frost.recipientOk": "Adresse valide : protégée, réseau principal, acceptée par le co-signataire.",
@@ -2118,6 +2124,12 @@ const I18N = {
     "frost.moveOutTitle": "Move everything to my ZEC account",
     "frost.moveOutStep2": "{amount} {unit} to your shielded ZEC account (fee {fee} {unit}). Enter your password to create the signing request.",
     "frost.moveOutNoAddress": "The profile's shielded ZEC address is not known: unlock the wallet with your password, then try again.",
+    "frost.staysOne": "One signature covers {most} received payments at most: this transfer takes the {most} largest. 1 other ({amount} {unit}) stays in {account}: once this transfer is sent, click “{button}” again to move it.",
+    "frost.staysMany": "One signature covers {most} received payments at most: this transfer takes the {most} largest. {notes} others ({amount} {unit}) stay in {account}: once this transfer is sent, click “{button}” again to move them.",
+    "frost.leftOne": "1 received payment ({amount} {unit}) is still in {account}: click “{button}” again to move it.",
+    "frost.leftMany": "{notes} received payments ({amount} {unit}) are still in {account}: click “{button}” again to move them.",
+    "frost.leftIn": "the FROST account",
+    "frost.leftInOld": "the old account",
     "frost.removeOld": "Remove the old account from the wallet",
     "frost.waitSync": "Syncing: one moment…",
     "frost.recipientOk": "Valid address: shielded, mainnet, accepted by the co-signer.",
@@ -10526,6 +10538,7 @@ function frostSetAddress(address) {
 // Shows only the given optional parts of the window.
 function frostShow(ids) {
   for (const id of [
+    "frost-left",
     "frost-address-box",
     "frost-send-fields",
     "frost-recover-box",
@@ -10781,7 +10794,7 @@ async function openFrostSweep(network) {
   try {
     await frostWaitForSync();
     const summary = await invoke("frost_sweep_prepare", { network });
-    frostSigning(t("frost.sweepStep2", { ...summary, unit: frostUnit(network) }));
+    frostSigning(t("frost.sweepStep2", { ...summary, unit: frostUnit(network) }), summary.remaining);
   } catch (e) {
     frostFail(e);
   }
@@ -10798,17 +10811,36 @@ async function openFrostMoveOut(network) {
     if (!to) throw t("frost.moveOutNoAddress");
     await frostWaitForSync();
     const summary = await invoke("frost_move_out_prepare", { network, to });
-    frostSigning(t("frost.moveOutStep2", { ...summary, unit: frostUnit(network) }));
+    frostSigning(t("frost.moveOutStep2", { ...summary, unit: frostUnit(network) }), summary.remaining);
   } catch (e) {
     frostFail(e);
   }
 }
 
+// What one transfer cannot take when an account is emptied, since a signature
+// covers a few received payments at most: how many stay, what they hold, and
+// the button to click again. Said before signing ("stays") and once the
+// transfer is sent ("left"). Nothing when nothing stays, or once the window is
+// closed.
+function frostSayRemaining(when, remaining) {
+  if (!remaining || !frostFlow) return;
+  const { kind, network } = frostFlow;
+  const line = frostEl("frost-left");
+  line.textContent = t(`frost.${when}${remaining.notes === 1 ? "One" : "Many"}`, {
+    ...remaining,
+    unit: frostUnit(network),
+    account: t(kind === "sweep" ? "frost.leftInOld" : "frost.leftIn"),
+    button: t(kind === "sweep" ? "frost.sweep" : "frost.moveOut"),
+  });
+  line.classList.remove("hidden");
+}
+
 // The signing of a prepared send: the password, the request, the reply.
-function frostSigning(step2) {
+function frostSigning(step2, remaining) {
   {
     frostShow(["frost-password-box", "frost-next"]);
     frostStep(step2);
+    frostSayRemaining("stays", remaining);
     requestAnimationFrame(() => frostEl("frost-password").focus({ preventScroll: true }));
     frostNext(t("frost.makeRequest"), async () => {
       const request = await invoke("frost_send_request", { password: frostPassword() });
@@ -10842,6 +10874,7 @@ function frostSigning(step2) {
         frostEl("frost-txid-copy").dataset.txid = txid;
         frostEl("frost-txid-copy").classList.remove("hidden");
         frostShow(["frost-next"]);
+        frostSayRemaining("left", remaining);
         frostNext(t("frost.done"), frostClose);
       };
     });
