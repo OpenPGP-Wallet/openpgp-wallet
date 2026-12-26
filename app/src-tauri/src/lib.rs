@@ -1,7 +1,8 @@
 //! Tauri commands: the only gateway between the web frontend (untrusted, must never
-//! see a secret) and the crypto worker (`openpgp_wallet_core::api`). No sensitive
-//! data (entropy, private key, passphrase) is ever logged here or returned to the
-//! frontend; only public addresses and confirmations/errors are.
+//! see the seed, a private key or a backup share) and the crypto worker
+//! (`openpgp_wallet_core::api`). No secret is ever logged here. The passphrases of a
+//! new backup kit are the only secret returned to the frontend (see
+//! `BackupShareDto`).
 
 mod frost;
 

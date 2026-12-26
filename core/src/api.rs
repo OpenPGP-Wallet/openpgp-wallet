@@ -7,12 +7,12 @@
 //! secret.
 //!
 //! The model:
-//! - One "local vault" per device: the complete master entropy, encrypted with a
-//!   PGP key dedicated to THIS device, unlocked with a single password, for
-//!   everyday hot-wallet use.
-//! - A 2-of-3 Shamir "backup kit", generated once at creation, only used to restore
-//!   the wallet on a NEW device if this one is lost; never used for everyday
-//!   unlocking.
+//! - One "local vault" per device: the complete master entropy, encrypted under the
+//!   device password and a secret kept by the OS credential store (see `vault.rs`),
+//!   for everyday hot-wallet use.
+//! - A 2-of-3 Shamir "backup kit", created with the wallet (others can be generated
+//!   later, see `regenerate_backup_kit`), only used to restore the wallet on a NEW
+//!   device if this one is lost; never used for everyday unlocking.
 
 use crate::{
     bittensor, btc_rpc, cardano, cow, dapp_requests, derivation, doge, entropy, eth_rpc, eth_tx,
@@ -536,8 +536,8 @@ pub fn delete_profile(data_dir: &Path, device_password: &str, index: u32) -> Res
 /// share. Shared by `create_wallet` (initial kit) and `regenerate_backup_kit`
 /// (recreating a kit if the user lost their files). Having several valid Shamir kits
 /// for the same secret at once is not a problem (they are just different splits of the
-/// same secret), so an old kit that was not revoked stays valid: not a security issue,
-/// just a harmless duplicate if the user generates several.
+/// same secret), so an old kit stays valid (nothing can cancel it): whoever holds two
+/// shares of ANY kit can restore the wallet.
 fn generate_backup_kit(data_dir: &Path, secret: &[u8]) -> Result<Vec<BackupShare>> {
     let shares: Vec<Zeroizing<Vec<u8>>> = shamir::split_secret(secret, 2, 3)?
         .into_iter()
