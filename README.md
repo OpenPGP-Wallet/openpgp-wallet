@@ -134,7 +134,7 @@ cargo run -p openpgp-wallet-core --example shamir_pgp_cli  # the full Shamir + P
 
 ## Status and roadmap
 
-The current release is **2.22.0** (see [CHANGELOG.md](CHANGELOG.md)). Before the wallet can be recommended for
+The current release is **2.22.1** (see [CHANGELOG.md](CHANGELOG.md)). Before the wallet can be recommended for
 real funds, it still needs Authenticode code signing, an independent security audit and reproducible builds.
 
 FROST threshold signing for shielded Zcash (2-of-3, with a second device over QR codes) is retired on Mainnet. The

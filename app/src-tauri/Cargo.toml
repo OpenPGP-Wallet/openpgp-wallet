@@ -1,6 +1,6 @@
 [package]
 name = "wallet"
-version = "2.22.0"
+version = "2.22.1"
 description = "Non-custodial, multi-network crypto wallet with no seed phrase to write down: the master key is backed up as a 2-of-3 Shamir kit encrypted with OpenPGP"
 authors = ["Khadim"]
 edition = "2021"

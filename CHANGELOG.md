@@ -5,6 +5,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+## [2.22.1] - 2026-12-26
+
 ### Fixed
 - **FROST tab: an account that received more than four payments can be emptied.** "Move everything to my ZEC account"
   put them all in one transaction, but a signature with the co-signer covers four at most: beyond that, the transfer
@@ -626,7 +628,8 @@ The app is renamed "PGP Wallet".
 First working proof of concept: a non-custodial Bitcoin, Ethereum and Solana wallet whose master key is
 protected by 2-of-3 Shamir secret sharing and OpenPGP, with no seed phrase.
 
-[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.22.0...HEAD
+[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.22.1...HEAD
+[2.22.1]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.1
 [2.22.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.0
 [2.21.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.21.0
 [2.20.2]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.2
