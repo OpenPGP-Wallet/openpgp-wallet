@@ -1462,7 +1462,7 @@ pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
     }
     old_account(data_dir, net)?.context(NO_OLD_ACCOUNT)?;
     if is_empty_and_synced(&balance_old(data_dir, net)?) {
-        bail!(OLD_EMPTY);
+        return Err(nothing_to_move(data_dir, net, Slot::Old, OLD_EMPTY));
     }
     let recipient = zcash_address::ZcashAddress::try_from_encoded(&current.address)
         .map_err(|_| anyhow!("adresse du nouveau compte illisible"))?;
@@ -1511,7 +1511,12 @@ pub fn move_out_prepare(data_dir: &Path, net: Net, to: &str) -> Result<PreparedS
     }
     check_recipient(net, to)?;
     if is_empty_and_synced(&balance(data_dir, net)?) {
-        bail!(MOVE_OUT_EMPTY);
+        return Err(nothing_to_move(
+            data_dir,
+            net,
+            Slot::Current,
+            MOVE_OUT_EMPTY,
+        ));
     }
     let (to, recipient) = crate::zcash::canonical_address(to)?;
     let (pczt, amount, fee, remaining) = prepare_max(
@@ -1539,6 +1544,35 @@ pub fn move_out_prepare(data_dir: &Path, net: Net, to: &str) -> Result<PreparedS
 /// Shown when all an account has left, with nothing still to confirm, would not
 /// even pay for its own transfer.
 pub const NO_MORE_THAN_FEE: &str = "ce qui reste sur ce compte FROST ne dépasse pas les frais du réseau : plus rien à transférer, vous pouvez retirer ce compte du portefeuille";
+
+/// Shown instead of an offer to remove the account while its last transfer waits
+/// for a block.
+pub const LAST_TRANSFER_WAITING: &str = "plus rien à transférer, mais le dernier transfert de ce compte FROST n'est pas encore confirmé : attendez qu'il le soit avant de retirer ce compte du portefeuille";
+
+/// Whether a transfer from the account in `slot` still waits for a block. The
+/// notes it spends have left the balance, but would come back to the account if
+/// it expired.
+pub fn transfer_waiting(data_dir: &Path, net: Net, slot: Slot) -> Result<bool> {
+    use crate::history::{TxKind, TxStatus};
+    if account_slot(data_dir, net, slot)?.is_none() {
+        return Ok(false);
+    }
+    let account = the_account(&open_slot(data_dir, net, slot)?)?;
+    let path = net.slot_file(data_dir, slot, "sqlite");
+    Ok(crate::zcash_shielded::account_history(&path, account)?
+        .iter()
+        .any(|tx| matches!((&tx.status, &tx.kind), (TxStatus::Pending, TxKind::Sent))))
+}
+
+/// Why there is nothing to move: `message`, which says the account can be
+/// removed, or that its last transfer still waits for a block.
+fn nothing_to_move(data_dir: &Path, net: Net, slot: Slot, message: &str) -> anyhow::Error {
+    match transfer_waiting(data_dir, net, slot) {
+        Ok(true) => anyhow!(LAST_TRANSFER_WAITING),
+        Ok(false) => anyhow!("{message}"),
+        Err(e) => e,
+    }
+}
 
 /// What a transfer that empties an account leaves for the next one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1689,7 +1723,7 @@ fn prepare_max(
             let all_there_is = balance_slot(data_dir, net, slot)
                 .is_ok_and(|balance| holds_only(&balance, available.into()));
             return if all_there_is {
-                anyhow!("{NO_MORE_THAN_FEE}")
+                nothing_to_move(data_dir, net, slot, NO_MORE_THAN_FEE)
             } else {
                 anyhow!("{not_spendable}")
             };
@@ -3037,6 +3071,20 @@ mod tests {
         }
     }
 
+    /// Changes the transfers of the current account that wait for a block, as if
+    /// they were in one (`mined_height`) or had expired (`expiry_height`).
+    fn set_waiting(dir: &Path, net: Net, change: &str) {
+        let path = net.slot_file(dir, Slot::Current, "sqlite");
+        let update = format!("UPDATE transactions SET {change} WHERE mined_height IS NULL");
+        let conn = rusqlite::Connection::open(path).unwrap();
+        assert!(conn.execute(&update, []).unwrap() > 0);
+    }
+
+    /// In the block at `height`, which is then also where it was first seen.
+    fn mined_at(height: u32) -> String {
+        format!("mined_height = {height}, min_observed_height = {height}")
+    }
+
     /// The shielded address of an ordinary ZEC account, as the wallet's own.
     fn ordinary_address() -> String {
         let key = crate::zcash_shielded::viewing_key(&TEST_SEED, 0).unwrap();
@@ -3118,9 +3166,24 @@ mod tests {
         assert_eq!(approved.report.change_zat, 0);
         sign_and_store(&dir, approved.pending, &approved.reply).unwrap();
 
-        // Only now is the account empty.
-        let refused = move_out_prepare(&dir, Net::Main, &to).err().unwrap();
-        assert_eq!(refused.to_string(), MOVE_OUT_EMPTY);
+        // Nothing is left to move, but neither transfer is in a block yet: the
+        // account is not said to be removable.
+        let waiting = || transfer_waiting(&dir, Net::Main, Slot::Current).unwrap();
+        let refused = || {
+            let refused = move_out_prepare(&dir, Net::Main, &to);
+            refused.err().unwrap().to_string()
+        };
+        assert!(waiting());
+        assert_eq!(refused(), LAST_TRANSFER_WAITING);
+        // If they expired, everything would be back on the account.
+        let tip = chain_start(Net::Main) + 10;
+        set_waiting(&dir, Net::Main, &format!("expiry_height = {tip}"));
+        assert!(!waiting());
+        assert_eq!(spendable(), 250_000);
+        // Once they are in a block, the account is empty.
+        set_waiting(&dir, Net::Main, &mined_at(tip));
+        assert!(!waiting());
+        assert_eq!(refused(), MOVE_OUT_EMPTY);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3179,5 +3242,24 @@ mod tests {
         // With more still to confirm, the account is not done with.
         assert_eq!(refused(&[2_000], &[50_000]), MOVE_OUT_NOT_SPENDABLE);
         assert_eq!(refused(&[], &[50_000]), MOVE_OUT_NOT_SPENDABLE);
+
+        // Left behind by a transfer: said once that transfer is in a block.
+        let dir = temp_dir("dust-left");
+        let cosigner = stored_account(&dir, Net::Main, Slot::Current);
+        let notes = [9_000, 9_000, 9_000, 9_000, 1_500];
+        fund(&dir, Net::Main, Slot::Current, &notes, &[]);
+        let transfer = move_out_prepare(&dir, Net::Main, &ordinary_address()).unwrap();
+        assert_eq!(transfer.remaining, None);
+        let approved = approve(&dir, &transfer, &cosigner);
+        sign_and_store(&dir, approved.pending, &approved.reply).unwrap();
+        let refused = || {
+            let refused = move_out_prepare(&dir, Net::Main, &ordinary_address());
+            refused.err().unwrap().to_string()
+        };
+        assert_eq!(refused(), LAST_TRANSFER_WAITING);
+        let tip = chain_start(Net::Main) + 10;
+        set_waiting(&dir, Net::Main, &mined_at(tip));
+        assert_eq!(refused(), NO_MORE_THAN_FEE);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

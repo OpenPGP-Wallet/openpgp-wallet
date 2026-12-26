@@ -13,6 +13,9 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   the same way.
 - FROST tab: when what is left in an account is no more than the network fee, the wallet says so. It used to answer that
   the funds were not spendable yet and to try again in a moment.
+- FROST tab: an account whose last transfer still waits for a block is no longer called empty and ready to be removed. If
+  that transfer never reached a block, the funds would come back to the account. The removal window says so too and, on
+  Mainnet, asks to move what is left first.
 - FROST tab, on Mainnet: two messages still pointed to a new FROST account, which can no longer be created there. The
   removal window no longer offers one. When the wallet cannot open its own share of the key, after a restore with
   another password for example, the message now says that the co-signer and the backup can empty the account with

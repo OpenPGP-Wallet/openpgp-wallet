@@ -96,6 +96,10 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
         "what is left in this FROST account is no more than the network fee: nothing more to move, you can remove this account from the wallet",
     ),
     (
+        openpgp_wallet_core::zcash_frost::LAST_TRANSFER_WAITING,
+        "nothing more to move, but the last transfer from this FROST account is not confirmed yet: wait until it is before you remove this account from the wallet",
+    ),
+    (
         "phrase de passe incorrecte, ou fichier de sauvegarde abîmé",
         "wrong passphrase, or a damaged backup file",
     ),
