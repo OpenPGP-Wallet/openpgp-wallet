@@ -1,9 +1,10 @@
 # Threat model: OpenPGP Wallet (Windows application)
 
-Working document, last reviewed on 2026-10-04 (v2.9.0 and later commits); the list of networks was brought up to
-date on 2026-11-24 (Tezos added). It gives structure to the project's informal threat
-model ("active malware vs. offline file theft") with a professional audit in mind: what is protected, against
-whom, by what means, and what remains at risk. Each countermeasure points to the code that implements it.
+Working document, last reviewed in full on 2026-10-04 (v2.9.0) and updated since for what changed: the networks
+(Tezos, 2026-11-24), the device vault (version 2.21.0) and FROST, retired on Mainnet (version 2.22.0). It gives
+structure to the project's informal threat model ("active malware vs. offline file theft") with a professional audit
+in mind: what is protected, against whom, by what means, and what remains at risk. Each countermeasure points to the
+code that implements it.
 **None of these protections has been verified by an independent auditor yet.**
 
 ## 1. Scope
@@ -24,19 +25,20 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
 | Device vault secret (32 random bytes) | Windows vault (Credential Manager), a file only as a fallback | With the password: access to the device vault |
 | Device password | The user's head; never stored | With the device vault secret: access to the vault |
 | Device PGP private key | Windows vault (Credential Manager), encrypted file as a fallback | With the password: the messages encrypted for the device's certificate. It does not open the vault |
-| Shamir backup kit (3 shares, any 2 are enough) | The user's files or USB drives, each share PGP-encrypted with its own passphrase | 2 shares + their passphrases: total loss |
+| Shamir backup kit (3 shares, any 2 are enough) | The user's files or USB drives, each share PGP-encrypted with its own passphrase. A USB drive written by the app also holds that share's private key and passphrase | Any 2 such drives, or 2 share files with their keys and passphrases: total loss |
 | Derived (signing) keys | Derived on the fly from the seed, wiped after use | Loss of funds on the network concerned |
-| FROST member 1 seat (share, `sk`, pairing keys) | `zcash_frost_<network>.seat`, encrypted under a key that needs both the seed and the device password, stretched with Argon2id (since 2.19.0; older seats are converted at the next unlock with the password) | One share of a 2-of-3 group: no spend alone; with a second member, loss of that account's funds. `sk` is also what recovers the group's notes under ZIP 2005 |
-| Zcash (UFVK) and Monero (private view key) viewing keys | Process memory after unlock; the UFVK is also in `zcash_shielded.sqlite` | Privacy: shielded history and balances visible, no funds lost |
-| Local state of the private cryptos | `zcash_shielded.sqlite`, `monero_wallet.json` | Privacy only |
+| FROST member 1 seat (share, `sk`, pairing keys) | `zcash_frost_<network>.seat`, encrypted under a key that needs both the seed and the device password, stretched with Argon2id (since 2.19.0; older seats are converted at the next unlock with the password) | One share of a 2-of-3 group: no spend alone; with a second member, loss of that account's funds. With the group key, `sk` gives the viewing key, so the account's whole history. Since 2.22.0 no FROST account is created on Mainnet, and an existing one can only be emptied |
+| Zcash (UFVK) and Monero (private view key) viewing keys | Process memory after unlock; the UFVK is also in `zcash_shielded.sqlite`, and a FROST account's in `zcash_frost_<network>.json` | Privacy: shielded history and balances visible, no funds lost |
+| Local state of the private cryptos | `zcash_shielded.sqlite`, `zcash_frost_<network>.sqlite`, `monero_wallet.json` | Privacy only |
 | Convenience data | Profiles, address book, recipients already paid, Monero node | Privacy (addresses, habits) |
 | Integrity of what is signed | The transaction building pipeline | Funds sent somewhere other than intended |
 
 ## 3. Trust boundaries
 
-1. **Web interface ↔ Rust core**: the interface is treated as untrusted. It only receives public data
-   (addresses, balances, transaction identifiers); everything that gets signed is recomputed and confirmed on
-   the Rust side (`app/src-tauri/src/lib.rs`).
+1. **Web interface ↔ Rust core**: the interface is treated as untrusted. It receives public data (addresses,
+   balances, transaction identifiers) and, once, the passphrases of a new backup kit, which the user has to
+   read; never the seed, a private key or a backup share. What gets signed is built, checked or decoded, then
+   confirmed, on the Rust side (`app/src-tauri/src/lib.rs`).
 2. **Process ↔ operating system**: Windows vault, Windows Hello, native dialogs.
 3. **Application ↔ network**: public nodes, indexers, swap aggregators, WalletConnect.
 4. **Application ↔ hardware devices**: Ledger, Trezor (USB).
@@ -73,8 +75,12 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
 - **Changing the wallet on the device** (reset, restore): state tied to the old seed (shielded Zcash database,
   Monero state, recipients already paid) is deleted, and at unlock, Zcash accounts with another seed
   fingerprint and Monero state for another key are set aside before anything is displayed.
-- **2-of-3 Shamir kit**: a single share reveals nothing; each share has its own passphrase; two shares are
-  refused on the same USB drive (`usb_backup.rs`).
+- **2-of-3 Shamir kit**: a single share reveals nothing; each share has its own passphrase. A USB drive written
+  by the app holds the share with its key and its passphrase, so a stolen drive is protected by the threshold
+  alone. The app refuses to add a second share of the same kit to a drive, unless the user chooses, after a
+  confirmation, to save the whole kit on one drive, which then restores the wallet by itself
+  (`usb_backup.rs`). A new kit does not cancel the old ones: any two shares of an old kit still restore the
+  wallet.
 - *Residual risk*: a weak password remains open to offline brute force if the contents of the Windows vault
   are extracted (same user session). The device's PGP private key is kept there under the same password with
   OpenPGP's S2K, which is cheaper to try than the vault's Argon2id, so it sets the cost of a guess.
@@ -141,15 +147,22 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
 - **Swaps**:
   - THORChain/Maya: memo reread and checked (asset, destination address is the user's own, minimum output,
     affiliate name only if verified on the network) before signing (`thorchain_rpc::verify_memo`);
-  - LI.FI: only routes whose recipient can be verified are kept; a Bitcoin transaction prepared by LI.FI is
-    checked output by output (the user's funds only, a single deposit, change returned to the user, bounded
-    fees; `lifi.rs`);
+  - LI.FI: from an EVM network, only routes whose recipient can be verified are kept (in a simulation; on
+    Avalanche, read from the call data). From Solana and Bitcoin, the app checks what leaves the wallet (Solana:
+    the effects are simulated; Bitcoin: the transaction is checked output by output: the user's funds only, a
+    single deposit, change returned to the user, bounded fees), but it cannot check the arrival address, which
+    the bridge handles off-chain: the confirmation dialog says so (`lifi.rs`);
   - CoW, Jupiter: order and transaction reread before signing (`cow.rs`, `jupiter_rpc.rs`);
   - SwapKit (NEAR Intents, Chainflip): the deposit opened by SwapKit is confirmed by the provider's official
     API, independent of SwapKit (deposit address, cryptos, amount, delivery and refund to the user's
     addresses, minimum, deadline, bounded commissions); the deposit is a transfer built and signed by the app
     (`swapkit.rs`). Residual risk: SwapKit and the provider compromised at the same time; once deposited, the
-    funds depend on the provider executing the swap (a refund is planned otherwise).
+    funds depend on the provider executing the swap (a refund is planned otherwise);
+  - MoonPay Trade: within one EVM network (Avalanche excepted, its nodes do not simulate), the call is simulated
+    before signing: only the token sold leaves, for the exact amount, and the token bought reaches the user's
+    address, at least the minimum. To another network, the app sends an ordinary transfer to a deposit address
+    given by MoonPay Trade and cannot check where the funds are delivered: this route is offered only when no
+    other provider connects the pair, and the confirmation dialog says so (`moonpay_trade.rs`).
 - **Monero**: blocks scanned locally (the node does not learn which outputs are the user's); decoy selection
   refuses a node that lies about the output being spent; reorganizations are detected.
 - **Shielded Zcash**: compact blocks decrypted locally (lightwalletd only sees block requests). The three
@@ -219,11 +232,12 @@ whom, by what means, and what remains at risk. Each countermeasure points to the
   price).
 
 ### 5.4 Third-party applications through WalletConnect (A4)
-- Requests prepared on the Rust side (`dapp_requests::prepare`): supported methods and networks only, the
-  transaction decoded and shown in the native dialog before any signature; the interface only relays.
-- *Residual risk*: signing arbitrary messages (logging in to a dApp) remains possible after confirmation, so
-  the user must understand what they sign; transaction signing through WalletConnect has not been tested in
-  real conditions.
+- Requests prepared on the Rust side (`dapp_requests::prepare`): supported methods and networks only. Known EVM
+  calls are decoded and Solana transactions are simulated, and the result is shown in the native dialog before
+  any signature; the interface only relays.
+- *Residual risk*: an EVM contract call that the app does not know can still be signed after confirmation (the
+  dialog warns that it is not decoded), and so can an arbitrary message (logging in to a dApp): the user must
+  understand what they sign. Transaction signing through WalletConnect has not been tested in real conditions.
 
 ### 5.5 Supply chain (A6)
 - `cargo audit` and `npm audit` at each release (0 vulnerabilities at v2.9.0; "unmaintained" warnings on
