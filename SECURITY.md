@@ -1,6 +1,6 @@
 # Security Policy
 
-OpenPGP Wallet is pre-release software. It has not been audited by an independent firm yet, so please don't trust it with funds you can't afford to lose. That also makes outside review especially valuable, and I'm grateful for it.
+OpenPGP Wallet is a proof of concept. It has not been audited by an independent firm yet, so please don't trust it with funds you can't afford to lose. That also makes outside review especially valuable, and I'm grateful for it.
 
 ## Reporting a vulnerability
 

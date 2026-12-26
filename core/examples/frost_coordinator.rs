@@ -10,7 +10,8 @@
 //!   send    --net test|main --dir DIR --via EXCHANGE --to ADDRESS --amount ZATOSHIS [--memo TEXT]
 //!   move-out --net test|main --dir DIR --via EXCHANGE --to ADDRESS
 //!           every spendable note, less the fee, to ADDRESS (the app's "Move everything
-//!           to my ZEC account"); `setup` is refused on Mainnet, like in the app
+//!           to my ZEC account"), the largest four at a time: run it again for the others;
+//!           `setup` is refused on Mainnet, like in the app
 //!
 //! The co-signer side: `frost-zec qr setup --as cosigner --network test --via EXCHANGE`
 //! then `frost-zec qr sign --as cosigner --via EXCHANGE`. Messages are the same
@@ -127,6 +128,9 @@ fn main() -> Result<()> {
                 "  prepared: {} zat to {}, fee {} zat",
                 prepared.summary.amount, prepared.summary.recipient, prepared.summary.fee
             );
+            if let Some(left) = prepared.remaining {
+                println!("  left for the next move-out: {} notes, {} zat", left.notes, left.amount);
+            }
             let seed = seed(&dir)?;
             let unlock = SeatUnlock { seed: &seed, password: EXAMPLE_PASSWORD };
             let (pending, payload, report) = zcash_frost::send_request(&dir, &prepared, &unlock)?;
@@ -136,7 +140,8 @@ fn main() -> Result<()> {
             write(&via, "sign-1-request.ur", &payload)?;
             let reply = zcash_frost::read_reply(&pending, &read(&via, "sign-2-reply.ur")?)?;
             println!("  proving and broadcasting…");
-            let txid = zcash_frost::send_finish(&dir, pending, &reply)?;
+            let signed = zcash_frost::send_sign(&dir, pending, &reply)?;
+            let txid = zcash_frost::send_broadcast(signed)?;
             println!("  broadcast: {txid}");
         }
         _ => bail!("usage: frost_coordinator <setup | sync | balance | send | move-out> --net test|main --dir DIR ..."),

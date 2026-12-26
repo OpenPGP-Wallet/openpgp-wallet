@@ -18,11 +18,12 @@ of opening a public issue.
 
 These are not style preferences; a pull request that breaks one of them will not be merged.
 
-- **No secret ever reaches the frontend, a log or an error message.** Seeds, private keys, passphrases and
-  passwords stay in Rust, in `Zeroizing` buffers, for as short a time as possible.
-- **Everything that is signed is built and checked in Rust.** The web frontend is untrusted: it may suggest
-  values, but the Rust side recomputes them, and the user confirms them in a native OS dialog that shows exactly
-  what will be signed.
+- **No seed, private key or backup share ever reaches the frontend, and no secret ever reaches a log or an error
+  message.** The only secrets the frontend handles are those the user types or has to read: the passwords and the
+  backup passphrases. On the Rust side, secrets stay in `Zeroizing` buffers, for as short a time as possible.
+- **Everything that is signed is built in Rust, or checked there when a third party built it.** The web frontend is
+  untrusted: it may suggest values, but the Rust side recomputes them, and the user confirms them in a native OS
+  dialog that shows exactly what will be signed.
 - **Data from the network is untrusted.** Quotes, memos, PSBTs and transactions supplied by a third party are
   parsed, checked or simulated before signing. A response that cannot be fully verified is refused, or clearly
   labeled as unverifiable in the confirmation dialog.

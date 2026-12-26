@@ -1260,11 +1260,11 @@ const I18N = {
     "frost.sendStep1": "Indiquez le destinataire et le montant. Vous confirmerez dans une fenêtre de Windows.",
     "frost.sendStep2": "{amount} {unit} vers {recipient} (frais {fee} {unit}). Entrez votre mot de passe pour créer la demande de signature.",
     "frost.makeRequest": "Créer la demande",
-    "frost.sendStep3": "Donnez ce message au co-signataire (« Copier en texte » ou QR code) : il vous montrera la transaction pour que vous l'approuviez. Récupérez ensuite sa réponse.",
+    "frost.sendStep3": "Donnez ce message au co-signataire (« Copier en texte » ou QR code) : il vous montrera la transaction pour que vous l'approuviez. Récupérez ensuite sa réponse, dans les 45 minutes : après, le transfert expire et il faut le refaire.",
     "frost.sendProving": "Signature reçue : preuve et envoi de la transaction…",
     "frost.sent": "Transaction envoyée : {txid}",
     "frost.copyTxid": "Copier l'identifiant de la transaction (txid)",
-    "frost.unconfirmed": "Création pas terminée : le co-signataire n'a pas encore confirmé avoir enregistré sa part, et sans elle le compte ne pourra jamais signer. Son adresse reste cachée d'ici là. Récupérez la dernière réponse du co-signataire (« frost-zec qr done » la réaffiche). S'il n'a jamais reçu le dernier message du portefeuille, retirez ce compte et recommencez la création.",
+    "frost.unconfirmed": "Création pas terminée : le co-signataire n'a pas encore confirmé avoir enregistré sa part, et sans elle le compte ne pourra jamais signer. Son adresse reste cachée d'ici là. Récupérez la dernière réponse du co-signataire (« frost-zec qr done » la réaffiche). S'il n'a jamais reçu le dernier message du portefeuille, retirez ce compte.",
     "frost.finishSetup": "Terminer la création…",
     "frost.finishTitle": "Terminer la création du compte FROST",
     "frost.finishStep": "Entrez votre mot de passe, puis récupérez la dernière réponse du co-signataire. Si elle n'est plus affichée, lancez « frost-zec qr done » sur le co-signataire.",
@@ -1293,6 +1293,12 @@ const I18N = {
     "frost.moveOutTitle": "Tout transférer vers mon compte ZEC",
     "frost.moveOutStep2": "{amount} {unit} vers votre compte ZEC protégé (frais {fee} {unit}). Entrez votre mot de passe pour créer la demande de signature.",
     "frost.moveOutNoAddress": "Adresse ZEC protégée du profil introuvable : déverrouillez le portefeuille avec votre mot de passe, puis réessayez.",
+    "frost.staysOne": "Une signature couvre {most} paiements reçus au plus : ce transfert prend les {most} plus gros. 1 autre ({amount} {unit}) reste sur {account} : une fois ce transfert envoyé, cliquez de nouveau sur « {button} » pour le transférer.",
+    "frost.staysMany": "Une signature couvre {most} paiements reçus au plus : ce transfert prend les {most} plus gros. {notes} autres ({amount} {unit}) restent sur {account} : une fois ce transfert envoyé, cliquez de nouveau sur « {button} » pour les transférer.",
+    "frost.leftOne": "Il reste 1 paiement reçu ({amount} {unit}) sur {account} : cliquez de nouveau sur « {button} » pour le transférer.",
+    "frost.leftMany": "Il reste {notes} paiements reçus ({amount} {unit}) sur {account} : cliquez de nouveau sur « {button} » pour les transférer.",
+    "frost.leftIn": "le compte FROST",
+    "frost.leftInOld": "l'ancien compte",
     "frost.removeOld": "Retirer l'ancien compte du portefeuille",
     "frost.waitSync": "Synchronisation en cours : un instant…",
     "frost.recipientOk": "Adresse valide : protégée, réseau principal, acceptée par le co-signataire.",
@@ -2085,11 +2091,11 @@ const I18N = {
     "frost.sendStep1": "Enter the recipient and the amount. You will confirm in a Windows window.",
     "frost.sendStep2": "{amount} {unit} to {recipient} (fee {fee} {unit}). Enter your password to create the signing request.",
     "frost.makeRequest": "Create the request",
-    "frost.sendStep3": "Give this message to the co-signer (“Copy as text” or QR code): it will show you the transaction to approve. Then get its answer.",
+    "frost.sendStep3": "Give this message to the co-signer (“Copy as text” or QR code): it will show you the transaction to approve. Then get its answer within 45 minutes: after that, the transfer expires and has to be made again.",
     "frost.sendProving": "Signature received: proving and sending the transaction…",
     "frost.sent": "Transaction sent: {txid}",
     "frost.copyTxid": "Copy the transaction ID (txid)",
-    "frost.unconfirmed": "Setup not finished: the co-signer has not confirmed yet that it saved its share, and without it the account can never sign. Its address stays hidden until then. Get the co-signer's last answer (“frost-zec qr done” shows it again). If it never got the wallet's last message, remove this account and set it up again.",
+    "frost.unconfirmed": "Setup not finished: the co-signer has not confirmed yet that it saved its share, and without it the account can never sign. Its address stays hidden until then. Get the co-signer's last answer (“frost-zec qr done” shows it again). If it never got the wallet's last message, remove this account.",
     "frost.finishSetup": "Finish the setup…",
     "frost.finishTitle": "Finish the FROST account setup",
     "frost.finishStep": "Enter your password, then get the co-signer's last answer. If it is no longer shown, run “frost-zec qr done” on the co-signer.",
@@ -2118,6 +2124,12 @@ const I18N = {
     "frost.moveOutTitle": "Move everything to my ZEC account",
     "frost.moveOutStep2": "{amount} {unit} to your shielded ZEC account (fee {fee} {unit}). Enter your password to create the signing request.",
     "frost.moveOutNoAddress": "The profile's shielded ZEC address is not known: unlock the wallet with your password, then try again.",
+    "frost.staysOne": "One signature covers {most} received payments at most: this transfer takes the {most} largest. 1 other ({amount} {unit}) stays in {account}: once this transfer is sent, click “{button}” again to move it.",
+    "frost.staysMany": "One signature covers {most} received payments at most: this transfer takes the {most} largest. {notes} others ({amount} {unit}) stay in {account}: once this transfer is sent, click “{button}” again to move them.",
+    "frost.leftOne": "1 received payment ({amount} {unit}) is still in {account}: click “{button}” again to move it.",
+    "frost.leftMany": "{notes} received payments ({amount} {unit}) are still in {account}: click “{button}” again to move them.",
+    "frost.leftIn": "the FROST account",
+    "frost.leftInOld": "the old account",
     "frost.removeOld": "Remove the old account from the wallet",
     "frost.waitSync": "Syncing: one moment…",
     "frost.recipientOk": "Valid address: shielded, mainnet, accepted by the co-signer.",
@@ -10349,10 +10361,7 @@ function frostOldAccountRow(account) {
   });
   const sync = document.createElement("p");
   sync.className = "muted";
-  sync.textContent =
-    account.scanned_height != null && account.chain_height != null
-      ? t("frost.synced", { scanned: account.scanned_height, tip: account.chain_height })
-      : t("frost.notSynced");
+  sync.textContent = frostSyncedText(account);
   const address = document.createElement("code");
   address.className = "frost-address";
   address.textContent = frostShortAddress(account.address);
@@ -10360,18 +10369,9 @@ function frostOldAccountRow(account) {
   const actions = document.createElement("div");
   actions.className = "row-buttons";
   actions.append(frostButton("primary", t("frost.sweep"), () => openFrostSweep(account.network)));
-  const remove = frostButton("link", t("frost.removeOld"), () => removeFrostOldAccount(account.network));
+  const remove = frostRemoveButton(t("frost.removeOld"), "frost_remove_old", account.network);
   row.append(title, hint, balance, sync, address, actions, remove);
   return row;
-}
-
-async function removeFrostOldAccount(network) {
-  try {
-    await invoke("frost_remove_old", { network });
-  } catch (e) {
-    alert(t("common.error", { err: e }));
-  }
-  await loadFrostAccounts();
 }
 
 function frostAccountRow(account) {
@@ -10388,16 +10388,13 @@ function frostAccountRow(account) {
   });
   const sync = document.createElement("p");
   sync.className = "muted";
-  sync.textContent =
-    account.scanned_height != null && account.chain_height != null
-      ? t("frost.synced", { scanned: account.scanned_height, tip: account.chain_height })
-      : t("frost.notSynced");
+  sync.textContent = frostSyncedText(account);
   const syncError = frostSyncErrors[account.network];
-  if (syncError) {
+  if (syncError && !frostSyncing) {
     sync.className = "error";
     sync.textContent = t("frost.syncFailed", { error: syncError });
   }
-  const remove = frostButton("link", t("frost.remove"), () => removeFrostAccount(account.network));
+  const remove = frostRemoveButton(t("frost.remove"), "frost_remove", account.network);
   const actions = document.createElement("div");
   actions.className = "row-buttons";
   // Mainnet: FROST is retired (zcash/pqzcash#49). The card says so and offers
@@ -10460,15 +10457,27 @@ function openFrostFinish(network) {
   };
 }
 
-// Asked in a native window by the backend, which sets the account's files
-// aside (nothing is deleted); a new account can then be created on that network.
-async function removeFrostAccount(network) {
-  try {
-    if (await invoke("frost_remove", { network })) delete frostSyncErrors[network];
-  } catch (e) {
-    alert(t("common.error", { err: e }));
-  }
-  await loadFrostAccounts();
+// The button that takes an account out of the wallet (`command`). Asked in a
+// native window by the backend, which says what the last sync read (a transfer
+// not in a block yet, funds that just came in): hence a sync first. It sets the
+// account's files aside (nothing is deleted); on testnet, a new account can
+// then be created.
+let frostRemoving = false;
+
+function frostRemoveButton(label, command, network) {
+  return frostButton("link", label, async () => {
+    if (frostRemoving) return;
+    frostRemoving = true;
+    try {
+      await syncFrostAccounts();
+      if (await invoke(command, { network })) delete frostSyncErrors[network];
+    } catch (e) {
+      alert(t("common.error", { err: e }));
+    } finally {
+      frostRemoving = false;
+    }
+    await loadFrostAccounts();
+  });
 }
 
 // The sync in progress, if any: a send or a sweep prepared while it scans
@@ -10476,12 +10485,14 @@ async function removeFrostAccount(network) {
 // yet), so they wait for it first.
 let frostSyncing = null;
 
+// Syncs every account, the cards saying so meanwhile. Always all of them: whoever
+// joins a sync in progress can then count on it, whichever account is concerned.
 async function syncFrostAccounts() {
   if (frostSyncing) return frostSyncing;
   frostSyncing = (async () => {
     const accounts = await loadFrostAccounts();
     // One sync per network: it covers the account and an old one to sweep.
-    for (const network of [...new Set(accounts.map((a) => a.network))]) {
+    for (const network of new Set(accounts.map((a) => a.network))) {
       try {
         await invoke("frost_sync", { network });
         delete frostSyncErrors[network];
@@ -10489,14 +10500,37 @@ async function syncFrostAccounts() {
         frostSyncErrors[network] = String(e);
       }
     }
-    if (accounts.length) await loadFrostAccounts();
     return accounts;
   })();
   try {
     return await frostSyncing;
   } finally {
     frostSyncing = null;
+    await loadFrostAccounts();
   }
+}
+
+// How far an account is synced, or that a sync is in progress.
+function frostSyncedText(account) {
+  if (frostSyncing) return t("frost.waitSync");
+  return account.scanned_height != null && account.chain_height != null
+    ? t("frost.synced", { scanned: account.scanned_height, tip: account.chain_height })
+    : t("frost.notSynced");
+}
+
+// Syncs before an account is emptied: what can be moved, whether the last
+// transfer is in a block, and how long the next one has to reach one, all come
+// from the last sync. A transfer could not be sent offline: that is said here,
+// before the co-signer is asked to sign. False if the window was closed
+// meanwhile.
+async function frostSyncFirst(network) {
+  const flow = frostFlow;
+  syncFrostAccounts();
+  await frostWaitForSync();
+  if (frostFlow !== flow) return false;
+  const error = frostSyncErrors[network];
+  if (error) throw t("frost.syncFailed", { error });
+  return true;
 }
 
 // Waits for the sync in progress, saying so in the window.
@@ -10526,6 +10560,7 @@ function frostSetAddress(address) {
 // Shows only the given optional parts of the window.
 function frostShow(ids) {
   for (const id of [
+    "frost-left",
     "frost-address-box",
     "frost-send-fields",
     "frost-recover-box",
@@ -10779,9 +10814,9 @@ async function openFrostSweep(network) {
   frostOpen(t("frost.sweepTitle"));
   frostFlow = { kind: "sweep", network };
   try {
-    await frostWaitForSync();
+    if (!(await frostSyncFirst(network))) return;
     const summary = await invoke("frost_sweep_prepare", { network });
-    frostSigning(t("frost.sweepStep2", { ...summary, unit: frostUnit(network) }));
+    frostSigning(t("frost.sweepStep2", { ...summary, unit: frostUnit(network) }), summary.remaining);
   } catch (e) {
     frostFail(e);
   }
@@ -10796,19 +10831,38 @@ async function openFrostMoveOut(network) {
   try {
     const to = addressForCoin("zecs");
     if (!to) throw t("frost.moveOutNoAddress");
-    await frostWaitForSync();
+    if (!(await frostSyncFirst(network))) return;
     const summary = await invoke("frost_move_out_prepare", { network, to });
-    frostSigning(t("frost.moveOutStep2", { ...summary, unit: frostUnit(network) }));
+    frostSigning(t("frost.moveOutStep2", { ...summary, unit: frostUnit(network) }), summary.remaining);
   } catch (e) {
     frostFail(e);
   }
 }
 
+// What one transfer cannot take when an account is emptied, since a signature
+// covers a few received payments at most: how many stay, what they hold, and
+// the button to click again. Said before signing ("stays") and once the
+// transfer is sent ("left"). Nothing when nothing stays, or once the window is
+// closed.
+function frostSayRemaining(when, remaining) {
+  if (!remaining || !frostFlow) return;
+  const { kind, network } = frostFlow;
+  const line = frostEl("frost-left");
+  line.textContent = t(`frost.${when}${remaining.notes === 1 ? "One" : "Many"}`, {
+    ...remaining,
+    unit: frostUnit(network),
+    account: t(kind === "sweep" ? "frost.leftInOld" : "frost.leftIn"),
+    button: t(kind === "sweep" ? "frost.sweep" : "frost.moveOut"),
+  });
+  line.classList.remove("hidden");
+}
+
 // The signing of a prepared send: the password, the request, the reply.
-function frostSigning(step2) {
+function frostSigning(step2, remaining) {
   {
     frostShow(["frost-password-box", "frost-next"]);
     frostStep(step2);
+    frostSayRemaining("stays", remaining);
     requestAnimationFrame(() => frostEl("frost-password").focus({ preventScroll: true }));
     frostNext(t("frost.makeRequest"), async () => {
       const request = await invoke("frost_send_request", { password: frostPassword() });
@@ -10820,21 +10874,31 @@ function frostSigning(step2) {
         startFrostQr(request.qr);
       };
       showRequest();
-      frostFlow.onScanned = async (reply) => {
+      const flow = frostFlow;
+      flow.onScanned = async (reply) => {
         stopFrostQr();
         frostShow([]);
         frostStep(t("frost.sendProving"));
-        let txid;
+        let end;
         try {
-          txid = await invoke("frost_send_finish", { ur: reply });
+          end = await invoke("frost_send_finish", { ur: reply });
         } catch (e) {
           // A paste that is not this request's answer leaves the request
           // waiting: show it again with the error.
           showRequest();
           throw e;
         }
-        frostFlow.onScanned = null;
+        // The window was closed meanwhile: the card shows what is left.
+        if (frostFlow !== flow) return loadFrostAccounts();
+        // The answer was used: this request is over, sent or not.
+        flow.onScanned = null;
         frostStep("");
+        if (end.failed) {
+          frostShow(["frost-next"]);
+          frostNext(t("frost.done"), frostClose);
+          throw end.failed;
+        }
+        const txid = end.sent;
         const success = frostEl("frost-success");
         success.textContent = t("frost.sent", { txid });
         success.classList.remove("hidden");
@@ -10842,6 +10906,7 @@ function frostSigning(step2) {
         frostEl("frost-txid-copy").dataset.txid = txid;
         frostEl("frost-txid-copy").classList.remove("hidden");
         frostShow(["frost-next"]);
+        frostSayRemaining("left", remaining);
         frostNext(t("frost.done"), frostClose);
       };
     });

@@ -39,7 +39,8 @@ pub const SERVERS: [&str; 3] = [
     "https://eu.zec.rocks:443",
 ];
 const SERVICE: &str = "/cash.z.wallet.sdk.rpc.CompactTxStreamer";
-/// ZIP-317 fees: 5,000 zatoshis per logical action, 2 actions at minimum.
+/// ZIP 317 fees with ZIP 2009's marginal fee: 1,000 zatoshis per logical action, 2
+/// actions at minimum.
 pub const MARGINAL_FEE: u64 = 1_000;
 
 /// The fee rule of the shielded and FROST sends: ZIP 317 with ZIP 2009's marginal fee,

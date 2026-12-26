@@ -8740,7 +8740,7 @@ dependencies = [
 
 [[package]]
 name = "wallet"
-version = "2.22.0"
+version = "2.22.1"
 dependencies = [
  "arboard",
  "frost-zec",

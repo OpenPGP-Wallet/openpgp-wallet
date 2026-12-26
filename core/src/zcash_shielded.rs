@@ -524,11 +524,15 @@ pub fn history(data_dir: &Path, profile: u32) -> Result<Vec<history::TxEntry>> {
     let Some(account) = find_account(&db, profile)? else {
         return Ok(Vec::new());
     };
-    let conn = rusqlite::Connection::open_with_flags(
-        data_dir.join(WALLET_FILE),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .context("base Zcash protégée illisible")?;
+    account_history(&data_dir.join(WALLET_FILE), account)
+}
+
+/// The same for one account of the library's database at `path` (this module's, or
+/// a FROST account's own).
+pub(crate) fn account_history(path: &Path, account: AccountUuid) -> Result<Vec<history::TxEntry>> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .context("base Zcash protégée illisible")?;
     let account_id: i64 = conn
         .query_row(
             "SELECT id FROM accounts WHERE uuid = ?1",

@@ -5,14 +5,38 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+## [2.22.1] - 2026-12-26
+
+### Fixed
+- **FROST tab: an account that received more than four payments can be emptied.** "Move everything to my ZEC account"
+  put them all in one transaction, but a signature with the co-signer covers four at most: beyond that, the transfer
+  was refused. A transfer now takes the four largest. The confirmation and the end of the transfer say how many payments
+  stay and what they hold; the same button moves them next, without waiting. The old account of a recovery is emptied
+  the same way. Move the funds soon: Zcash's next network upgrade is targeted for January 2027.
+- FROST tab: when what is left in an account is no more than the network fee, the wallet says so. It used to answer that
+  the funds were not spendable yet and to try again in a moment.
+- FROST tab: an account whose last transfer still waits for a block is no longer called empty and ready to be removed. If
+  that transfer never reached a block, the funds would come back to the account. The removal window says so too and, on
+  Mainnet, asks to move what is left first.
+- FROST tab: the wallet syncs an account before it empties or removes it. Both used to rely on the last sync: a transfer
+  prepared long after it could reach the network already expired. When the network cannot be reached, the wallet says so
+  before the co-signer is asked to sign.
+- FROST tab: when a signed transfer could not be sent, the window says so, and that the funds come back to the account
+  after about an hour if it is never confirmed. It used to show the same request again, which cannot be answered twice.
+- FROST tab, on Mainnet: the account in use stays while the old account of a recovery is still in the wallet. The old
+  one can only be emptied into it, and no other can be created there.
+- FROST tab, on Mainnet: some messages still pointed to a new FROST account, which can no longer be created there. When
+  the wallet cannot open its own share of the key, after a restore with another password for example, the message now
+  says that the co-signer and the backup can empty the account with `frost-zec qr sign-local`.
+- FROST tab in English: some errors, such as a Zcash server that cannot be reached, were partly in French.
+
 ## [2.22.0] - 2026-12-25
 
 ### Changed
 - **FROST is retired on Mainnet.** A Zcash ZIP editor
   [recommends against any further deployment of FROST](https://github.com/zcash/pqzcash/issues/49#issuecomment-7879162707):
-  the interim post-quantum protocol is not expected to support FROST keys made with `use_qsk` at first, and ZEC still
-  held by a FROST group when it deploys would likely be frozen, while funds in ordinary shielded accounts would stay
-  recoverable.
+  the interim post-quantum protocol is not expected to work with FROST, and ZEC still held by a FROST group when it
+  deploys would likely be frozen, while funds in ordinary shielded accounts would stay recoverable.
   - The FROST tab no longer creates or recovers an account on Mainnet. The testnet stays available for trials.
   - The card of an existing Mainnet FROST account warns about this and offers one action: "Move everything to my ZEC
     account". Every coin, less the fee, goes to the profile's ordinary shielded ZEC account, after the usual native
@@ -51,7 +75,7 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   is too low for an address that runs code and, on a network that runs Glamsterdam, for an address never used: the
   transfer failed and its fee was lost.
 
-## [2.21.0] - 2026-12-16
+## [2.21.0] - 2026-12-17
 
 ### Fixed
 - **Ready for Glamsterdam, the Ethereum upgrade planned for 26 January 2027.** Sepolia, a test network, already runs
@@ -394,7 +418,7 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - Development build: the Zcash libraries are optimized like the Monero ones, so syncing shielded funds takes
   about a minute instead of six.
 
-## [2.14.0] - 2026-10-17
+## [2.14.0] - 2026-10-16
 
 ### Security
 - The backup kit no longer goes through the interface. The encrypted shares and their private keys stay in
@@ -604,7 +628,8 @@ The app is renamed "PGP Wallet".
 First working proof of concept: a non-custodial Bitcoin, Ethereum and Solana wallet whose master key is
 protected by 2-of-3 Shamir secret sharing and OpenPGP, with no seed phrase.
 
-[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.22.0...HEAD
+[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.22.1...HEAD
+[2.22.1]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.1
 [2.22.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.0
 [2.21.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.21.0
 [2.20.2]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.20.2

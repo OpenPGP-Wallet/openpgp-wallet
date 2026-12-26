@@ -10,7 +10,7 @@ design protects against, read the [threat model](THREAT_MODEL.md).
 ┌───────────────────────────────┐   Tauri commands    ┌──────────────────────────────┐
 │ Frontend (app/src)            │ ──────────────────► │ Backend (app/src-tauri)      │
 │ HTML / CSS / JS, untrusted    │ ◄────────────────── │ commands, native dialogs,    │
-│ public data only              │  addresses, amounts │ confirmation windows, caches │
+│ no seed, key or backup share  │  addresses, amounts │ confirmation windows, caches │
 └───────────────────────────────┘                     └──────────────┬───────────────┘
                                                                      │ Rust calls
                                                       ┌──────────────▼───────────────┐
@@ -48,12 +48,15 @@ All wallet data lives in the app's data folder (on Windows, under `%APPDATA%`). 
 | `profiles.json` | Profile labels and derivation indexes (no secret) |
 | `unlock_attempts*.json` | Failure counters for the unlock rate limit |
 | `zcash_shielded.sqlite`, `monero_wallet.json` | Local state of the private cryptos (viewing keys only, never spending keys) |
+| `zcash_frost_<network>.json`, `.sqlite`, `.seat` | A FROST account: its viewing key and address, in clear; its local state; this device's share, encrypted under a key that needs both the master entropy and the password. An account taken out of the wallet is set aside in `zcash_frost_removed` |
 | `address_book.json`, `recipients.json`, `external_wallets.json`, `sent_recipients.json`, `hardware_accounts.json`, `custom_networks.json` | Convenience data, public information only |
 | `walletconnect.json` | WalletConnect state: this client's identity on the relay and the session keys. No wallet secret: these keys open the messages exchanged with a dApp, never the funds (every request still needs the password and the native confirmation) |
 
 There is one master secret: 32 bytes of entropy from the OS CSPRNG (`core/src/entropy.rs`). Every key for every
 network and profile is derived from it on demand (`core/src/derivation.rs`, plus the network modules for schemes
-such as Cardano, Monero and Bittensor) and wiped right after use.
+such as Cardano, Monero and Bittensor) and wiped right after use. The one exception is a FROST account
+(`core/src/zcash_frost.rs`, retired on Mainnet): its share comes from a key generation with the co-signer and stays
+in `zcash_frost_<network>.seat`. The backup kit does not restore it.
 
 The **backup kit** is a 2-of-3 Shamir split of the same entropy (`core/src/shamir.rs`), each share encrypted with
 its own throwaway PGP identity and random passphrase. Shares carry an encrypted kit mark, so two shares from
@@ -103,7 +106,7 @@ freezes.
 | Bitcoin | `btc_tx.rs`, `btc_rpc.rs`, `btc_psbt.rs` | Esplora (Blockstream, mempool.space fallback), BIP143 signing, all address types |
 | EVM networks | `eth_tx.rs`, `eth_rpc.rs`, `evm_sign.rs`, `blockscout.rs`, `routescan.rs`, `nodereal.rs`, `alchemy.rs`, `custom_networks.rs` | Legacy EIP-155 transactions; history from the indexer suited to each network |
 | Solana | `sol_tx.rs`, `sol_rpc.rs`, `sol_spl.rs`, `sol_stake.rs` | Transactions built by hand; SPL and Token-2022 tokens; native staking |
-| Zcash | `zcash.rs`, `zcash_shielded.rs` | Official librustzcash crates; lightwalletd over gRPC; Orchard and Ironwood |
+| Zcash | `zcash.rs`, `zcash_shielded.rs`, `zcash_frost.rs` | Official librustzcash crates; lightwalletd over gRPC; Orchard and Ironwood; FROST accounts through frost-zec (retired on Mainnet) |
 | Monero | `monero.rs` | monero-oxide; Ledger key scheme; local scanning |
 | Dogecoin | `doge.rs` | Legacy signatures, every input checked against its source transaction |
 | Tron | `tron.rs` | TRC-20 transfers simulated before signing |

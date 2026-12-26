@@ -5196,8 +5196,9 @@ textarea:focus {
 .frost-account .frost-verified {
   margin-top: 6px;
 }
-/* What to do without a camera, next to the Paste button: an accent bar, so
-   that it reads as the instruction of the step, not as fine print. */
+/* What to do without a camera, next to the Paste button, and what a transfer
+   leaves to move next: an accent bar, so that it reads as the instruction of
+   the step, not as fine print. */
 .frost-paste-hint {
   margin: 14px 0 0;
   padding: 8px 12px;

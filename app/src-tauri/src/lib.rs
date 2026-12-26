@@ -1,7 +1,8 @@
 //! Tauri commands: the only gateway between the web frontend (untrusted, must never
-//! see a secret) and the crypto worker (`openpgp_wallet_core::api`). No sensitive
-//! data (entropy, private key, passphrase) is ever logged here or returned to the
-//! frontend; only public addresses and confirmations/errors are.
+//! see the seed, a private key or a backup share) and the crypto worker
+//! (`openpgp_wallet_core::api`). No secret is ever logged here. The passphrases of a
+//! new backup kit are the only secret returned to the frontend (see
+//! `BackupShareDto`).
 
 mod frost;
 
@@ -52,7 +53,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ),
     (
         openpgp_wallet_core::zcash_frost::DIFFERENT_GROUP,
-        "the co-signer finished the setup with another group than this wallet: do not use this account, remove it and set it up again",
+        "the co-signer finished the setup with another group than this wallet: do not use this account, and remove it",
     ),
     (
         openpgp_wallet_core::zcash_frost::OLD_EXISTS,
@@ -89,6 +90,18 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     (
         openpgp_wallet_core::zcash_frost::MOVE_OUT_EMPTY,
         "the FROST account is empty: nothing to move, you can remove it from the wallet",
+    ),
+    (
+        openpgp_wallet_core::zcash_frost::NO_MORE_THAN_FEE,
+        "what is left in this FROST account is no more than the network fee: nothing more to move, you can remove this account from the wallet",
+    ),
+    (
+        openpgp_wallet_core::zcash_frost::LAST_TRANSFER_WAITING,
+        "nothing more to move, but the last transfer from this FROST account is not confirmed yet: try again in a few minutes, and do not remove this account before that. If it is never confirmed, the funds come back to this account after about an hour",
+    ),
+    (
+        openpgp_wallet_core::zcash_frost::OLD_ACCOUNT_FIRST,
+        "an old FROST account is still in this wallet, which can only empty it into this one: empty the old account and remove it first. If that is not possible, the co-signer and member 3 can empty it too: “frost-zec qr sign-local” (see frost-zec's README)",
     ),
     (
         "phrase de passe incorrecte, ou fichier de sauvegarde abîmé",
@@ -148,14 +161,38 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
         "FROST account: cannot set it aside, try again in a moment",
     ),
     ("compte FROST pas encore prêt", "FROST account not ready yet"),
+    ("compte FROST illisible", "FROST account unreadable"),
+    ("comptes FROST mis de côté illisibles", "FROST accounts set aside: cannot read them"),
+    ("base du compte FROST illisible", "FROST account database unreadable"),
+    ("base du compte FROST : nettoyage impossible", "FROST account database: cannot clean it up"),
+    ("nom de fichier", "file name"),
+    ("démarrage du client Zcash impossible", "cannot start the Zcash client"),
+    ("aucun serveur Zcash configuré", "no Zcash server configured"),
+    ("serveur Zcash injoignable", "Zcash server unreachable"),
+    ("état de la chaîne Zcash invalide", "invalid Zcash chain state"),
+    ("hauteur d'activation d'Ironwood inconnue", "unknown activation height of Ironwood"),
+    ("PCZT : branche de consensus inconnue", "PCZT: unknown consensus branch"),
+    ("PCZT : branche sans Orchard", "PCZT: consensus branch without Orchard"),
+    (
+        "transaction FROST introuvable après sa construction",
+        "FROST transaction not found after it was built",
+    ),
+    ("sérialisation de la transaction impossible", "cannot serialize the transaction"),
     ("cette adresse est sur un autre réseau Zcash", "this address is on another Zcash network"),
     ("adresse Zcash invalide", "invalid Zcash address"),
     ("mémo trop long (512 octets au plus)", "memo too long (512 bytes at most)"),
     ("siège FROST introuvable", "FROST seat not found"),
+    ("siège FROST : écriture impossible", "FROST seat: cannot write it"),
+    ("siège FROST : sk invalide", "FROST seat: invalid sk"),
+    ("chiffrement du siège FROST impossible", "FROST seat: cannot encrypt it"),
     ("siège FROST : déchiffrement impossible (autre portefeuille ?)", "FROST seat: cannot decrypt it (another wallet?)"),
     (
         openpgp_wallet_core::zcash_frost::SEAT_LOCKED,
         "FROST seat: cannot decrypt it (another password or another wallet? after a restore, use FROST recovery)",
+    ),
+    (
+        openpgp_wallet_core::zcash_frost::SEAT_LOCKED_MAINNET,
+        "FROST seat: cannot decrypt it (another password or another wallet?). After a restore, the co-signer and the backup (member 3) can empty the account to an ordinary address: “frost-zec qr sign-local” (see frost-zec's README)",
     ),
     ("siège FROST illisible", "FROST seat unreadable"),
     ("siège FROST : coûts Argon2 refusés", "FROST seat: Argon2 costs refused"),
@@ -1141,7 +1178,62 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             "transfert de l'ancien compte impossible (",
             "moving the old account impossible (",
         ),
-        ("serveur Zcash ", "Zcash server "),
+        (
+            "transfert du compte FROST impossible (",
+            "moving the FROST account impossible (",
+        ),
+        ("réseau Zcash inconnu : ", "unknown Zcash network: "),
+        ("compte FROST illisible : ", "FROST account unreadable: "),
+        (
+            "compte FROST : import impossible (",
+            "FROST account: cannot import it (",
+        ),
+        (
+            "base du compte FROST : migration impossible (",
+            "FROST account database: cannot upgrade it (",
+        ),
+        (
+            "clé de visualisation d'un compte FROST illisible : ",
+            "unreadable viewing key of a FROST account: ",
+        ),
+        (
+            "clé de visualisation du groupe illisible : ",
+            "unreadable viewing key of the group: ",
+        ),
+        (
+            "siège FROST : coûts Argon2 invalides (",
+            "FROST seat: invalid Argon2 costs (",
+        ),
+        ("siège FROST : Argon2 (", "FROST seat: Argon2 ("),
+        ("siège FROST : ", "FROST seat: "),
+        (
+            "hauteur de la chaîne Zcash illisible : ",
+            "unreadable Zcash chain height: ",
+        ),
+        (
+            "état de la chaîne Zcash illisible : ",
+            "unreadable Zcash chain state: ",
+        ),
+        ("paiement invalide (", "invalid payment ("),
+        (
+            "demande de paiement invalide (",
+            "invalid payment request (",
+        ),
+        ("PCZT impossible (", "cannot build the PCZT ("),
+        ("PCZT invalide (", "invalid PCZT ("),
+        ("PCZT : ", "PCZT: "),
+        (
+            "transaction FROST : extraction impossible (",
+            "FROST transaction: cannot extract it (",
+        ),
+        (
+            "preuve Orchard impossible (",
+            "cannot prove the Orchard part (",
+        ),
+        (
+            "preuve Ironwood impossible (",
+            "cannot prove the Ironwood part (",
+        ),
         (
             "transaction refusée par le serveur : ",
             "transaction refused by the server: ",
@@ -1157,6 +1249,13 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
         if let Some(rest) = msg.strip_prefix(fr) {
             return Some(format!("{en}{rest}"));
         }
+    }
+    // A Zcash server, named or not, and what went wrong with it.
+    if let Some(rest) = msg.strip_prefix("serveur Zcash") {
+        let rest = rest
+            .replacen(" injoignable", " unreachable", 1)
+            .replacen(" : ", ": ", 1);
+        return Some(format!("Zcash server{rest}"));
     }
     // The device secret or private key that cannot be reached (never a wrong password).
     for (fr, en) in [
@@ -13112,6 +13211,96 @@ mod tests {
                 .unwrap(),
             "Tron transaction refused: CONTRACT_VALIDATE_ERROR x"
         );
+    }
+
+    /// FROST messages: each one `core` names has its English text, and so do its other
+    /// errors and the failures of the two transfers that empty an account. All are read
+    /// from its code, so that a new one cannot be forgotten.
+    #[test]
+    fn frost_messages_have_a_translation() {
+        let source = include_str!("../../../core/src/zcash_frost.rs");
+        let messages: Vec<&str> = source
+            .split("\npub const ")
+            .skip(1)
+            .filter_map(|constant| {
+                let (name, value) = constant.split_once(": &str =")?;
+                // The folder of the removed accounts is not a message.
+                let is_message = !name.contains(':') && name != "REMOVED_DIR";
+                is_message.then(|| value.split('"').nth(1)).flatten()
+            })
+            .collect();
+        assert!(messages.len() > 10, "messages not found in the code");
+        for message in messages {
+            assert!(
+                EXACT_ERROR_TRANSLATIONS
+                    .iter()
+                    .any(|(fr, _)| *fr == message),
+                "no English text: {message}"
+            );
+        }
+        // Why a transfer could not be cut down to one session: quoted in the two
+        // failures below, in English already.
+        let quoted = [
+            "the notes do not cover the fee",
+            "no payment",
+            "no note",
+            "no anchor",
+        ];
+        let code = source.split("\nmod tests {").next().unwrap();
+        let mut errors = 0;
+        for call in ["anyhow!(", "bail!(", ".context(", "context(|| format!("] {
+            for after in code.split(call).skip(1) {
+                let Some(literal) = after.trim_start().strip_prefix('"') else {
+                    continue;
+                };
+                let literal = literal.split('"').next().unwrap();
+                // Each value in it replaced by "x".
+                let mut parts = literal.split('{');
+                let mut message = parts.next().unwrap().to_string();
+                for part in parts {
+                    message += "x";
+                    message += part.split_once('}').unwrap().1;
+                }
+                if quoted.contains(&literal)
+                    || !message.replace('x', "").contains(char::is_alphabetic)
+                {
+                    continue;
+                }
+                errors += 1;
+                let fixed = EXACT_ERROR_TRANSLATIONS
+                    .iter()
+                    .any(|(fr, _)| *fr == message);
+                // No French left around the values: its colons follow a space.
+                let variable = message != literal
+                    && translate_dynamic_error(&message).is_some_and(|en| !en.contains(" : "));
+                assert!(fixed || variable, "no English text: {message}");
+            }
+        }
+        assert!(errors > 50, "errors not found in the code");
+        assert_eq!(
+            translate_dynamic_error("serveur Zcash https://x:443 injoignable : transport error")
+                .unwrap(),
+            "Zcash server https://x:443 unreachable: transport error"
+        );
+        for (fr, en) in [
+            (
+                "transfert de l'ancien compte impossible",
+                "moving the old account impossible",
+            ),
+            (
+                "transfert du compte FROST impossible",
+                "moving the FROST account impossible",
+            ),
+        ] {
+            assert!(
+                source.contains(&format!("\"{fr}\"")),
+                "no longer in the code: {fr}"
+            );
+            assert_eq!(
+                translate_dynamic_error(&format!("{fr} (x)")),
+                Some(format!("{en} (x)"))
+            );
+        }
     }
 
     /// XRP error messages: present in the code, translated (fixed and variable).

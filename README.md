@@ -1,15 +1,15 @@
 # OpenPGP Wallet
 
 A non-custodial, multi-network crypto wallet for the desktop with **no seed phrase to write down**. The master key
-is protected by OpenPGP and a 2-of-3 Shamir backup kit instead of 12 or 24 words on a piece of paper.
+is backed up as a 2-of-3 Shamir kit whose shares are encrypted with OpenPGP, instead of 12 or 24 words on a piece of
+paper.
 
 > [!WARNING]
-> **Pre-audit software.** OpenPGP Wallet works end to end and is used with small real amounts, but it has not
-> been reviewed by an independent auditor and the Windows binaries are not code-signed yet. Do not use it with
-> funds you cannot afford to lose. See [SECURITY.md](SECURITY.md) and the
-> [threat model](docs/THREAT_MODEL.md).
+> **Proof of concept, not audited.** Some features have not been tried in real use yet, no independent auditor has
+> reviewed the wallet, and the Windows binaries are not code-signed. Do not use it with funds you cannot afford to
+> lose. See [SECURITY.md](SECURITY.md) and the [threat model](docs/THREAT_MODEL.md).
 
-Website and video guides: <https://khadevs.github.io/openpgp-wallet-site/>
+Website and video guides: <https://khadevs.github.io/openpgp-wallet-site/en.html>
 
 ## Why no seed phrase?
 
@@ -25,7 +25,7 @@ Master entropy (256 bits, generated once by the OS CSPRNG)
 ├── Local vault on this device (one password)
 │   └── Everyday use: balances, addresses, signing
 │
-└── 2-of-3 Shamir backup kit (generated once, independent of the vault)
+└── 2-of-3 Shamir backup kit (independent of the vault)
     ├── Share A, PGP-encrypted with its own passphrase
     ├── Share B, PGP-encrypted with its own passphrase
     └── Share C, PGP-encrypted with its own passphrase
@@ -34,7 +34,8 @@ Master entropy (256 bits, generated once by the OS CSPRNG)
 
 A single share is useless on its own, so the three shares can live in three different places (USB drives, a
 safe, a trusted person) without any one of them being a risk. The app can write each share, complete with its
-key and passphrase, to a USB drive and check that it decrypts before saying it is done.
+key and passphrase, to a USB drive and check that it decrypts before saying it is done. A new kit can be generated
+later; the old ones stay valid.
 
 ## Features
 
@@ -58,8 +59,10 @@ key and passphrase, to a USB drive and check that it decrypts before saying it i
 
 - The web interface is treated as **untrusted**. It never receives the seed, a private key or a backup share:
   the backup kit is written and read back in Rust, and the interface only shows the share passphrases the user
-  has to note. Everything that is signed is rebuilt and checked in Rust. What the user types in the interface
-  (device password, share passphrases at restore) goes through it on its way to Rust.
+  has to note. What the user types in the interface (device password, share passphrases at restore) goes through
+  it on its way to Rust.
+- The wallet's own transactions are built in Rust; those a swap service supplies are checked there before signing.
+  A dApp's transaction is decoded or simulated and shown first, with a warning when the app cannot read it.
 - Every send goes through a **native OS dialog** that shows exactly what will be signed. A compromised frontend
   can neither fake it nor skip it. Other sensitive actions (reset, new backup kit, restore, added network…) are
   confirmed in a separate secure window that the interface cannot script.
@@ -106,8 +109,8 @@ npm run tauri build    # release build and installers
 ### Optional partner API keys
 
 A few providers need an API key: SwapKit, MoonPay Trade, NodeReal (BNB Chain history), Taostats (Bittensor
-history), Blockscout and Alchemy (Arbitrum, Base and Polygon history). The keys are read **at build time** from
-`partner-keys.env` at the repository root, which git ignores. Copy
+history), Blockscout (Ethereum and Arbitrum history) and Alchemy (Base and Polygon history). The keys are read
+**at build time** from `partner-keys.env` at the repository root, which git ignores. Copy
 [`partner-keys.env.example`](partner-keys.env.example) and fill in the ones you have. Without a key, the matching
 provider is simply not offered and the app links to the block explorer instead.
 
@@ -131,16 +134,19 @@ cargo run -p openpgp-wallet-core --example shamir_pgp_cli  # the full Shamir + P
 
 ## Status and roadmap
 
-The current release is **2.22.0** (see [CHANGELOG.md](CHANGELOG.md)). Before the wallet can be recommended for
+The current release is **2.22.1** (see [CHANGELOG.md](CHANGELOG.md)). Before the wallet can be recommended for
 real funds, it still needs Authenticode code signing, an independent security audit and reproducible builds.
 
-Threshold signing with FROST for shielded Zcash (2-of-3 between a computer, a phone and a backup, coordinated by QR
-codes with no server; design in the
-[FROST white paper](https://khadevs.github.io/openpgp-wallet-site/frost-white-paper.html)) is retired on Mainnet. A
-Zcash ZIP editor [recommends against any further deployment of FROST](https://github.com/zcash/pqzcash/issues/49#issuecomment-7879162707):
-ZEC left in a FROST group may be frozen by Zcash's interim post-quantum protocol. The wallet no longer creates or
-recovers FROST accounts on Mainnet, and an existing one can only move its funds to the wallet's ordinary shielded
-account. The FROST tab stays available on the test network.
+FROST threshold signing for shielded Zcash (2-of-3, with a second device over QR codes) is retired on Mainnet. The
+Zcash Foundation asks everyone to
+[stop new FROST deployments and move funds out of FROST multisigs](https://zfnd.org/frost-on-zcash-stop-new-deployments-and-move-funds-out-of-frost-multisigs/):
+Zcash's first post-quantum upgrade is not expected to include a way to spend funds held under FROST keys, so ZEC left
+in a FROST group would likely be frozen. The wallet no longer creates or recovers FROST accounts on Mainnet.
+**If you have one, move its funds now**, before the next network upgrade, targeted for January 2027: its card offers one
+action, which sends them to the wallet's ordinary shielded account. An account that received more than four payments
+takes several transfers with the same button (version 2.22.0 refuses it). The co-signer needs
+[frost-zec](https://github.com/OpenPGP-Wallet/frost-zec) 0.3.0 or later. The FROST tab stays available on the test
+network.
 
 ## Contributing
 
