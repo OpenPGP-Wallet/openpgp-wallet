@@ -1045,11 +1045,12 @@ pub fn verify_static(calldata: &[u8], expected: &Expected) -> Result<()> {
 /// listed here, read one by one in LI.FI's public contracts (lifinance/contracts,
 /// commit a145ac6f; the versions deployed on the app's networks on 2026-12-27): they
 /// deliver to that address, or refuse a call where the bridge is given another one.
-/// Two things they do not compare are read here as well:
+/// What they do not compare is read here as well:
 /// - the addresses paid back when the bridge cannot deliver have to be the user's: with
 ///   somebody else's, an order nobody fills would send them everything;
-/// - the token of the bridge's own order has to be the one it is handed: with another one,
-///   the user's tokens would stay in a contract that anyone can empty.
+/// - the token of the bridge's own order (Across, Mayan) has to be the one it is handed: with
+///   another one, the user's tokens would stay in a contract that anyone can empty;
+/// - the destination network (Mayan), and the USDC account that receives (Polymer to Solana).
 ///
 /// Not covered, and said to the user: what reaches the bridge after LI.FI's fees and
 /// swaps, hence the amount received.

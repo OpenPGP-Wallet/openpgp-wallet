@@ -159,8 +159,9 @@ code that implements it.
     this is read from the call data). Declaring is not enough: with many bridges the contract hands the funds to
     another field of the call and never compares the two. The app therefore asks first for the bridges whose
     contract functions do force the recipient, and recognizes those functions in the transaction itself. It also
-    reads there two things LI.FI's contract does not compare, the token the bridge's order takes and the address
-    paid back in case of failure (`lifi::forces_receiver`). With any other bridge, and always
+    reads there what LI.FI's contract does not compare: the address paid back in case of failure, the token the
+    bridge's order takes (Across, Mayan), the destination network (Mayan) and the USDC account that receives
+    (Polymer to Solana) (`lifi::forces_receiver`). With any other bridge, and always
     from Solana and Bitcoin, the app checks what leaves the wallet (Solana: the effects are simulated; Bitcoin:
     the transaction is checked output by output: the user's funds only, a single deposit, change returned to the
     user, bounded fees) but cannot check the arrival address: the confirmation dialog says so (`lifi.rs`).
