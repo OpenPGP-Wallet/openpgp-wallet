@@ -811,6 +811,27 @@ fn create_and_broadcast<N: std::fmt::Display>(
     Ok(last)
 }
 
+/// The end of every spend: checks that this version knows the branch the network is on
+/// (`zcash::next_block`), has the summary confirmed, unlocks the seed, then signs and
+/// broadcasts the proposal. `Ok(None)`: confirmation declined.
+fn confirm_and_send<N: std::fmt::Display>(
+    db: &mut Db,
+    profile: u32,
+    proposal: &Proposal<crate::zcash::FeeRule, N>,
+    summary: &SpendSummary,
+    confirm: impl FnOnce(&SpendSummary) -> bool,
+    seed: impl FnOnce() -> Result<zeroize::Zeroizing<Vec<u8>>>,
+) -> Result<Option<String>> {
+    zcash::next_block()?;
+    if !confirm(summary) {
+        return Ok(None);
+    }
+    let seed = seed()?;
+    // Locked in RAM like on every other path that unlocks the seed (no swap to disk).
+    let _seed_lock = crate::memory_guard::lock(&seed);
+    create_and_broadcast(db, proposal, &spending_keys(&seed, profile)?).map(Some)
+}
+
 /// Insufficient funds, in plain words: library messages recorded live
 /// ("Insufficient balance (have 0, need 1010000 including fee)", "Insufficient
 /// funds: required 10000 zatoshis, but only 0 zatoshis were available").
@@ -837,9 +858,10 @@ fn insufficient(message: &str) -> Option<anyhow::Error> {
 /// wallet's FROST accounts, whose keys use `use_qsk = true`, and ZIP 326 forbids
 /// sending Orchard-pool funds to such keys at any point. Other recipients may
 /// still be paid from Orchard notes, which leave their sealed pool through the
-/// turnstile.
-fn ironwood_only(data_dir: &Path, to: &str) -> Result<bool> {
-    crate::zcash_frost::holds_mainnet_address(data_dir, to)
+/// turnstile. The file of a FROST account may be unreadable: `to` could then be that
+/// account, so Orchard notes stay where they are, and the send can go on.
+fn ironwood_only(data_dir: &Path, to: &str) -> bool {
+    crate::zcash_frost::holds_mainnet_address(data_dir, to).unwrap_or(true)
 }
 
 /// The account's Orchard-pool funds, confirmed or not: those a send to a FROST
@@ -926,13 +948,7 @@ pub fn shield(
         fee,
         recipient: address(&ufvk)?,
     };
-    if !confirm(&summary) {
-        return Ok(None);
-    }
-    let seed = seed()?;
-    // Locked in RAM like on every other path that unlocks the seed (no swap to disk).
-    let _seed_lock = crate::memory_guard::lock(&seed);
-    create_and_broadcast(&mut db, &proposal, &spending_keys(&seed, profile)?).map(Some)
+    confirm_and_send(&mut db, profile, &proposal, &summary, confirm, seed)
 }
 
 /// Can the recipient receive without Sapling (transparent, or a unified address
@@ -973,7 +989,7 @@ pub fn send(
     let value = Zatoshis::from_u64(amount).map_err(|_| anyhow!("montant hors limites"))?;
     let request = TransactionRequest::new(vec![Payment::without_memo(recipient, value)])
         .map_err(|e| anyhow!("demande de paiement invalide ({e:?})"))?;
-    let (spend_policy, orchard_left) = if ironwood_only(data_dir, to)? {
+    let (spend_policy, orchard_left) = if ironwood_only(data_dir, to) {
         (
             SpendPolicy::shielded_pools([ShieldedPool::Ironwood]),
             orchard_total(&db, account)?,
@@ -1003,13 +1019,7 @@ pub fn send(
         fee: proposal_fee(&proposal),
         recipient: to.trim().to_string(),
     };
-    if !confirm(&summary) {
-        return Ok(None);
-    }
-    let seed = seed()?;
-    // Locked in RAM like on every other path that unlocks the seed (no swap to disk).
-    let _seed_lock = crate::memory_guard::lock(&seed);
-    create_and_broadcast(&mut db, &proposal, &spending_keys(&seed, profile)?).map(Some)
+    confirm_and_send(&mut db, profile, &proposal, &summary, confirm, seed)
 }
 
 /// Proposal to send ALL spendable shielded funds (fee deducted through the
@@ -1078,7 +1088,7 @@ pub fn max_amount(data_dir: &Path, profile: u32, to: &str) -> Result<u64> {
         .context("fonds protégés pas encore prêts (synchronisation en cours)")?;
     let account = find_account(&db, profile)?
         .context("fonds protégés pas encore prêts (synchronisation en cours)")?;
-    let ironwood_only = ironwood_only(data_dir, to)?;
+    let ironwood_only = ironwood_only(data_dir, to);
     Ok(max_proposal(&mut db, account, recipient, ironwood_only)?.1)
 }
 
@@ -1097,20 +1107,14 @@ pub fn send_max(
     let mut db = open(data_dir)?;
     let account = find_account(&db, profile)?
         .context("fonds protégés pas encore prêts (synchronisation en cours)")?;
-    let ironwood_only = ironwood_only(data_dir, to)?;
+    let ironwood_only = ironwood_only(data_dir, to);
     let (proposal, amount) = max_proposal(&mut db, account, recipient, ironwood_only)?;
     let summary = SpendSummary {
         amount,
         fee: proposal_fee(&proposal),
         recipient: to.trim().to_string(),
     };
-    if !confirm(&summary) {
-        return Ok(None);
-    }
-    let seed = seed()?;
-    // Locked in RAM like on every other path that unlocks the seed (no swap to disk).
-    let _seed_lock = crate::memory_guard::lock(&seed);
-    create_and_broadcast(&mut db, &proposal, &spending_keys(&seed, profile)?).map(Some)
+    confirm_and_send(&mut db, profile, &proposal, &summary, confirm, seed)
 }
 
 // --- In-memory block cache (for the duration of one sync) ------------------------
@@ -1233,6 +1237,22 @@ mod tests {
             !dir.join(WALLET_FILE).exists(),
             "base recréée par une lecture"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A FROST account file that cannot be read stops no send: a shielded recipient may
+    /// be that account, so Orchard notes stay; a transparent one cannot.
+    #[test]
+    fn an_unreadable_frost_account_only_keeps_orchard_notes() {
+        let dir = std::env::temp_dir().join(format!("zec-shielded-frost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shielded = address(&viewing_key(&SEED, 0).unwrap()).unwrap();
+        let transparent = "t1VtnnhTYhmADh7L2uKU3Sev7GscBHT6HfE";
+        assert!(!ironwood_only(&dir, &shielded));
+        std::fs::write(dir.join("zcash_frost_main.json"), b"{").unwrap();
+        assert!(ironwood_only(&dir, &shielded));
+        assert!(!ironwood_only(&dir, transparent));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

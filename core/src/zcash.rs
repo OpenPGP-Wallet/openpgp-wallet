@@ -10,11 +10,12 @@
 //!   `zcash_primitives`): the transaction version of the current consensus branch
 //!   (v5, v6 from NU6.3 onwards), ZIP-244 signature digest and signing through
 //!   `apply_signatures`, exactly the official builder's sequence, without the
-//!   proving part (transparent only). ZIP-317 fees (5,000 zatoshis per action, 2 at
+//!   proving part (transparent only). ZIP-317 fees (1,000 zatoshis per action, 2 at
 //!   minimum).
 //! - Safeguard: the consensus branch used must be the one announced by the server,
 //!   otherwise refusal (a network upgrade the library does not know would produce a
-//!   rejected transaction): the app needs updating.
+//!   rejected transaction): the app needs updating. Shielded and FROST sends ask the
+//!   same question before anything is confirmed (`next_block`).
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::time::Duration;
@@ -25,7 +26,7 @@ use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInp
 use zcash_primitives::transaction::{
     Authorization, Authorized, Transaction, TransactionData, TxVersion,
 };
-use zcash_protocol::consensus::{BlockHeight, BranchId, MainNetwork, NetworkType};
+use zcash_protocol::consensus::{BlockHeight, BranchId, MainNetwork, NetworkType, Parameters};
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::{Script, TransparentAddress};
 use zcash_transparent::builder::{NoPqKeys, TransparentBuilder, TransparentSigningSet};
@@ -592,12 +593,15 @@ pub fn chain_info() -> Result<ChainInfo> {
         "le serveur Zcash répond pour un autre réseau ({})",
         info.chain_name
     );
-    let branch_id = u32::from_str_radix(info.consensus_branch_id.trim_start_matches("0x"), 16)
-        .context("branche de consensus illisible")?;
     Ok(ChainInfo {
         height: u32::try_from(info.block_height).context("hauteur hors limites")?,
-        branch_id,
+        branch_id: parse_branch(&info.consensus_branch_id)?,
     })
+}
+
+/// The consensus branch a server announces, in hexadecimal.
+pub(crate) fn parse_branch(text: &str) -> Result<u32> {
+    u32::from_str_radix(text.trim_start_matches("0x"), 16).context("branche de consensus illisible")
 }
 
 /// Confirmed transparent balance of `address`, in zatoshis.
@@ -649,10 +653,36 @@ pub fn utxos(address: &str) -> Result<Vec<Utxo>> {
         .collect()
 }
 
-/// Response from a node that already knows the transaction (already queued or in
-/// the mempool): it is on the network.
-fn already_known(message: &str) -> bool {
-    message.to_ascii_lowercase().contains("already")
+/// Answer of a node that already has THIS transaction (queued, in the mempool or
+/// mined): it is on the network. The word "already" is not enough: "another
+/// transaction in the mempool has already spent some of its inputs" is a refusal, and
+/// this transaction will never be sent (see `refusal`).
+pub(crate) fn already_known(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("committed to the best chain")
+        || (message.contains("already") && !message.contains("already spent"))
+}
+
+/// Shown when an earlier payment, not mined yet, spends the same outputs. The list of
+/// unspent outputs only follows the blocks, so a second send made too soon picks the
+/// same ones. Once the first is mined the second can never be, so it is safe to start
+/// again.
+pub const STILL_WAITING: &str = "ces ZEC servent déjà à un paiement précédent qui attend encore son bloc : ce nouvel envoi est refusé. Attendez que le précédent soit confirmé, puis recommencez";
+
+/// End of any other refusal. A Zebra node keeps what it is given and tries it again
+/// after each of the next five blocks, even when it answered with a refusal
+/// (`zebra-rpc/src/queue.rs`): a send refused now can still go out a little later, next
+/// to the one made to replace it.
+pub const REFUSED_FOR_NOW: &str = " — un serveur peut encore la retenter : vérifiez l'historique dans quelques minutes avant de recommencer";
+
+/// What to say of a transaction the network refused.
+fn refusal(message: &str) -> anyhow::Error {
+    let text = message.to_ascii_lowercase();
+    // Zebra's words, then zcashd's.
+    if text.contains("already spent") || text.contains("txn-mempool-conflict") {
+        return anyhow!(STILL_WAITING);
+    }
+    anyhow!("transaction Zcash refusée par le réseau : {message}{REFUSED_FOR_NOW}")
 }
 
 /// Broadcasts a signed transaction and returns its identifier (display form). Moves
@@ -677,7 +707,7 @@ pub fn broadcast(raw: &[u8], txid: &str) -> Result<String> {
             };
             return match unary::<_, proto::SendResponse>(channel, "SendTransaction", request).await {
                 Ok(response) if response.error_code == 0 || already_known(&response.error_message) => Ok(txid.to_string()),
-                Ok(response) => Err(anyhow!("transaction Zcash refusée par le réseau : {}", response.error_message)),
+                Ok(response) => Err(refusal(&response.error_message)),
                 Err(status) if status.code() == tonic::Code::DeadlineExceeded => Err(anyhow!(
                     "transaction Zcash envoyée ({txid}) mais pas encore acceptée par le réseau — vérifiez l'historique dans quelques minutes avant de recommencer"
                 )),
@@ -822,13 +852,41 @@ impl Authorization for TransparentOnly {
 /// Consensus branch targeted at `target_height`, refused if it differs from the one
 /// announced by the server.
 pub fn branch_for(target_height: u32, server_branch: u32) -> Result<BranchId> {
-    let branch = BranchId::for_height(&MainNetwork, BlockHeight::from_u32(target_height));
+    branch_on(&MainNetwork, target_height, server_branch)
+}
+
+/// Like `branch_for`, on the network of `params`.
+pub(crate) fn branch_on<P: Parameters>(
+    params: &P,
+    target_height: u32,
+    server_branch: u32,
+) -> Result<BranchId> {
+    let branch = BranchId::for_height(params, BlockHeight::from_u32(target_height));
     ensure!(
         u32::from(branch) == server_branch,
         "le réseau Zcash a changé de version (branche {server_branch:08x}, l'app connaît {:08x}) — mettez l'app à jour avant d'envoyer",
         u32::from(branch)
     );
     Ok(branch)
+}
+
+/// Height of the next block and its consensus branch, as announced by the server: what
+/// a transaction made now must target. Refused if this version does not know that
+/// branch. A shielded send asks before it is confirmed: built for the branch before,
+/// it could only be refused, and the notes it spends would stay locked until it
+/// expires.
+pub fn next_block() -> Result<(u32, BranchId)> {
+    let chain = chain_info()?;
+    let target = height_after(chain.height)?;
+    Ok((target, branch_for(target, chain.branch_id)?))
+}
+
+/// The height after the one a server announces, never trusted to leave room for one
+/// more block.
+pub(crate) fn height_after(announced: u32) -> Result<u32> {
+    announced
+        .checked_add(1)
+        .context("hauteur de chaîne Zcash hors limites")
 }
 
 /// Signed transaction: bytes and identifier (display form).
@@ -995,20 +1053,40 @@ pub struct HistoryTx {
     pub time: Option<i64>,
 }
 
+/// History of an address.
+#[derive(Clone, Debug, PartialEq)]
+pub struct History {
+    /// Newest first, at most `HISTORY_LIMIT`.
+    pub entries: Vec<HistoryTx>,
+    /// How many transactions of the address this version cannot read, so that the list
+    /// does not pass for complete (see `net_amounts`).
+    pub unreadable: usize,
+}
+
+/// Identifier, height and net amount of a transaction.
+type NetAmount = (String, u64, i128);
+
 /// Balance sheet of the `raw` transactions (increasing height) for `hash160`:
 /// received = outputs to the address; sent = inputs spending an output of the
-/// address seen earlier in the same list. Pure function.
-pub fn net_amounts(raw: &[(Vec<u8>, u64)], hash160: &[u8; 20]) -> Result<Vec<(String, u64, i128)>> {
+/// address seen earlier in the same list. Also returns how many could not be read:
+/// from version 5 on, a transaction names its own consensus branch, and the library
+/// refuses one it does not know. After the next network upgrade, a single payment must
+/// not hide all the others. Pure function.
+pub fn net_amounts(raw: &[(Vec<u8>, u64)], hash160: &[u8; 20]) -> Result<(Vec<NetAmount>, usize)> {
     let own_script = p2pkh_script(hash160);
     let mut own_outputs: std::collections::HashMap<([u8; 32], u32), u64> =
         std::collections::HashMap::new();
     let mut out = Vec::new();
+    let mut unreadable = 0;
     for (data, height) in raw {
         let branch = BranchId::for_height(
             &MainNetwork,
             BlockHeight::from_u32(u32::try_from(*height).unwrap_or(u32::MAX).max(1)),
         );
-        let tx = Transaction::read(&data[..], branch).context("transaction Zcash illisible")?;
+        let Ok(tx) = Transaction::read(&data[..], branch) else {
+            unreadable += 1;
+            continue;
+        };
         let txid = tx.txid();
         let mut net: i128 = 0;
         if let Some(bundle) = tx.transparent_bundle() {
@@ -1031,12 +1109,12 @@ pub fn net_amounts(raw: &[(Vec<u8>, u64)], hash160: &[u8; 20]) -> Result<Vec<(St
         }
         out.push((txid.to_string(), *height, net));
     }
-    Ok(out)
+    Ok((out, unreadable))
 }
 
 /// Latest transactions of the address (at most `HISTORY_LIMIT`), newest first, with
 /// their block time.
-pub fn history(address: &str, hash160: &[u8; 20]) -> Result<Vec<HistoryTx>> {
+pub fn history(address: &str, hash160: &[u8; 20]) -> Result<History> {
     let tip = chain_info()?.height;
     let filter = proto::TransparentAddressBlockFilter {
         address: address.to_string(),
@@ -1062,11 +1140,11 @@ pub fn history(address: &str, hash160: &[u8; 20]) -> Result<Vec<HistoryTx>> {
             *height
         }
     });
-    let mut entries = net_amounts(&txs, hash160)?;
+    let (mut entries, unreadable) = net_amounts(&txs, hash160)?;
     entries.reverse();
     entries.truncate(HISTORY_LIMIT);
     let mut times: std::collections::HashMap<u64, Option<i64>> = std::collections::HashMap::new();
-    Ok(entries
+    let entries = entries
         .into_iter()
         .map(|(txid, height, net_zat)| {
             let confirmed = height != 0 && height != u64::MAX;
@@ -1084,7 +1162,11 @@ pub fn history(address: &str, hash160: &[u8; 20]) -> Result<Vec<HistoryTx>> {
                 time,
             }
         })
-        .collect())
+        .collect();
+    Ok(History {
+        entries,
+        unreadable,
+    })
 }
 
 fn block_time(height: u64) -> Result<i64> {
@@ -1107,6 +1189,9 @@ mod tests {
 
     /// Test seed (no funds): never a real wallet's seed.
     const SEED: [u8; 32] = [0x5a; 32];
+
+    /// The consensus branch of no version of the network.
+    const UNKNOWN_BRANCH: u32 = 0x1234_5678;
 
     fn own() -> (k256::ecdsa::SigningKey, [u8; 20]) {
         crate::derivation::derive_zec_key(&SEED, 0).unwrap()
@@ -1451,6 +1536,10 @@ mod tests {
                 assert!(branch_for(height - 1, 0x42e1_3092).is_err());
             }
         }
+        // The upgrade after the last one it knows: the app has to be updated.
+        let error = branch_for(target, UNKNOWN_BRANCH).unwrap_err().to_string();
+        assert!(error.contains("mettez l'app à jour"), "{error}");
+        assert!(height_after(u32::MAX).is_err());
     }
 
     /// Maya deposit (real memo from a ZEC → ETH quote): vault and change outputs, then
@@ -1530,9 +1619,55 @@ mod tests {
             branch,
         )
         .unwrap();
-        let entries = net_amounts(&[(receive.raw, 101), (send.raw, 102)], &h).unwrap();
-        assert_eq!(entries[0].2, 120_000);
-        assert_eq!(entries[1].2, -(50_000 + i128::from(outgoing.fee)));
+        let spent = -(50_000 + i128::from(outgoing.fee));
+        // The same payment, on a branch this version does not know: a transaction of the
+        // next network upgrade.
+        let mut later = receive.raw.clone();
+        later[8..12].copy_from_slice(&UNKNOWN_BRANCH.to_le_bytes());
+        let raw = [(receive.raw, 101), (send.raw, 102)];
+        let (entries, unreadable) = net_amounts(&raw, &h).unwrap();
+        assert_eq!((entries[0].2, entries[1].2), (120_000, spent));
+        assert_eq!(unreadable, 0);
+        // It is counted and hides nothing.
+        let [first, second] = raw;
+        let (entries, unreadable) =
+            net_amounts(&[first, second, (later, 103)], &h).expect("the others are still read");
+        assert_eq!(entries.len(), 2);
+        assert_eq!((entries[0].2, entries[1].2), (120_000, spent));
+        assert_eq!(unreadable, 1);
+    }
+
+    /// Texts of Zebra (`mempool/error.rs`, `storage.rs`, 2026-12-27), as lightwalletd
+    /// relays them, and of zcashd.
+    #[test]
+    fn a_double_spend_is_never_reported_as_sent() {
+        for sent in [
+            "transaction already exists in mempool",
+            "transaction dropped because it is already queued for download",
+            "any transaction with the same effects will be rejected from the mempool until a chain reset: transaction was committed to the best chain",
+            "transaction already in block chain",
+            "18: txn-already-in-mempool",
+            "txn-already-known",
+        ] {
+            assert!(already_known(sent), "{sent}");
+        }
+        for conflict in [
+            "any transaction with the same effects will be rejected from the mempool until the next chain tip block: transaction rejected because another transaction in the mempool has already spent some of its inputs",
+            "18: txn-mempool-conflict",
+        ] {
+            assert!(!already_known(conflict), "{conflict}");
+            assert_eq!(refusal(conflict).to_string(), STILL_WAITING);
+        }
+        for refused in [
+            "any transaction with the same effects will be rejected from the mempool until a chain reset: transaction inputs were spent, or nullifiers were revealed, in the best chain",
+            "the transaction will be rejected from the mempool until the next chain tip block: transaction did not pass consensus validation: could not find transparent input UTXO in the best chain or mempool",
+            "mempool is disabled since synchronization is behind the chain tip",
+            "",
+        ] {
+            assert!(!already_known(refused), "{refused}");
+            let text = refusal(refused).to_string();
+            assert!(text.contains(refused) && text.ends_with(REFUSED_FOR_NOW));
+        }
     }
 
     /// The address of the all-zero key hash: a few payments, that nobody can spend.
@@ -1637,6 +1772,23 @@ mod tests {
     #[ignore]
     fn real_history_of_an_empty_address() {
         let (_, h) = own();
-        assert!(history(&p2pkh_address(&h), &h).unwrap().is_empty());
+        let history = history(&p2pkh_address(&h), &h).unwrap();
+        assert!(history.entries.is_empty());
+        assert_eq!(history.unreadable, 0);
+    }
+
+    /// Real history (read-only) of an address used then emptied: every transaction is
+    /// read.
+    #[test]
+    #[ignore]
+    fn real_history_of_a_used_address() {
+        let address = "t1VtnnhTYhmADh7L2uKU3Sev7GscBHT6HfE";
+        let Recipient::P2pkh(hash160) = parse_recipient(address).unwrap() else {
+            panic!("a t1 address")
+        };
+        let history = history(address, &hash160).unwrap();
+        println!("{} entrées", history.entries.len());
+        assert!(!history.entries.is_empty());
+        assert_eq!(history.unreadable, 0);
     }
 }

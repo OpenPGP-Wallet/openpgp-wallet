@@ -876,6 +876,8 @@ const I18N = {
     "wallet.historyAddressUnavailable":
       "Adresse pas encore disponible pour ce profil — déverrouillez le portefeuille une fois pour la faire apparaître.",
     "wallet.historyEmpty": "Aucune transaction pour cette adresse.",
+    "wallet.historyUnreadable":
+      "{count} transaction(s) de cette adresse ne peuvent pas être lues par cette version de l'application : mettez-la à jour pour les voir.",
     "wallet.historyViewLink": "Voir ↗",
     "wallet.historyConfirmed": "Confirmée",
     "wallet.historyPending": "En attente",
@@ -1710,6 +1712,8 @@ const I18N = {
     "wallet.historyAddressUnavailable":
       "Address not available yet for this profile — unlock the wallet once to make it appear.",
     "wallet.historyEmpty": "No transaction for this address.",
+    "wallet.historyUnreadable":
+      "{count} transaction(s) of this address cannot be read by this version of the app: update it to see them.",
     "wallet.historyViewLink": "View ↗",
     "wallet.historyConfirmed": "Confirmed",
     "wallet.historyPending": "Pending",
@@ -5826,8 +5830,10 @@ async function renderHistory(coin, container, networkEl) {
     const entries = result.entries;
     const waiting = recentSendsAwaiting(network, address, entries);
     container.innerHTML = "";
+    // Said first: a list with transactions left out must not pass for complete.
+    if (result.unreadable) container.append(mutedParagraph(t("wallet.historyUnreadable", { count: result.unreadable })));
     if (entries.length === 0 && waiting.length === 0) {
-      container.innerHTML = `<p class="muted">${t("wallet.historyEmpty")}</p>`;
+      if (!result.unreadable) container.append(mutedParagraph(t("wallet.historyEmpty")));
       return;
     }
     // Amount of a pending send: as entered, never cut.

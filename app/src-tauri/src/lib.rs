@@ -4550,7 +4550,7 @@ fn history_dtos<E: std::fmt::Display>(
 }
 
 /// History of a crypto on a network.
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct HistoryDto {
     entries: Vec<TxEntryDto>,
     /// Network with no usable history source: the address's page on the network's
@@ -4559,14 +4559,16 @@ struct HistoryDto {
     /// Why, if known: "limited" (free-tier limit reached: NodeReal for BNB Chain,
     /// Alchemy for Base and Polygon, Blockscout's official API for Arbitrum).
     reason: Option<&'static str>,
+    /// Transactions of the address this version of the app cannot read (Zcash, after a
+    /// network upgrade newer than the app): said above the list, which is not complete.
+    unreadable: usize,
 }
 
 impl HistoryDto {
     fn read(entries: Result<Vec<TxEntryDto>, String>) -> Result<Self, String> {
         Ok(Self {
             entries: entries?,
-            explorer_url: None,
-            reason: None,
+            ..Self::default()
         })
     }
 
@@ -4580,9 +4582,8 @@ impl HistoryDto {
     ) -> Result<Self, String> {
         if !history::evm_history_available(net) {
             return Ok(Self {
-                entries: Vec::new(),
                 explorer_url: Some(explorer_url),
-                reason: None,
+                ..Self::default()
             });
         }
         match read() {
@@ -4593,17 +4594,16 @@ impl HistoryDto {
                     ) =>
             {
                 Ok(Self {
-                    entries: Vec::new(),
                     explorer_url: Some(explorer_url),
                     reason: Some("limited"),
+                    ..Self::default()
                 })
             }
             // Explorer blocked with no usable key: its page, without an error.
             Err(e) if e == translate_error(openpgp_wallet_core::blockscout::BLOCKSCOUT_BLOCKED) => {
                 Ok(Self {
-                    entries: Vec::new(),
                     explorer_url: Some(explorer_url),
-                    reason: None,
+                    ..Self::default()
                 })
             }
             entries => Self::read(entries),
@@ -4672,12 +4672,25 @@ async fn get_tx_history(
                 |id| format!("https://xmrchain.net/tx/{id}"),
             ))
         }
-        "zec_mainnet" => HistoryDto::read(history_dtos(
-            || history::zec_history(&address),
-            Some(price_history::Asset::Pair("ZECUSDT")),
-            8,
-            |id| format!("https://blockchair.com/zcash/transaction/{id}"),
-        )),
+        "zec_mainnet" => {
+            let mut unreadable = 0;
+            let entries = history_dtos(
+                || {
+                    history::zec_history(&address).map(|(entries, skipped)| {
+                        unreadable = skipped;
+                        entries
+                    })
+                },
+                Some(price_history::Asset::Pair("ZECUSDT")),
+                8,
+                |id| format!("https://blockchair.com/zcash/transaction/{id}"),
+            )?;
+            Ok(HistoryDto {
+                entries,
+                unreadable,
+                ..HistoryDto::default()
+            })
+        }
         "doge_mainnet" => HistoryDto::read(history_dtos(
             || openpgp_wallet_core::doge::history(&address, HISTORY_LIMIT as usize),
             Some(price_history::Asset::Pair("DOGEUSDT")),
@@ -4761,9 +4774,8 @@ async fn get_tx_history(
             let explorer = openpgp_wallet_core::bittensor::explorer_address_url(&address);
             if !openpgp_wallet_core::bittensor::history_available() {
                 return Ok(HistoryDto {
-                    entries: Vec::new(),
                     explorer_url: Some(explorer),
-                    reason: None,
+                    ..HistoryDto::default()
                 });
             }
             match history_dtos(
@@ -4774,9 +4786,9 @@ async fn get_tx_history(
             ) {
                 Err(e) if e == translate_error(openpgp_wallet_core::bittensor::HISTORY_LIMITED) => {
                     Ok(HistoryDto {
-                        entries: Vec::new(),
                         explorer_url: Some(explorer),
                         reason: Some("limited"),
+                        ..HistoryDto::default()
                     })
                 }
                 entries => HistoryDto::read(entries),

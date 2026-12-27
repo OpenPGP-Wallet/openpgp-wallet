@@ -84,12 +84,15 @@ pub(crate) fn is_swap_memo(memo: &str) -> bool {
     )
 }
 
-/// Transparent Zcash history (see `zcash::history`).
-pub fn zec_history(address: &str) -> Result<Vec<TxEntry>> {
+/// Transparent Zcash history, and how many transactions of the address this version
+/// cannot read (see `zcash::History`).
+pub fn zec_history(address: &str) -> Result<(Vec<TxEntry>, usize)> {
     let crate::zcash::Recipient::P2pkh(hash160) = crate::zcash::parse_recipient(address)? else {
         anyhow::bail!("adresse Zcash du portefeuille attendue (t1…)")
     };
-    Ok(crate::zcash::history(address, &hash160)?
+    let history = crate::zcash::history(address, &hash160)?;
+    let entries = history
+        .entries
         .into_iter()
         .map(|tx| TxEntry {
             kind: classify(Some(tx.net_zat), false),
@@ -103,7 +106,8 @@ pub fn zec_history(address: &str) -> Result<Vec<TxEntry>> {
             net_amount_minor: Some(tx.net_zat),
             fee_minor: 0,
         })
-        .collect())
+        .collect();
+    Ok((entries, history.unreadable))
 }
 
 pub fn btc_history(network: &wallet_flow::BtcNetwork, address: &str) -> Result<Vec<TxEntry>> {

@@ -4496,13 +4496,7 @@ pub fn send_zec(
         zcash::format_zec(plan.fee),
         zcash::format_zec(shown_fee)
     );
-    let chain = zcash::chain_info()?;
-    // Height announced by the server: never trusted to leave room for one more block.
-    let target = chain
-        .height
-        .checked_add(1)
-        .context("hauteur de chaîne Zcash hors limites")?;
-    let branch = zcash::branch_for(target, chain.branch_id)?;
+    let (target, branch) = zcash::next_block()?;
     let signed = zcash::build_signed(&plan, &key, &hash160, &recipient, target, branch)?;
     zcash::broadcast(&signed.raw, &signed.txid)
 }
@@ -4565,13 +4559,7 @@ pub fn send_swap_zec(
         zcash::format_zec(plan.fee),
         zcash::format_zec(shown_fee)
     );
-    let chain = zcash::chain_info()?;
-    // Height announced by the server: never trusted to leave room for one more block.
-    let target = chain
-        .height
-        .checked_add(1)
-        .context("hauteur de chaîne Zcash hors limites")?;
-    let branch = zcash::branch_for(target, chain.branch_id)?;
+    let (target, branch) = zcash::next_block()?;
     let signed = zcash::build_signed(&plan, &key, &hash160, &vault, target, branch)?;
     zcash::broadcast(&signed.raw, &signed.txid)
 }
