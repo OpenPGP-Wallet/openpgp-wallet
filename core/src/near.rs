@@ -495,9 +495,12 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
     let mut last = anyhow!("nœud NEAR injoignable");
     for node in net.rpc {
         let value: Value = match client().post(node).json(&body).send() {
+            // The nodes give the error of a call with 400, and 408 when the transaction was
+            // routed but not executed before their own deadline ("TIMEOUT_ERROR").
             Ok(response)
                 if response.status().is_success()
-                    || response.status() == reqwest::StatusCode::BAD_REQUEST =>
+                    || response.status() == reqwest::StatusCode::BAD_REQUEST
+                    || response.status() == reqwest::StatusCode::REQUEST_TIMEOUT =>
             {
                 match response.json_limited() {
                     Ok(value) => value,
@@ -746,6 +749,54 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(refused.starts_with("transaction NEAR refusée"), "{refused}");
+    }
+
+    /// A slow network: the node answers HTTP 408 with this body (real answer of the four
+    /// nodes, 2026-12-27) although it routed the transaction. Never shown as a failure, or
+    /// the user would pay twice.
+    #[test]
+    fn a_slow_network_is_never_reported_as_a_refusal() {
+        use crate::btc_rpc::tests::local_server;
+        const TIMEOUT: &str = r#"{"jsonrpc":"2.0","error":{"name":"HANDLER_ERROR","cause":{"info":{"cause":"NOT_OBSERVED"},"name":"TIMEOUT_ERROR"},"code":-32000,"message":"Server error","data":"Timeout"},"id":"ow"}"#;
+        const BAD_NONCE: &str = r#"{"jsonrpc":"2.0","error":{"name":"HANDLER_ERROR","cause":{"info":{},"name":"INVALID_TRANSACTION"},"code":-32000,"message":"Server error","data":{"TxExecutionError":{"InvalidTxError":{"InvalidNonce":{"ak_nonce":2,"tx_nonce":2}}}}},"id":"ow"}"#;
+        let signed = Signed {
+            bytes: vec![1],
+            hash: "Hash1".into(),
+        };
+        let send = |first: (&'static str, &'static str), second: (&'static str, &'static str)| {
+            let net = Network {
+                rpc: [
+                    local_server(first.0, first.1).0,
+                    local_server(second.0, second.1).0,
+                ],
+                tx_index: "",
+            };
+            submit(&net, &signed).unwrap_err().to_string()
+        };
+        let slow = ("408 Request Timeout", TIMEOUT);
+        let refusal = ("400 Bad Request", BAD_NONCE);
+        let error = send(slow, refusal);
+        assert!(
+            error.starts_with("réseau NEAR lent") && error.contains("Hash1"),
+            "{error}"
+        );
+        // A 408 without the node's words, then a refusal or nothing usable: maybe sent.
+        for second in [
+            refusal,
+            ("408 Request Timeout", ""),
+            ("429 Too Many Requests", ""),
+        ] {
+            let error = send(("408 Request Timeout", "<html>"), second);
+            assert!(error.contains("peut-être partie"), "{error}");
+        }
+        // What must not change: a refusal alone is a refusal, whatever the busy node before it.
+        for first in [
+            ("429 Too Many Requests", ""),
+            ("503 Service Unavailable", ""),
+        ] {
+            let error = send(first, refusal);
+            assert!(error.starts_with("transaction NEAR refusée"), "{error}");
+        }
     }
 
     fn key(index: u32) -> SigningKey {

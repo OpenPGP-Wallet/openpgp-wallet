@@ -368,6 +368,7 @@ impl EsploraClient {
                 Ok(resp) if resp.status().is_success() => return Ok(txid),
                 Ok(resp)
                     if resp.status() == StatusCode::TOO_MANY_REQUESTS
+                        || resp.status() == StatusCode::REQUEST_TIMEOUT
                         || resp.status().is_server_error() =>
                 {
                     uncertain |= crate::wallet_flow::server_error_may_have_sent(resp.status());
