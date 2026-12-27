@@ -577,12 +577,26 @@ pub(crate) mod tests {
             .address_history_after(address, Some(&history.last().unwrap().txid))
             .unwrap();
         assert!(older.iter().all(|tx| tx.confirmed));
-        // The whole list: its sum is the confirmed balance. Beyond 500 UTXOs mempool.space
-        // used to refuse it (400 "Too many unspent transaction outputs").
-        let utxos = client.utxos(address).unwrap();
-        assert!(utxos.len() > 500, "{} UTXO", utxos.len());
-        let sum: i128 = utxos.iter().map(|utxo| i128::from(utxo.value_sat)).sum();
-        assert_eq!(sum, stats.confirmed_sat);
+        // The whole list: its sum is the confirmed balance.
+        let listed = |address: &str| -> Result<usize> {
+            let utxos = client.utxos(address)?;
+            let sum: i128 = utxos.iter().map(|utxo| i128::from(utxo.value_sat)).sum();
+            assert_eq!(sum, client.address_stats(address).unwrap().confirmed_sat);
+            Ok(utxos.len())
+        };
+        let few = listed("1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2").unwrap();
+        // Beyond 500 UTXOs mempool.space gives the list at times and refuses it at others (400
+        // "Too many unspent transaction outputs"): both were seen on 2026-12-27.
+        let many = match listed(address) {
+            Ok(count) => {
+                assert!(count > 500, "{count} UTXO");
+                count.to_string()
+            }
+            Err(refused) => {
+                assert_eq!(refused.to_string(), BITCOIN_REQUEST_REFUSED);
+                "liste refusée".to_string()
+            }
+        };
         let fees = client.fee_estimates().unwrap();
         assert!(fees.iter().all(|(_, rate)| *rate >= 1.0));
         let txid: [u8; 32] = hex::decode(&history.last().unwrap().txid)
@@ -593,11 +607,10 @@ pub(crate) mod tests {
         let testnet = EsploraClient::with_mirrors(vec![TESTNET_MIRRORS[1]]);
         assert!(testnet.fee_estimates().is_ok());
         println!(
-            "{} tx, {} dans la 1re page, {} plus anciennes, {} UTXO, frais {:?}",
+            "{} tx, {} dans la 1re page, {} plus anciennes, UTXO : {few} puis {many}, frais {:?}",
             stats.tx_count,
             history.len(),
             older.len(),
-            utxos.len(),
             &fees[..3.min(fees.len())]
         );
     }
