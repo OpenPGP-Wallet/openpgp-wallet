@@ -15,6 +15,7 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   have sent the funds elsewhere under the words "address checked by the app". The wallet now reads what the bridge is
   given, including the token it takes and the address paid back when it cannot deliver, and only says "checked" when
   the contract leaves no choice. Otherwise the confirmation says that only the bridge decides where the funds arrive.
+  "Checked" is about that address: the amount received, minimum included, is still LI.FI's word.
 - These swaps now go first through the bridges whose arrival address can be checked, and through the others when none
   of the first serves the pair, as towards Bitcoin. Measured on 27 December on 15 pairs, for $20 to $10,000: the amount
   received is usually the same, and at times 1 to 3% lower than with LI.FI's first choice.
@@ -22,8 +23,9 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   used to stop there with an error.
 - **ZEC: a payment refused by the network is no longer shown as sent.** A second payment made from a transparent address
   before the first one was in a block could use the same funds. The network refused it, and the wallet took that answer
-  for "already received". It now says that an earlier payment still waits for its block. After any other refusal, it
-  says that a server may still try the payment again, and to check the history before starting over.
+  for "already received". It now says that an earlier payment still waits for its block. After any other refusal of a
+  transparent or ordinary shielded payment, it says that a server may still try it again, and to check the history
+  before starting over.
 - ZEC: a shielded or FROST send is refused before it is confirmed when the network has moved to a version that the app
   does not know. Transparent sends already had this check. The payment was built for the old version, could only be
   refused, and its funds stayed locked until it expired. The check is now right in the last block before an upgrade as
@@ -44,18 +46,22 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - EVM networks: a payment that the node already has is shown as sent with Besu too, one of Ethereum's node programs. Its
   words for that were taken for a refusal.
 - **Restoring over a wallet: if the new vault cannot be written (full disk, file held by an antivirus), the wallet that
-  was there still opens, with its profiles.** Its device secret was already replaced at that point, so the old wallet
-  could no longer be opened and the restore had to be started again. The new vault is also read back from the disk
-  before it takes the place of the old one. If another file cannot be updated after that, the wallet says that it is
-  restored and opens with the new password, and to start the restore again to finish it.
+  was there still opens with its password, and keeps its profiles.** Its device secret was already replaced at that
+  point, so the old wallet could no longer be opened and the restore had to be started again. Windows Hello is turned
+  off before the new vault is written, so it has to be turned on again after such a failure. The new vault is also read
+  back from the disk before it takes the place of the old one. If another file cannot be updated after that, the wallet
+  says that it is restored and opens with the new password, and to start the restore again to finish it.
 - A wallet created by 2.20.2 or older in the same folder, next to one already converted by a newer version, is no longer
   deleted at the next unlock. Windows Hello no longer opens it in place of the one the password opens.
 - FROST tab: each account is synced and shown on its own. An account that cannot be read used to hide the others and
-  could not be removed; it now has its card, with the reason and what can still be done. It no longer blocks the sends
-  of the ordinary ZEC account either.
+  could not be removed; it now has its card, with the reason and what can still be done. It no longer blocks a send
+  from the ordinary ZEC account to a shielded address either: only funds still in the older Orchard pool stay out of
+  that send.
 - FROST tab, on Mainnet: the old account of a recovery is now emptied straight to the ZEC account. It could only be
-  emptied into the new FROST account, which then had to be emptied too, and nothing in the app could move it any more
-  once that one was removed.
+  emptied into the new FROST account, which had to stay until then and be emptied too. Both can now be emptied and
+  removed in any order, and an old account left alone, because the new one was removed with 2.22.0 or older, can be
+  emptied again.
+- FROST tab: a transfer that the network already has is shown as sent. It was shown as a failure.
 - FROST tab: when an account cannot be removed because one of its files is in use, everything goes back in place. When
   the network could not be read just before, the removal window says that the account may hold more than it shows.
 - Deleting or replacing a wallet that has a Mainnet FROST account: the window now says that the backup kit does not
