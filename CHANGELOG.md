@@ -62,6 +62,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   certificate could not be read, because the wallet only tried the old key that the store still held.
 - Message tab: its introduction said that PGP also protects the wallet. Since 2.21.0, it encrypts the backup kit; the
   vault on this computer no longer uses it.
+- Confirmation windows: with some texts (the whole kit on one USB drive, a custom network, a Monero node), the window was
+  a little too small and its last line was hidden, such as "Didn't ask for this? Click Cancel."
 - **English: every error message now has an English version.** About six hundred of them were still in French, among
   them reasons why the wallet refuses to sign. The reason why a site cannot be connected through WalletConnect is
   translated too.
