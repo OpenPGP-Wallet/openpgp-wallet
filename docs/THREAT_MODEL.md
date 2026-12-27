@@ -149,8 +149,8 @@ code that implements it.
   gas price shown and then signed as is, fee caps (Monero: 400,000 piconeros per unit of weight; Zcash: ZIP-317
   fees never higher than those shown).
 - **Network version guard**: Zcash (transparent, shielded and FROST sends: consensus branch compared with the
-  server), Monero (hard fork 16 expected); a send is refused if the network has moved beyond what the library
-  knows.
+  server, and the block of the next upgrade it announces), Monero (hard fork 16 expected); a send is refused if
+  the network has moved beyond what the library knows, or does with the next block.
 - **Swaps**:
   - THORChain/Maya: memo reread and checked (asset, destination address is the user's own, minimum output,
     affiliate name only if verified on the network) before signing (`thorchain_rpc::verify_memo`);
@@ -158,8 +158,9 @@ code that implements it.
     amount, and that LI.FI's contract declares the recipient shown (on Avalanche, whose nodes do not simulate,
     this is read from the call data). Declaring is not enough: with many bridges the contract hands the funds to
     another field of the call and never compares the two. The app therefore asks first for the bridges whose
-    contract functions do force the recipient, and recognizes those functions in the transaction itself, the
-    address paid back in case of failure included (`lifi::forces_receiver`). With any other bridge, and always
+    contract functions do force the recipient, and recognizes those functions in the transaction itself. It also
+    reads there two things LI.FI's contract does not compare, the token the bridge's order takes and the address
+    paid back in case of failure (`lifi::forces_receiver`). With any other bridge, and always
     from Solana and Bitcoin, the app checks what leaves the wallet (Solana: the effects are simulated; Bitcoin:
     the transaction is checked output by output: the user's funds only, a single deposit, change returned to the
     user, bounded fees) but cannot check the arrival address: the confirmation dialog says so (`lifi.rs`).
