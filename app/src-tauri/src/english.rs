@@ -241,6 +241,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("identifiant de transaction invalide", "invalid transaction ID"),
     ("transaction LI.FI pour un autre réseau", "LI.FI transaction for another network"),
     ("transaction LI.FI avec un montant natif inattendu", "LI.FI transaction with an unexpected native amount"),
+    ("devis LI.FI refusé : {}", "LI.FI quote refused: {}"),
     ("transaction LI.FI d'un autre intégrateur — refus de signer", "LI.FI transaction of another integrator — refusing to sign"),
     ("la transaction LI.FI n'émet pas exactement un transfert — refus de signer", "the LI.FI transaction does not start exactly one transfer — refusing to sign"),
     ("la transaction LI.FI vise un autre réseau d'arrivée — refus de signer", "the LI.FI transaction targets another arrival network — refusing to sign"),
@@ -812,6 +813,8 @@ mod tests {
             ("Err(", 0),
             ("Unavailable(", 0),
             ("error: Some(", 0),
+            // The errors that are a type of their own.
+            ("write!(f, ", 0),
             // What stands for a reason the service did not give.
             ("unwrap_or(", 0),
         ];

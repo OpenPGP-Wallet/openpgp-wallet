@@ -61,10 +61,10 @@ pub const NO_CONFIRMED_BTC: &str = "aucun BTC confirmé sur votre adresse : LI.F
 pub const MAX_ROUTE_ATTEMPTS: usize = 3;
 /// Bridges asked for first from an EVM network, as LI.FI names them: the functions of
 /// its contract they go through force the recipient (`forces_receiver`, which looks at
-/// the transaction itself, never at these names). None of them reaches Bitcoin.
-pub const CHECKED_BRIDGES: [&str; 8] = [
+/// the transaction itself, never at these names). None of them reaches Bitcoin. Arbitrum's
+/// own bridge would force it too, but always wants its fee on top (`FeeOnTop`).
+pub const CHECKED_BRIDGES: [&str; 7] = [
     "across",
-    "arbitrum",
     "celercircle",
     "celercirclefast",
     "mayan",
@@ -269,7 +269,7 @@ fn hex_u128(value: Option<&Value>) -> Result<u128> {
 /// LI.FI answered that it has no quote for this request (no route, amount too small,
 /// bridge name it does not know), with its own message.
 #[derive(Debug)]
-pub struct Refused(String);
+pub struct Refused(pub String);
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -278,6 +278,20 @@ impl std::fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// The transaction carries another amount of the network's coin than the one asked for:
+/// this bridge (LI.FI's name for it) wants its fee on top. Refused, since the confirmation
+/// shows the amount alone; another bridge can be asked for.
+#[derive(Debug)]
+pub struct FeeOnTop(pub String);
+
+impl std::fmt::Display for FeeOnTop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "transaction LI.FI avec un montant natif inattendu")
+    }
+}
+
+impl std::error::Error for FeeOnTop {}
 
 /// LI.FI quote for sending `amount` (units) of `from` (on `from_network`, from
 /// `from_address`) to `to` on `to_network`, delivered to `to_address`. `deny`:
@@ -439,10 +453,9 @@ fn parse_quote(
             );
         }
         let value = hex_u128(request.get("value"))?;
-        ensure!(
-            value == if from.native { amount } else { 0 },
-            "transaction LI.FI avec un montant natif inattendu"
-        );
+        if value != if from.native { amount } else { 0 } {
+            bail!(FeeOnTop(text(q, &["tool"])));
+        }
         if !from.native {
             ensure!(
                 text(estimate, &["approvalAddress"]).eq_ignore_ascii_case(diamond),
@@ -832,6 +845,8 @@ pub struct Expected<'a> {
     pub user: [u8; 20],
     /// Token sold (`None`: the network's native coin, sent as value).
     pub sell_token: Option<[u8; 20]>,
+    /// The network's native coin as a token (WETH, WBNB…).
+    pub wrapped_native: [u8; 20],
     pub amount: u128,
     pub diamond: [u8; 20],
     pub destination_chain: u64,
@@ -1030,8 +1045,11 @@ pub fn verify_static(calldata: &[u8], expected: &Expected) -> Result<()> {
 /// listed here, read one by one in LI.FI's public contracts (lifinance/contracts,
 /// commit a145ac6f; the versions deployed on the app's networks on 2026-12-27): they
 /// deliver to that address, or refuse a call where the bridge is given another one.
-/// The addresses paid back when the bridge cannot deliver have to be the user's as
-/// well: with somebody else's, an order nobody fills would send them everything.
+/// Two things they do not compare are read here as well:
+/// - the addresses paid back when the bridge cannot deliver have to be the user's: with
+///   somebody else's, an order nobody fills would send them everything;
+/// - the token of the bridge's own order has to be the one it is handed: with another one,
+///   the user's tokens would stay in a contract that anyone can empty.
 ///
 /// Not covered, and said to the user: what reaches the bridge after LI.FI's fees and
 /// swaps, hence the amount received.
@@ -1049,21 +1067,27 @@ pub fn forces_receiver(calldata: &[u8], expected: &Expected) -> Result<bool> {
             .ok_or_else(|| anyhow!("données LI.FI tronquées"))
     };
     let user = padded(&expected.user);
-    let chain = expected.destination_chain;
+    // The token LI.FI's contract hands to the bridge, zero for the network's coin.
+    let handed = || Ok::<_, anyhow::Error>(decode_bridge_data(args)?.sending_asset);
     Ok(match u32::from_be_bytes(*selector) {
         // CelerCircleBridge: burns the USDC towards the declared recipient.
         0xe0a4201c | 0x4f3b0759 => true,
-        // ArbitrumBridge: the network's own bridge, with the declared recipient alone.
-        0xc9851d0b | 0x3cc9517b => chain == 42_161,
-        // AcrossV4: receiverAddress (compared by the contract), refundAddress…
-        0xa1f1ce43 => word(own(1)?, 32)? == user,
-        0x1794958f => word(own(2)?, 32)? == user,
+        0xa1f1ce43 => across_forces_receiver(own(1)?, &handed()?, &user)?,
+        0x1794958f => across_forces_receiver(own(2)?, &handed()?, &user)?,
         0xf434d6ca => circle_forces_receiver(own(1)?, expected.receiver, &user)?,
         0x17917a4e => circle_forces_receiver(own(2)?, expected.receiver, &user)?,
-        0xb4875292 => mayan_forces_receiver(own(1)?, chain, &user)?,
-        0x80c65808 => mayan_forces_receiver(own(2)?, chain, &user)?,
+        0xb4875292 => mayan_forces_receiver(own(1)?, &handed()?, expected)?,
+        0x80c65808 => mayan_forces_receiver(own(2)?, &handed()?, expected)?,
         _ => false,
     })
+}
+
+/// AcrossV4: (receiverAddress, refundAddress, sendingAssetId, …). The contract compares the
+/// first one with the declared recipient. For the network's coin it names the token of the
+/// deposit itself, otherwise it takes `sendingAssetId` as it is.
+fn across_forces_receiver(own: &[u8], handed: &[u8; 20], user: &[u8; 32]) -> Result<bool> {
+    let same_token = *handed == [0; 20] || word(own, 2 * 32)? == padded(handed);
+    Ok(same_token && word(own, 32)? == user)
 }
 
 /// PolymerCCTP: (polymerTokenFee, maxCCTPFee, nonEVMReceiver, solanaReceiverATA,
@@ -1091,29 +1115,46 @@ fn circle_forces_receiver(own: &[u8], receiver: &Receiver, user: &[u8; 32]) -> R
 /// Mayan: (nonEVMReceiver, mayanProtocol, protocolData, swapProtocol, swapData,
 /// middleToken, minMiddleAmount, refundRecipient, mayanAmountIn). The contract
 /// compares the address in `protocolData` (the call to Mayan) with the declared one,
-/// but neither the destination network nor the address paid back, both read here for
-/// the calls LI.FI makes today (Mayan's contracts as published on Sourcify).
-fn mayan_forces_receiver(own: &[u8], chain: u64, user: &[u8; 32]) -> Result<bool> {
+/// but neither the destination network, nor the address paid back, nor the token, all read
+/// here for the calls LI.FI makes today (Mayan's contracts as published on Sourcify).
+fn mayan_forces_receiver(own: &[u8], handed: &[u8; 20], expected: &Expected) -> Result<bool> {
+    let user = padded(&expected.user);
+    let chain = expected.destination_chain;
     let Some((selector, order)) =
         abi_bytes(own, word_usize(own, 2 * 32)?)?.split_first_chunk::<4>()
     else {
         return Ok(false);
     };
+    // Mayan's forwarder first swaps the network's coin into `middleToken`. (Without a swap,
+    // `middleToken` is zero, which no order below may name.)
+    let taken = if *handed == [0; 20] {
+        word_address(own, 5 * 32)?
+    } else {
+        *handed
+    };
+    let token = word_address(order, 0)?;
     let number = |index: usize| word_u128(order, index * 32);
     let to_the_network = match u32::from_be_bytes(*selector) {
         // Swift, createOrderWithToken(tokenIn, amountIn, (payloadType, trader, destAddr,
-        // destChainId, …), customPayload): an order nobody fills goes back to `trader`.
+        // destChainId, …), customPayload): an order nobody fills goes back to `trader`. For
+        // a token of zero, it takes the network's wrapped coin.
         0xa3a30834 => {
-            number(2)? == 1
+            let token = if token == [0; 20] {
+                expected.wrapped_native
+            } else {
+                token
+            };
+            token == taken
+                && number(2)? == 1
                 && word(order, 3 * 32)? == user
                 && wormhole_chain(chain) == Some(number(5)?)
         }
         // FastMCTP, createOrder(tokenIn, amountIn, circleMaxFee, destDomain, …): the USDC
         // crosses in any case, and is paid out as is if the order is not filled.
-        0x2337e236 => circle_domain(chain) == Some(number(3)?),
+        0x2337e236 => token == taken && circle_domain(chain) == Some(number(3)?),
         // FastMCTP, bridge(tokenIn, amountIn, redeemFee, circleMaxFee, gasDrop, destAddr,
         // destDomain, referrerAddress, referrerBps, payloadType, …).
-        0xf58b6de8 => number(9)? == 1 && circle_domain(chain) == Some(number(6)?),
+        0xf58b6de8 => token == taken && number(9)? == 1 && circle_domain(chain) == Some(number(6)?),
         _ => false,
     };
     Ok(to_the_network && word(own, 7 * 32)? == user)
@@ -1282,10 +1323,15 @@ mod tests {
         ]
     }
 
+    fn wrapped(network: &str) -> [u8; 20] {
+        addr(crate::cow::wrapped_native(network).unwrap())
+    }
+
     fn expected(receiver: &Receiver, destination_chain: u64) -> Expected<'_> {
         Expected {
             user: USER,
             sell_token: Some(addr(LINK)),
+            wrapped_native: wrapped("evm_mainnet"),
             amount: AMOUNT,
             diamond: addr(DIAMOND),
             destination_chain,
@@ -1563,6 +1609,61 @@ mod tests {
         );
     }
 
+    /// Where argument `index` of a call starts in its data.
+    fn own(data: &[u8], index: usize) -> usize {
+        4 + word_usize(&data[4..], index * 32).unwrap()
+    }
+
+    /// Where the arguments of the call to Mayan start (its data: third field of the bridge's
+    /// own parameters, after a length and a selector).
+    fn order_at(data: &[u8]) -> usize {
+        let own = own(data, 2);
+        own + word_usize(&data[own..], 2 * 32).unwrap() + 32 + 4
+    }
+
+    /// Real quote of 2026-12-27 for Arbitrum's own bridge, which wants its fee in ETH on top
+    /// of the amount: told apart from the other refusals, with the bridge to set aside.
+    #[test]
+    fn a_fee_on_top_of_the_amount_names_its_bridge() {
+        let user = "0x59D78c44ac60F09369b544778358704B7b18E6ba";
+        let (from, to) = (
+            token("evm", "evm_mainnet").unwrap(),
+            token("evm", "arbitrum_mainnet").unwrap(),
+        );
+        let amount = 50_000_000_000_000_000;
+        let read = |value: &str| {
+            let q = serde_json::json!({
+                "tool": "arbitrum",
+                "action": {
+                    "fromChainId": 1, "toChainId": 42161,
+                    "fromToken": { "address": from.address }, "toToken": { "address": to.address },
+                    "fromAmount": amount.to_string(), "fromAddress": user, "toAddress": user
+                },
+                "estimate": { "toAmount": "49875000000000000", "toAmountMin": "49875000000000000" },
+                "transactionRequest": {
+                    "to": DIAMOND, "chainId": 1, "value": value, "data": "0xc9851d0b"
+                }
+            });
+            parse_quote(
+                &q,
+                "evm_mainnet",
+                &from,
+                "arbitrum_mainnet",
+                &to,
+                amount,
+                user,
+                user,
+            )
+        };
+        assert!(read("0xb1a2bc2ec50000").is_ok());
+        let error = read("0xb1a56bca056120").unwrap_err();
+        assert_eq!(error.downcast_ref::<FeeOnTop>().unwrap().0, "arbitrum");
+        assert_eq!(
+            error.to_string(),
+            "transaction LI.FI avec un montant natif inattendu"
+        );
+    }
+
     /// Real calls returned by LI.FI on 2026-12-27, all of which declare the right
     /// recipient: LI.FI's contract forces it for the bridges asked first, and only
     /// repeats it for the others. An account, a network or a refund address that is not
@@ -1589,7 +1690,7 @@ mod tests {
         assert!(forced(&across, sender, &evm, 8453));
         assert!(!forced(&across, user, &evm, 8453));
         for (name, data, receiver, chain, want) in [
-            ("arbitrum", call("arbitrum"), &evm, 42161, true),
+            ("across_token", call("across_token"), &evm, 1, true),
             ("polymer", call("polymer"), &evm, 42161, true),
             (
                 "polymer_to_solana",
@@ -1601,6 +1702,13 @@ mod tests {
             (
                 "mayan_to_solana",
                 call("mayan_to_solana"),
+                &solana,
+                SOLANA_CHAIN,
+                true,
+            ),
+            (
+                "mayan_token",
+                call("mayan_token"),
                 &solana,
                 SOLANA_CHAIN,
                 true,
@@ -1651,7 +1759,63 @@ mod tests {
         ));
         assert!(!forced(&call("mayan_to_solana"), user, &evm, 8453));
         assert!(!forced(&call("mayan_fast"), user, &evm, 8453));
-        assert!(!forced(&call("arbitrum"), user, &evm, 8453));
+
+        // The bridge's own order names another token than the one it is handed, which the
+        // contracts do not notice: `order` is where the bridge's call starts in the data,
+        // `index` the word that names the token.
+        for (name, receiver, chain, order, index) in [
+            ("across_token", &evm, 1, own(&call("across_token"), 2), 2),
+            (
+                "mayan_token",
+                &solana,
+                SOLANA_CHAIN,
+                order_at(&call("mayan_token")),
+                0,
+            ),
+            (
+                "mayan_to_solana",
+                &solana,
+                SOLANA_CHAIN,
+                order_at(&call("mayan_to_solana")),
+                0,
+            ),
+            ("mayan_fast", &evm, 137, order_at(&call("mayan_fast")), 0),
+            // What the forwarder swaps the network's coin into.
+            (
+                "mayan_to_solana",
+                &solana,
+                SOLANA_CHAIN,
+                own(&call("mayan_to_solana"), 2),
+                5,
+            ),
+        ] {
+            let mut data = call(name);
+            data[order + index * 32 + 31] ^= 1;
+            assert!(!forced(&data, user, receiver, chain), "{name}, mot {index}");
+        }
+        // FastMCTP's other call, made from the recorded one: Circle's number for Polygon in
+        // word 6, a plain transfer in word 9.
+        let mut bridge = call("mayan_fast");
+        let at = order_at(&bridge);
+        bridge[at - 4..at].copy_from_slice(&[0xf5, 0x8b, 0x6d, 0xe8]);
+        for (index, value) in [(6, 7), (9, 1)] {
+            bridge[at + index * 32..at + (index + 1) * 32].copy_from_slice(&word(value));
+        }
+        assert!(forced(&bridge, user, &evm, 137));
+        for index in [0, 6, 9] {
+            let mut data = bridge.clone();
+            data[at + index * 32 + 31] ^= 1;
+            assert!(!forced(&data, user, &evm, 137), "bridge, mot {index}");
+        }
+        // An order for "the network's coin" takes its wrapped form, and that alone.
+        let coin = call("mayan_to_solana");
+        assert_eq!(coin[order_at(&coin)..order_at(&coin) + 32], [0; 32]);
+        let elsewhere = Expected {
+            user,
+            wrapped_native: wrapped("bsc_mainnet"),
+            ..expected(&solana, SOLANA_CHAIN)
+        };
+        assert!(!forces_receiver(&coin, &elsewhere).unwrap());
 
         // An unknown function is never taken for a known one.
         let mut unknown = across;
@@ -1682,6 +1846,14 @@ mod tests {
         );
         assert!(!simulates("avax_mainnet") && simulates("bsc_mainnet"));
         let all = tradable();
+        // The token of a bridge's order is compared with the network's wrapped coin.
+        for (_, network) in &all {
+            assert_eq!(
+                diamond(network).is_some(),
+                crate::cow::wrapped_native(network).is_some(),
+                "{network}"
+            );
+        }
         assert!(
             all.contains(&("avax", "avax_mainnet"))
                 && all.contains(&("render", "sol_mainnet"))
@@ -1815,6 +1987,7 @@ mod tests {
             let exp = Expected {
                 user: addr(holder),
                 sell_token: Some(addr(LINK)),
+                wrapped_native: wrapped("evm_mainnet"),
                 amount: AMOUNT,
                 diamond: to,
                 destination_chain: SOLANA_CHAIN,
@@ -1875,6 +2048,7 @@ mod tests {
             let expected = Expected {
                 user: addr(holder),
                 sell_token: None,
+                wrapped_native: wrapped(network),
                 amount: q.from_amount,
                 diamond,
                 destination_chain: wanted.chain,

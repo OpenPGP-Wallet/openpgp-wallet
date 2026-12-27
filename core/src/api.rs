@@ -3862,9 +3862,9 @@ fn lifi_initial_deny(from_network: &str, to_network: &str) -> Vec<String> {
 }
 
 /// LI.FI quote for a new swap. From an EVM network, first among the bridges whose
-/// contract forces the recipient (`lifi::CHECKED_BRIDGES`; on the 11 pairs measured on
-/// 2026-12-27, at most about 2% dearer than LI.FI's first choice); if LI.FI has
-/// nothing there, among all the others but `deny`.
+/// contract forces the recipient (`lifi::CHECKED_BRIDGES`; on the 15 pairs measured on
+/// 2026-12-27, usually the same amount received, and at times 1 to 3% less than with
+/// LI.FI's first choice); if LI.FI has nothing there, among all the others but `deny`.
 #[allow(clippy::too_many_arguments)]
 fn lifi_new_quote(
     from_network: &'static str,
@@ -3889,17 +3889,51 @@ fn lifi_new_quote(
             allow,
         )
     };
-    if lifi::diamond(from_network).is_some() && to_network != "btc_mainnet" {
+    let checked_first = lifi::diamond(from_network).is_some() && to_network != "btc_mainnet";
+    lifi_usable_quote(checked_first, deny, ask)
+}
+
+/// The choice of the bridge, for `lifi_new_quote`. One that wants its fee on top of the
+/// amount (`lifi::FeeOnTop`) is set aside and the question asked again, at most
+/// `lifi::MAX_ROUTE_ATTEMPTS` times.
+fn lifi_usable_quote<Q>(
+    mut checked_first: bool,
+    deny: &[String],
+    ask: impl Fn(&[String], &[&str]) -> Result<Q>,
+) -> Result<Q> {
+    let mut deny = deny.to_vec();
+    let mut set_aside = 0;
+    loop {
         let checked: Vec<&str> = lifi::CHECKED_BRIDGES
             .into_iter()
             .filter(|bridge| deny.iter().all(|d| d != bridge))
             .collect();
-        match ask(&[], &checked) {
-            Err(e) if e.is::<lifi::Refused>() => {}
-            answer => return answer,
+        checked_first &= !checked.is_empty();
+        let answer = if checked_first {
+            ask(&[], &checked)
+        } else {
+            ask(&deny, &[])
+        };
+        let error = match answer {
+            Ok(quote) => return Ok(quote),
+            Err(error) => error,
+        };
+        if checked_first && error.is::<lifi::Refused>() {
+            checked_first = false;
+            continue;
+        }
+        match error.downcast_ref::<lifi::FeeOnTop>() {
+            Some(lifi::FeeOnTop(bridge))
+                if set_aside < lifi::MAX_ROUTE_ATTEMPTS
+                    && !bridge.is_empty()
+                    && !deny.contains(bridge) =>
+            {
+                deny.push(bridge.clone());
+                set_aside += 1;
+            }
+            _ => return Err(error),
         }
     }
-    ask(deny, &[])
 }
 
 /// LI.FI quote for the preview (without verifying the transaction, which happens at
@@ -3946,6 +3980,9 @@ fn verify_lifi_quote(quote: &lifi::LifiQuote, receiver: &lifi::Receiver) -> Resu
             let expected = lifi::Expected {
                 user: wallet_flow::parse_evm_address(&quote.from_address)?,
                 sell_token,
+                wrapped_native: wallet_flow::parse_evm_address(
+                    cow::wrapped_native(network.id).context("réseau EVM inconnu")?,
+                )?,
                 amount: quote.from_amount,
                 diamond: *to,
                 destination_chain: quote.to.chain,
@@ -8778,6 +8815,75 @@ mod tests {
             10_000
         )
         .is_ok());
+    }
+
+    /// The bridge of a LI.FI swap: those whose contract forces the recipient first, the
+    /// others when LI.FI has nothing there, and never one that wants its fee on top.
+    #[test]
+    fn a_lifi_bridge_that_wants_more_than_the_amount_is_set_aside() {
+        let refused = || Err(lifi::Refused("No available quotes".into()).into());
+        let on_top = |bridge: &str| Err(lifi::FeeOnTop(bridge.into()).into());
+        // The answers of LI.FI in order; returned with the bridges each question denied and
+        // allowed.
+        let run = |checked_first: bool, answers: Vec<Result<&'static str>>| {
+            let answers = std::cell::RefCell::new(answers.into_iter());
+            let asked = std::cell::RefCell::new(Vec::new());
+            let deny = ["chainflip".to_string()];
+            let quote = lifi_usable_quote(checked_first, &deny, |deny, allow| {
+                asked
+                    .borrow_mut()
+                    .push(format!("-{} +{}", deny.join(","), allow.join(",")));
+                answers.borrow_mut().next().expect("une question de trop")
+            });
+            (quote.map_err(|e| e.to_string()), asked.into_inner())
+        };
+        let all = lifi::CHECKED_BRIDGES.join(",");
+        let without = |bridge: &str| {
+            let kept = lifi::CHECKED_BRIDGES.into_iter().filter(|b| *b != bridge);
+            kept.collect::<Vec<_>>().join(",")
+        };
+
+        let (quote, asked) = run(true, vec![Ok("across")]);
+        assert_eq!(quote.unwrap(), "across");
+        assert_eq!(asked, [format!("- +{all}")]);
+        // From Solana or Bitcoin, and towards Bitcoin, only the denied ones are left out.
+        let (quote, asked) = run(false, vec![Ok("near")]);
+        assert_eq!(quote.unwrap(), "near");
+        assert_eq!(asked, ["-chainflip +"]);
+
+        // A checked bridge that wants more: the other checked ones, then all the others.
+        let (quote, asked) = run(
+            true,
+            vec![on_top("mayan"), refused(), on_top("arbitrum"), Ok("near")],
+        );
+        assert_eq!(quote.unwrap(), "near");
+        assert_eq!(
+            asked,
+            [
+                format!("- +{all}"),
+                format!("- +{}", without("mayan")),
+                "-chainflip,mayan +".into(),
+                "-chainflip,mayan,arbitrum +".into(),
+            ]
+        );
+
+        // It ends: after a few of them, for one that comes back, and for one without a name.
+        let unusable = lifi::FeeOnTop(String::new()).to_string();
+        let many = ["a", "b", "c", "d"].map(on_top);
+        let (quote, asked) = run(false, many.into());
+        assert_eq!(quote.unwrap_err(), unusable);
+        assert_eq!(asked.len(), 1 + lifi::MAX_ROUTE_ATTEMPTS);
+        let (quote, asked) = run(false, vec![on_top("a"), on_top("a")]);
+        assert_eq!((quote.unwrap_err(), asked.len()), (unusable.clone(), 2));
+        let (quote, asked) = run(false, vec![on_top("")]);
+        assert_eq!((quote.unwrap_err(), asked.len()), (unusable, 1));
+
+        // LI.FI's own refusal and any other failure are said as they are.
+        let (quote, asked) = run(true, vec![refused(), refused()]);
+        assert_eq!(asked, [format!("- +{all}"), "-chainflip +".into()]);
+        assert!(quote.unwrap_err().contains("No available quotes"));
+        let (quote, asked) = run(true, vec![Err(anyhow::anyhow!("panne"))]);
+        assert_eq!((quote.unwrap_err().as_str(), asked.len()), ("panne", 1));
     }
 
     /// Jupiter slippage (6001) recognized; other failures left as they are.
