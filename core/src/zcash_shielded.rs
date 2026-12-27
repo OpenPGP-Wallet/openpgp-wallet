@@ -35,7 +35,7 @@ use zcash_client_backend::proto::service::{
 };
 use zcash_client_sqlite::{util::SystemClock, wallet::init::init_wallet_db, AccountUuid, WalletDb};
 use zcash_keys::keys::{UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedSpendingKey};
-use zcash_protocol::consensus::{target_time_between, BlockHeight, MainNetwork};
+use zcash_protocol::consensus::{target_time_between, BlockHeight, BranchId, MainNetwork};
 
 /// Birthday height of every shielded account: just before the first app version
 /// that shows a u1 address (the chain was at 3,505,105 on 2026-10-03).
@@ -811,9 +811,9 @@ fn create_and_broadcast<N: std::fmt::Display>(
     Ok(last)
 }
 
-/// The end of every spend: checks that this version knows the branch the network is on
-/// (`zcash::next_block`), has the summary confirmed, unlocks the seed, then signs and
-/// broadcasts the proposal. `Ok(None)`: confirmation declined.
+/// The end of every spend: checks that this version knows the branch of the network's next
+/// block and that the proposal is for it, has the summary confirmed, unlocks the seed, then
+/// signs and broadcasts the proposal. `Ok(None)`: confirmation declined.
 fn confirm_and_send<N: std::fmt::Display>(
     db: &mut Db,
     profile: u32,
@@ -822,7 +822,8 @@ fn confirm_and_send<N: std::fmt::Display>(
     confirm: impl FnOnce(&SpendSummary) -> bool,
     seed: impl FnOnce() -> Result<zeroize::Zeroizing<Vec<u8>>>,
 ) -> Result<Option<String>> {
-    zcash::next_block()?;
+    let prepared = BranchId::for_height(&MainNetwork, proposal.min_target_height().into());
+    zcash::check_prepared(prepared, zcash::next_block()?.1)?;
     if !confirm(summary) {
         return Ok(None);
     }

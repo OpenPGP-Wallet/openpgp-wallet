@@ -13389,7 +13389,7 @@ mod tests {
                 "Zcash transaction sent (ab12) but not accepted by the network yet — check the history in a few minutes before you start again",
             ),
             (
-                "le réseau Zcash a changé de version (branche {server_branch:08x}, l'app connaît {:08x}) — mettez l'app à jour avant d'envoyer",
+                "le réseau Zcash a changé de version (branche {:08x}, l'app connaît {:08x}) — mettez l'app à jour avant d'envoyer",
                 "le réseau Zcash a changé de version (branche 12345678, l'app connaît 9abcdef0) — mettez l'app à jour avant d'envoyer".to_string(),
                 "the Zcash network was upgraded (branch 12345678, this app knows 9abcdef0) — update the app before sending",
             ),

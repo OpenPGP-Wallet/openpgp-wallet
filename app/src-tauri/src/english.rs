@@ -174,6 +174,8 @@ const MESSAGES: &[(&str, &str)] = &[
     ("memo d'échange trop long pour une sortie OP_RETURN ({} octets, 80 au plus)", "swap memo too long for an OP_RETURN output ({} bytes, 80 at most)"),
     ("une sortie à dépenser n'appartient pas à cette adresse — envoi refusé", "an output to spend does not belong to this address — send refused"),
     ("envoi Zcash incohérent (entrées ≠ montant + frais + monnaie)", "inconsistent Zcash send (inputs ≠ amount + fee + change)"),
+    ("le réseau Zcash change de version au prochain bloc — mettez l'app à jour avant d'envoyer", "the Zcash network is upgraded with the next block — update the app before sending"),
+    ("le réseau Zcash vient de changer de version — attendez la fin de la synchronisation, puis recommencez", "the Zcash network was just upgraded — wait for the sync to finish, then try again"),
     ("adresse Zcash du portefeuille attendue (t1…)", "the wallet's Zcash address was expected (t1…)"),
     ("base Zcash protégée : migration impossible ({})", "shielded Zcash database: cannot upgrade it ({})"),
     ("base Zcash protégée : suppression impossible", "shielded Zcash database: cannot delete it"),

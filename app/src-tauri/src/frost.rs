@@ -513,7 +513,7 @@ pub async fn frost_sweep_prepare(
     let net = net(&network)?;
     run_blocking(move || {
         let prepared = zcash_frost::sweep_prepare(&data_dir(&app)?, net).t_err()?;
-        zcash_frost::check_network_version(net).t_err()?;
+        zcash_frost::check_network_version(&prepared).t_err()?;
         let (amount, fee) = (
             openpgp_wallet_core::zcash::format_zec(prepared.summary.amount),
             openpgp_wallet_core::zcash::format_zec(prepared.summary.fee),
@@ -580,7 +580,7 @@ pub async fn frost_move_out_prepare(
         crate::shielded_profile(&app, to.trim())?;
         let slot = if old { Slot::Old } else { Slot::Current };
         let prepared = zcash_frost::move_out_prepare(&data_dir(&app)?, net, slot, &to).t_err()?;
-        zcash_frost::check_network_version(net).t_err()?;
+        zcash_frost::check_network_version(&prepared).t_err()?;
         let (amount, fee) = (
             openpgp_wallet_core::zcash::format_zec(prepared.summary.amount),
             openpgp_wallet_core::zcash::format_zec(prepared.summary.fee),
@@ -916,7 +916,7 @@ pub async fn frost_send_prepare(
             .map_err(|_| lang("montant hors limites", "amount out of range").to_string())?;
         let prepared =
             zcash_frost::send_prepare(&data_dir(&app)?, net, &to, units, memo.as_deref()).t_err()?;
-        zcash_frost::check_network_version(net).t_err()?;
+        zcash_frost::check_network_version(&prepared).t_err()?;
         let (amount, fee) = (
             openpgp_wallet_core::zcash::format_zec(prepared.summary.amount),
             openpgp_wallet_core::zcash::format_zec(prepared.summary.fee),

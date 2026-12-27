@@ -131,7 +131,7 @@ fn main() -> Result<()> {
             if let Some(left) = prepared.remaining {
                 println!("  left for the next move-out: {} notes, {} zat", left.notes, left.amount);
             }
-            zcash_frost::check_network_version(net)?;
+            zcash_frost::check_network_version(&prepared)?;
             let seed = seed(&dir)?;
             let unlock = SeatUnlock { seed: &seed, password: EXAMPLE_PASSWORD };
             let (pending, payload, report) = zcash_frost::send_request(&dir, &prepared, &unlock)?;

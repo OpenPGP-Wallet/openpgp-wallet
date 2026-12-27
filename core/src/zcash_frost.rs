@@ -56,7 +56,9 @@ use zcash_client_backend::zip321::{Payment, TransactionRequest};
 use zcash_client_sqlite::{util::SystemClock, wallet::init::init_wallet_db, AccountUuid, WalletDb};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::builder::BundlePadding;
-use zcash_protocol::consensus::{BlockHeight, Network, NetworkType, NetworkUpgrade, Parameters};
+use zcash_protocol::consensus::{
+    BlockHeight, BranchId, Network, NetworkType, NetworkUpgrade, Parameters,
+};
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::ShieldedPool;
@@ -809,11 +811,17 @@ async fn client(net: Net) -> Result<CompactTxStreamerClient<tonic::transport::Ch
     Err(last)
 }
 
-/// Refuses a transfer the network would refuse, because it now uses a version this
-/// software does not know (as `zcash::next_block` does for the other sends). To call
-/// before the user confirms: the session with the co-signer would be for nothing, and
-/// the notes would stay locked until the transfer expires.
-pub fn check_network_version(net: Net) -> Result<()> {
+/// Refuses a transfer the network would refuse: its next block follows a version this
+/// software does not know, or another one than the transfer was prepared for (as for the
+/// other shielded sends). To call before the user confirms: the session with the co-signer
+/// would be for nothing, and the notes would stay locked until the transfer expires.
+pub fn check_network_version(prepared: &PreparedSend) -> Result<()> {
+    let pczt = pczt::Pczt::parse(&prepared.pczt).map_err(|e| anyhow!("PCZT : {e:?}"))?;
+    crate::zcash::check_prepared(branch_of(&pczt)?, next_branch(prepared.net)?)
+}
+
+/// Consensus branch of the next block of `net`, if this version knows it.
+fn next_branch(net: Net) -> Result<BranchId> {
     let info = runtime()?
         .block_on(async {
             let mut request = tonic::Request::new(Empty {});
@@ -825,13 +833,18 @@ pub fn check_network_version(net: Net) -> Result<()> {
                 .map_err(|e| anyhow!("version du réseau Zcash illisible : {}", e.message()))
         })?
         .into_inner();
-    let height = u32::try_from(info.block_height).context("hauteur hors limites")?;
-    crate::zcash::branch_on(
-        &net.params(),
-        crate::zcash::height_after(height)?,
-        crate::zcash::parse_branch(&info.consensus_branch_id)?,
+    let chain = crate::zcash::ChainInfo::announced(
+        info.block_height,
+        &info.consensus_branch_id,
+        info.upgrade_height,
     )?;
-    Ok(())
+    Ok(chain.next_block(&net.params())?.1)
+}
+
+/// The consensus branch a PCZT commits to.
+fn branch_of(pczt: &pczt::Pczt) -> Result<BranchId> {
+    BranchId::try_from(*pczt.global().consensus_branch_id())
+        .map_err(|_| anyhow!("PCZT : branche de consensus inconnue"))
 }
 
 /// The account birthday for a new FROST account on `net`: the tree state just
@@ -2043,9 +2056,7 @@ pub fn send_sign(data_dir: &Path, pending: PendingSignature, reply: &Reply) -> R
 /// Orchard-protocol proofs for the Ironwood bundle, with the circuit of the
 /// PCZT's consensus branch.
 fn prove(pczt: pczt::Pczt) -> Result<pczt::Pczt> {
-    let branch =
-        zcash_protocol::consensus::BranchId::try_from(*pczt.global().consensus_branch_id())
-            .map_err(|_| anyhow!("PCZT : branche de consensus inconnue"))?;
+    let branch = branch_of(&pczt)?;
     let mut prover =
         pczt::roles::prover::Prover::new(pczt).map_err(|e| anyhow!("PCZT invalide ({e})"))?;
     if prover.requires_ironwood_proof() || prover.requires_orchard_proof() {
@@ -3373,7 +3384,7 @@ mod tests {
     #[ignore]
     fn real_network_versions_are_known() {
         for net in [Net::Main, Net::Test] {
-            check_network_version(net).unwrap();
+            println!("{:08x}", u32::from(next_branch(net).unwrap()));
         }
     }
 
@@ -3386,6 +3397,9 @@ mod tests {
         let all = move_out_prepare(&dir, Net::Main, Slot::Current, &ordinary_address()).unwrap();
         assert_eq!((all.summary.amount, all.summary.fee), (57_500, 4_000));
         assert_eq!(all.remaining, None);
+        // What the version check compares with the network's next block.
+        let pczt = pczt::Pczt::parse(&all.pczt).unwrap();
+        assert_eq!(branch_of(&pczt).unwrap(), BranchId::Nu8);
         assert_eq!(approve(&dir, &all, &cosigner).spends, 4);
         let _ = std::fs::remove_dir_all(&dir);
     }
