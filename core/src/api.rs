@@ -3714,8 +3714,8 @@ pub fn send_cow_eth_flow(
 /// Bridges that keep the recipient off-chain when the destination is not an EVM
 /// network (recorded on 2026-10-02: the contract's event only carries a marker):
 /// excluded upfront from an EVM network, otherwise every quote would fail
-/// verification. To an EVM network, the recipient is in `BridgeData`, so they stay
-/// allowed.
+/// verification. To an EVM network, the contract at least declares the recipient
+/// (`lifi::forces_receiver` tells more), so they stay allowed.
 const LIFI_HIDDEN_RECEIVER_BRIDGES: [&str; 1] = ["relaydepository"];
 /// Gas cap for a LI.FI call (a bridge with a prior swap: ~550,000 measured in
 /// simulation on Ethereum). Glamsterdam adds 47% to 86% to the routes measured on
@@ -3756,8 +3756,49 @@ fn lifi_initial_deny(from_network: &str, to_network: &str) -> Vec<String> {
     }
 }
 
+/// LI.FI quote for a new swap. From an EVM network, first among the bridges whose
+/// contract forces the recipient (`lifi::CHECKED_BRIDGES`; on the 11 pairs measured on
+/// 2026-12-27, at most about 2% dearer than LI.FI's first choice); if LI.FI has
+/// nothing there, among all the others but `deny`.
+#[allow(clippy::too_many_arguments)]
+fn lifi_new_quote(
+    from_network: &'static str,
+    from: &lifi::LifiToken,
+    to_network: &'static str,
+    to: &lifi::LifiToken,
+    units: u128,
+    from_address: &str,
+    to_address: &str,
+    deny: &[String],
+) -> Result<lifi::LifiQuote> {
+    let ask = |deny: &[String], allow: &[&str]| {
+        lifi::quote(
+            from_network,
+            from,
+            to_network,
+            to,
+            units,
+            from_address,
+            to_address,
+            deny,
+            allow,
+        )
+    };
+    if lifi::diamond(from_network).is_some() && to_network != "btc_mainnet" {
+        let checked: Vec<&str> = lifi::CHECKED_BRIDGES
+            .into_iter()
+            .filter(|bridge| deny.iter().all(|d| d != bridge))
+            .collect();
+        match ask(&[], &checked) {
+            Err(e) if e.is::<lifi::Refused>() => {}
+            answer => return answer,
+        }
+    }
+    ask(deny, &[])
+}
+
 /// LI.FI quote for the preview (without verifying the transaction, which happens at
-/// confirmation): the same bridges excluded as for the send.
+/// confirmation): the same bridges as for the send.
 #[allow(clippy::too_many_arguments)]
 pub fn get_lifi_quote(
     from_network: &'static str,
@@ -3770,7 +3811,7 @@ pub fn get_lifi_quote(
 ) -> Result<lifi::LifiQuote> {
     lifi::Receiver::parse(to_network, to_address)?;
     let units = tokens::parse_amount(amount, from.decimals)?;
-    lifi::quote(
+    lifi_new_quote(
         from_network,
         from,
         to_network,
@@ -3779,15 +3820,14 @@ pub fn get_lifi_quote(
         from_address,
         to_address,
         &lifi_initial_deny(from_network, to_network),
-        None,
     )
 }
 
 /// Verifies the transaction of a LI.FI quote before signing (see
-/// `core/src/lifi.rs`). `Some(true)`: recipient verified; `Some(false)`: effects
-/// verified but the recipient is handled off-chain by the bridge (Solana source,
-/// stated in the confirmation dialog); `None`: a bridge that hides the recipient
-/// from an EVM network, to be excluded.
+/// `core/src/lifi.rs`). `Some(true)`: recipient verified; `Some(false)`: what leaves
+/// the wallet is verified, but only the bridge decides who receives (always from
+/// Solana and Bitcoin, stated in the confirmation dialog); `None`: a bridge that does
+/// not even declare the recipient from an EVM network, to be excluded.
 fn verify_lifi_quote(quote: &lifi::LifiQuote, receiver: &lifi::Receiver) -> Result<Option<bool>> {
     match &quote.tx {
         lifi::LifiTx::Evm { to, data, value } => {
@@ -3807,9 +3847,10 @@ fn verify_lifi_quote(quote: &lifi::LifiQuote, receiver: &lifi::Receiver) -> Resu
                 receiver,
                 integrator: lifi::INTEGRATOR,
             };
+            let forced = lifi::forces_receiver(data, &expected)?;
             if !lifi::simulates(quote.from_network) {
                 lifi::verify_static(data, &expected)?;
-                return Ok(Some(true));
+                return Ok(Some(forced));
             }
             let diamond = derivation::format_address(to);
             let approve = sell_token.map(|_| erc20_approve_data(to, quote.from_amount));
@@ -3830,7 +3871,7 @@ fn verify_lifi_quote(quote: &lifi::LifiQuote, receiver: &lifi::Receiver) -> Resu
             });
             let simulated = eth_rpc::EthRpc::new(network.rpc).simulate_v1(&calls)?;
             Ok(match lifi::verify_simulation(&simulated, &expected)? {
-                lifi::Verification::Verified => Some(true),
+                lifi::Verification::Declared => Some(forced),
                 lifi::Verification::ReceiverHidden { .. } => None,
             })
         }
@@ -3946,7 +3987,7 @@ fn lifi_solana_limits(owner: [u8; 32], quote: &lifi::LifiQuote) -> Result<SwapEf
 /// A LI.FI quote whose transaction passed verification: a new quote without the
 /// offending bridge while the recipient is hidden (at most
 /// `lifi::MAX_ROUTE_ATTEMPTS` times). Returns the quote and whether the recipient
-/// was verified.
+/// was verified, or is the bridge's word.
 #[allow(clippy::too_many_arguments)]
 pub fn lifi_verified_quote(
     from_network: &'static str,
@@ -3962,7 +4003,7 @@ pub fn lifi_verified_quote(
     ensure_lifi_balance(from_network, from, units, from_address)?;
     let mut deny = lifi_initial_deny(from_network, to_network);
     for _ in 0..lifi::MAX_ROUTE_ATTEMPTS {
-        let quote = lifi::quote(
+        let quote = lifi_new_quote(
             from_network,
             from,
             to_network,
@@ -3971,7 +4012,6 @@ pub fn lifi_verified_quote(
             from_address,
             to_address,
             &deny,
-            None,
         )?;
         match verify_lifi_quote(&quote, &receiver)? {
             Some(verified) => return Ok((quote, verified)),
@@ -4051,7 +4091,7 @@ pub fn refresh_lifi_quote_matching(
         &shown.from_address,
         &shown.to_address,
         &[],
-        Some(&shown.tool),
+        &[&shown.tool],
     )?;
     anyhow::ensure!(
         quote.tool == shown.tool,

@@ -10106,10 +10106,32 @@ fn lifi_duration(secs: u64) -> String {
     lang(&format!("≈ {minutes} min"), &format!("≈ {minutes} min")).to_string()
 }
 
+/// What the app knows of the arrival address of a LI.FI swap: forced by LI.FI's
+/// contract (read in a simulation, or in the transaction where the nodes do not
+/// simulate), or left to the bridge.
+fn lifi_receiver_line(verified: bool, simulated: bool, bridge: &str) -> String {
+    match (verified, simulated) {
+        (true, true) => lang(
+            "(adresse vérifiée par l'app dans une simulation de la transaction — vérifiez qu'il s'agit bien de la vôtre)",
+            "(address checked by the app in a simulation of the transaction — verify this is really yours)",
+        )
+        .to_string(),
+        (true, false) => lang(
+            "(adresse vérifiée par l'app dans la transaction elle-même — vérifiez qu'il s'agit bien de la vôtre)",
+            "(address checked by the app in the transaction itself — verify this is really yours)",
+        )
+        .to_string(),
+        (false, _) => lang(
+            &format!("⚠ Seul le pont {bridge} décide où les fonds arrivent : l'app a vérifié ce qui quitte votre portefeuille, mais ne peut pas vérifier l'adresse d'arrivée."),
+            &format!("⚠ Only the {bridge} bridge decides where the funds arrive: the app checked what leaves your wallet, but cannot verify the arrival address."),
+        )
+        .to_string(),
+    }
+}
+
 /// Native confirmation of a LI.FI swap: bridge, amounts, destination address and
-/// how well that address was verified (checked in the simulation, or handled
-/// off-chain by the bridge from Solana), fees, transactions; text built solely from
-/// the quote verified on the Rust side.
+/// what the app knows of it (`lifi_receiver_line`), fees, transactions; text built
+/// solely from the quote verified on the Rust side.
 #[allow(clippy::too_many_arguments)]
 fn confirm_lifi_swap_native(
     app: &tauri::AppHandle,
@@ -10121,25 +10143,15 @@ fn confirm_lifi_swap_native(
     bridge: &str,
     duration: &str,
     destination: &str,
-    receiver_verified: bool,
+    receiver_line: &str,
     fee_lines: &str,
 ) -> bool {
     let from_label = dialog_label(from_label);
     let message = if UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
-        let receiver_line = if receiver_verified {
-            "(address checked by the app in a simulation of the transaction — verify this is really yours)".to_string()
-        } else {
-            format!("⚠ This address is handled off-chain by the {bridge} bridge: the app checked what leaves your wallet, but cannot verify the arrival address.")
-        };
         format!(
             "Swap via LI.FI (external aggregator, not audited by this app)\n\nFrom profile: {from_label}\nRoute: {route}\nSending: {sell_line}\nBridge chosen by LI.FI: {bridge} (estimated time {duration})\nExpected to receive: ~{expected_out}\nMinimum announced by LI.FI: {min_out} (guaranteed by the bridge, not verifiable by this app)\nFunds will arrive at: {destination}\n{receiver_line}\n{fee_lines}\nIncludes a 0.80% affiliate fee, plus LI.FI's and the bridge's own fees.\nThis is irreversible.\n\nConfirm this swap?"
         )
     } else {
-        let receiver_line = if receiver_verified {
-            "(adresse vérifiée par l'app dans une simulation de la transaction — vérifiez qu'il s'agit bien de la vôtre)".to_string()
-        } else {
-            format!("⚠ Cette adresse est gérée hors chaîne par le pont {bridge} : l'app a vérifié ce qui quitte votre portefeuille, mais ne peut pas vérifier l'adresse d'arrivée.")
-        };
         format!(
             "Échange via LI.FI (agrégateur externe, non audité par cette app)\n\nDepuis le profil : {from_label}\nTrajet : {route}\nEnvoi : {sell_line}\nPont choisi par LI.FI : {bridge} (durée estimée {duration})\nRéception attendue : ~{expected_out}\nMinimum annoncé par LI.FI : {min_out} (garanti par le pont, non vérifiable par cette app)\nLes fonds arriveront sur : {destination}\n{receiver_line}\n{fee_lines}\nInclut 0,80 % de frais d'affiliation, plus les frais de LI.FI et du pont.\nC'est irréversible.\n\nConfirmer cet échange ?"
         )
@@ -10251,7 +10263,11 @@ async fn lifi_swap_transaction(
             &quote.tool_name,
             &lifi_duration(quote.duration_secs),
             &quote.to_address,
-            receiver_verified,
+            &lifi_receiver_line(
+                receiver_verified,
+                openpgp_wallet_core::lifi::simulates(from_net),
+                &quote.tool_name,
+            ),
             &fee_lines,
         ) {
             return Err(translate_error("Échange annulé (confirmation refusée)."));

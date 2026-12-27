@@ -227,16 +227,14 @@ fn quote(protocol: Protocol, from: SwapAsset, to: SwapAsset, amount: &str) -> Re
                 "btc_mainnet" => BTC_FUNDED,
                 _ => EVM_FUNDED,
             };
-            let q = lifi::quote(
+            let q = get_lifi_quote(
                 from.network,
                 &f,
                 to.network,
                 &t,
-                units(from, amount),
+                amount,
                 sender,
                 &destination(to.network),
-                &lifi_initial_deny(from.network, to.network),
-                None,
             )?;
             Ok((q.to_amount, t.decimals))
         }
