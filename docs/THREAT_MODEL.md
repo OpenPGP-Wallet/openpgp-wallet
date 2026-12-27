@@ -74,7 +74,10 @@ code that implements it.
   (`api::enforce_unlock_lockout`).
 - **Changing the wallet on the device** (reset, restore): state tied to the old seed (shielded Zcash database,
   Monero state, recipients already paid) is deleted, and at unlock, Zcash accounts with another seed
-  fingerprint and Monero state for another key are set aside before anything is displayed.
+  fingerprint and Monero state for another key are set aside before anything is displayed. The files of a FROST
+  account stay: the backup kit does not hold them, and the account can still be emptied if the same wallet comes
+  back with the same password. Its viewing key stays with them, in the clear. For a Mainnet account, the window
+  that confirms the reset or the restore says to empty it first.
 - **2-of-3 Shamir kit**: a single share reveals nothing; each share has its own passphrase. A USB drive written
   by the app holds the share with its key and its passphrase, so a stolen drive is protected by the threshold
   alone. The app refuses to add a second share of the same kit to a drive, unless the user chooses, after a
@@ -90,6 +93,9 @@ code that implements it.
 - *Residual risk*: a wallet from 2.20.2 or older that is only opened with Windows Hello keeps its OpenPGP
   vault until the password is typed once. The conversion needs the password, which a Windows Hello unlock
   never sees; any send asks for it.
+- *Residual risk*: the reverse case. If Windows Hello was enabled in 2.20.2 or older and only the password is
+  typed, an OpenPGP vault stays for Windows Hello (`device_vault_biometric.asc`), next to the public key it is
+  encrypted for. Using Windows Hello once converts it; disabling Windows Hello deletes it.
 - *Residual risk*: a copy of a vault from 2.20.2 or older made before its conversion (a disk image, a backup
   of the data folder) remains an OpenPGP message for the device key; an update cannot change a file it does
   not hold.
@@ -142,16 +148,23 @@ code that implements it.
 - **Transactions built and signed locally** from checked fields: EVM chain ID set by the app, `pending` nonce,
   gas price shown and then signed as is, fee caps (Monero: 400,000 piconeros per unit of weight; Zcash: ZIP-317
   fees never higher than those shown).
-- **Network version guard**: Zcash (consensus branch compared with the server), Monero (hard fork 16
-  expected); a send is refused if the network has moved beyond what the library knows.
+- **Network version guard**: Zcash (transparent, shielded and FROST sends: consensus branch compared with the
+  server), Monero (hard fork 16 expected); a send is refused if the network has moved beyond what the library
+  knows.
 - **Swaps**:
   - THORChain/Maya: memo reread and checked (asset, destination address is the user's own, minimum output,
     affiliate name only if verified on the network) before signing (`thorchain_rpc::verify_memo`);
-  - LI.FI: from an EVM network, only routes whose recipient can be verified are kept (in a simulation; on
-    Avalanche, read from the call data). From Solana and Bitcoin, the app checks what leaves the wallet (Solana:
-    the effects are simulated; Bitcoin: the transaction is checked output by output: the user's funds only, a
-    single deposit, change returned to the user, bounded fees), but it cannot check the arrival address, which
-    the bridge handles off-chain: the confirmation dialog says so (`lifi.rs`);
+  - LI.FI: from an EVM network, a simulation shows that only the token sold leaves the wallet, for the exact
+    amount, and that LI.FI's contract declares the recipient shown (on Avalanche, whose nodes do not simulate,
+    this is read from the call data). Declaring is not enough: with many bridges the contract hands the funds to
+    another field of the call and never compares the two. The app therefore asks first for the bridges whose
+    contract functions do force the recipient, and recognizes those functions in the transaction itself, the
+    address paid back in case of failure included (`lifi::forces_receiver`). With any other bridge, and always
+    from Solana and Bitcoin, the app checks what leaves the wallet (Solana: the effects are simulated; Bitcoin:
+    the transaction is checked output by output: the user's funds only, a single deposit, change returned to the
+    user, bounded fees) but cannot check the arrival address: the confirmation dialog says so (`lifi.rs`).
+    Residual risk: LI.FI builds the transaction, so a dishonest answer could keep part of the amount in the fees
+    and swaps that come before the bridge; the amount received, minimum included, is LI.FI's word;
   - CoW, Jupiter: order and transaction reread before signing (`cow.rs`, `jupiter_rpc.rs`);
   - SwapKit (NEAR Intents, Chainflip): the deposit opened by SwapKit is confirmed by the provider's official
     API, independent of SwapKit (deposit address, cryptos, amount, delivery and refund to the user's
@@ -228,8 +241,10 @@ code that implements it.
   (`tezos.rs`).
 - *Residual risks*: a malicious node can show false balances or a false history (light wallet); a malicious
   Monero or Zcash node can weaken a send's privacy; public nodes see the IP address and the addresses queried;
-  an aggregator can offer a bad rate (the minimum output shown bounds the loss, without guaranteeing the best
-  price).
+  an aggregator can offer a bad rate. The minimum output shown bounds the loss where it is part of what is
+  signed or simulated (THORChain, Maya, CoW, Jupiter, MoonPay Trade within one EVM network), without
+  guaranteeing the best price; elsewhere (LI.FI, SwapKit, MoonPay Trade to another network) it is the
+  provider's word.
 
 ### 5.4 Third-party applications through WalletConnect (A4)
 - Requests prepared on the Rust side (`dapp_requests::prepare`): supported methods and networks only. Known EVM

@@ -5,6 +5,55 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+### Fixed
+- **LI.FI swaps from an EVM network: the arrival address is no longer said to be checked when only the bridge decides
+  it.** The wallet read that address in what LI.FI's contract announces. For some bridges the contract also makes sure
+  that the funds go there; for many others it only announces it, and the real destination is in a part of the
+  transaction that the wallet did not read. No swap is known to have gone wrong, but a dishonest answer from LI.FI could
+  have sent the funds elsewhere under the words "address checked by the app". The wallet now reads what the bridge is
+  given, including the address paid back when the bridge cannot deliver, and only says "checked" when the contract
+  leaves no choice. Otherwise the confirmation says that only the bridge decides where the funds arrive.
+- These swaps now go first through the bridges whose arrival address can be checked, and through the others when none
+  of the first serves the pair, as towards Bitcoin. Measured on 27 December on 15 pairs, for $20 to $10,000: the amount
+  received is usually the same, and at times 1 to 3% lower than with LI.FI's first choice.
+- **ZEC: a payment refused by the network is no longer shown as sent.** A second payment made from a transparent address
+  before the first one was in a block could use the same funds. The network refused it, and the wallet took that answer
+  for "already received". It now says that an earlier payment still waits for its block. After any other refusal, it
+  says that a server may still try the payment again, and to check the history before starting over.
+- ZEC: a shielded or FROST send is refused before it is confirmed when the network has moved to a version that the app
+  does not know. Transparent sends already had this check. The payment was built for the old version, could only be
+  refused, and its funds stayed locked until it expired. Zcash's next upgrade is targeted for January 2027.
+- ZEC: after a network upgrade, one transaction that the app cannot read no longer hides the whole history of a
+  transparent address. The others are listed, and a line says how many are missing.
+- **XRP and NEAR: a payment is no longer called "refused" when it may still go through.** An XRP node keeps some of the
+  payments it cannot apply at once and tries them again, and NEAR's nodes answer "timeout" for a payment they did pass
+  on. Starting over could have paid twice. The wallet now says that the payment may have been sent, with its identifier
+  to check first. A server that answers "timeout" is read the same way on Bitcoin, Dogecoin, TRON, Cardano, Stellar,
+  Stacks and Tezos, and so is a Bitcoin or TRON payment that a second server refuses after the first one went silent.
+- EVM networks: a payment that the node already has is shown as sent whatever the words of the node. Those of Besu, one
+  of Ethereum's node programs, were taken for a refusal.
+- **Restoring over a wallet: if the new vault cannot be written (full disk, file held by an antivirus), the wallet that
+  was there still opens.** Its device secret was already replaced at that point, so the old wallet could no longer be
+  opened and the restore had to be started again. The new vault is also read back from the disk before it takes the
+  place of the old one.
+- A wallet created by 2.20.2 or older in the same folder, next to one already converted by a newer version, is no longer
+  deleted at the next unlock.
+- FROST tab: each account is synced and shown on its own. An account that cannot be read used to hide the others and
+  could not be removed; it now has its card, with the reason and what can still be done. It no longer blocks the sends
+  of the ordinary ZEC account either.
+- FROST tab, on Mainnet: the old account of a recovery is now emptied straight to the ZEC account. It could only be
+  emptied into the new FROST account, which then had to be emptied too, and nothing in the app could move it any more
+  once that one was removed.
+- FROST tab: when an account cannot be removed because one of its files is in use, everything goes back in place. When
+  the network could not be read just before, the removal window says that the account may hold more than it shows.
+- Deleting or replacing a wallet that has a Mainnet FROST account: the window now says that the backup kit does not
+  contain that account, and to empty it first.
+- Message tab: its introduction said that PGP also protects the wallet. Since 2.21.0, it encrypts the backup kit; the
+  vault on this computer no longer uses it.
+- **English: every error message now has an English version.** About six hundred of them were still in French, among
+  them reasons why the wallet refuses to sign. The reason why a site cannot be connected through WalletConnect is
+  translated too.
+
 ## [2.22.1] - 2026-12-26
 
 ### Fixed
