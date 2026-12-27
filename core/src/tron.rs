@@ -697,12 +697,17 @@ pub fn send_trx(key: &SigningKey, to: &Address, amount: u64) -> Result<String> {
 /// Broadcasts (moving to the next node if one does not answer). Without a clear
 /// answer from any of them, it is "maybe sent" (see `wallet_flow::maybe_sent`);
 /// already received (`DUP_TRANSACTION_ERROR`, by a previous node that never
-/// answered): the same transaction, already sent. Never "refused".
+/// answered): the same transaction, already sent. Never "refused": a refusal that comes
+/// after such a node is uncertain too.
 pub fn broadcast(signed: &Signed) -> Result<String> {
+    broadcast_to(&NODES, signed)
+}
+
+fn broadcast_to(nodes: &[&str], signed: &Signed) -> Result<String> {
     let body = json!({ "transaction": hex::encode(&signed.bytes) });
     let mut uncertain = false;
     let mut last = anyhow!("nœud Tron injoignable");
-    for node in NODES {
+    for node in nodes {
         let reply: Value = match client()
             .post(format!("{node}/wallet/broadcasthex"))
             .json(&body)
@@ -739,7 +744,10 @@ pub fn broadcast(signed: &Signed) -> Result<String> {
             );
             continue;
         }
-        return broadcast_outcome(&reply, &signed.txid);
+        match broadcast_outcome(&reply, &signed.txid) {
+            Err(_) if uncertain => break,
+            outcome => return outcome,
+        }
     }
     Err(if uncertain {
         crate::wallet_flow::maybe_sent(&signed.txid)
@@ -847,6 +855,49 @@ mod tests {
 
     /// Already received by a previous node: the same one, already sent; a clear
     /// refusal: refused.
+    #[test]
+    fn a_refusal_after_a_silent_node_is_uncertain() {
+        use crate::btc_rpc::tests::local_server;
+        const REFUSED: &str = r#"{"code":"CONTRACT_VALIDATE_ERROR","txid":"ab","message":"Validate TransferContract error, balance is not sufficient."}"#;
+        let signed = Signed {
+            bytes: vec![1],
+            txid: "ab".into(),
+        };
+        let send = |first: (&'static str, &'static str)| {
+            let nodes = [
+                local_server(first.0, first.1).0,
+                local_server("200 OK", REFUSED).0,
+            ];
+            broadcast_to(&nodes, &signed).unwrap_err().to_string()
+        };
+        // The first node broke off after receiving the transaction, or its answer cannot be
+        // read: the second one may only refuse because it is already done.
+        for unclear in [
+            ("502 Bad Gateway", ""),
+            ("408 Request Timeout", ""),
+            ("200 OK", "<html>"),
+        ] {
+            let error = send(unclear);
+            assert_eq!(
+                error,
+                crate::wallet_flow::maybe_sent("ab").to_string(),
+                "{unclear:?}"
+            );
+        }
+        // What must not change: a node that did not take the request leaves the refusal as is.
+        for busy in [
+            ("503 Service Unavailable", ""),
+            ("429 Too Many Requests", ""),
+            ("200 OK", r#"{"Error":"rate exceeded"}"#),
+        ] {
+            let error = send(busy);
+            assert!(
+                error.contains("balance is not sufficient"),
+                "{busy:?}: {error}"
+            );
+        }
+    }
+
     #[test]
     fn a_duplicate_broadcast_counts_as_sent() {
         assert_eq!(

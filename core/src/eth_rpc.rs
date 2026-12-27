@@ -349,11 +349,7 @@ impl EthRpc {
             .json_limited()
             .map_err(|_| crate::wallet_flow::maybe_sent(&hash))?;
         if let Some(err) = resp.get("error") {
-            if err
-                .to_string()
-                .to_ascii_lowercase()
-                .contains("already known")
-            {
+            if already_known(err) {
                 return Ok(hash);
             }
             return Err(anyhow!("erreur RPC eth_sendRawTransaction : {err}"));
@@ -365,9 +361,42 @@ impl EthRpc {
     }
 }
 
+/// Error of a node that already has this very transaction, received from another one:
+/// "already known" (geth, reth, Erigon, Nethermind) or "Known transaction" (Besu).
+fn already_known(error: &Value) -> bool {
+    let error = error.to_string().to_ascii_lowercase();
+    error.contains("already known") || error.contains("\"known transaction\"")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same transaction, already there: sent. A type the node does not know, or a
+    /// nonce already used, is a refusal.
+    #[test]
+    fn a_transaction_the_node_already_has_counts_as_sent() {
+        let send = |answer: &'static str| {
+            let (node, _) = crate::btc_rpc::tests::local_server("200 OK", answer);
+            EthRpc::new(node).send_raw_transaction(&[1])
+        };
+        for known in [
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"already known"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Known transaction"}}"#,
+        ] {
+            assert!(send(known).unwrap().starts_with("0x"), "{known}");
+        }
+        for refused in [
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"nonce too low"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"unknown transaction type"}}"#,
+        ] {
+            let error = send(refused).unwrap_err().to_string();
+            assert!(
+                error.starts_with("erreur RPC eth_sendRawTransaction"),
+                "{error}"
+            );
+        }
+    }
 
     const TOKEN: [u8; 20] = [0x11; 20];
 

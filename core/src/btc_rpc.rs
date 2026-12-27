@@ -378,6 +378,11 @@ impl EsploraClient {
                     if body.contains("already") {
                         return Ok(txid);
                     }
+                    // A server asked before this one may have relayed it: its refusal proves
+                    // nothing.
+                    if uncertain {
+                        break;
+                    }
                     return Err(anyhow!("échec de diffusion de la transaction : {body}"));
                 }
                 Err(e) => uncertain |= !crate::wallet_flow::nothing_sent(&e),
@@ -499,6 +504,32 @@ pub(crate) mod tests {
         let client = EsploraClient::with_mirrors(vec![busy, knowing]);
         let raw = hex::decode(REAL_SEGWIT_TX).unwrap();
         assert_eq!(client.broadcast(&raw).unwrap(), REAL_SEGWIT_TXID);
+    }
+
+    /// The first server breaks off after receiving the transaction, the second one refuses
+    /// it (its own fee floor, or outputs that the first one saw spent): maybe sent. A
+    /// server that did not take the request changes nothing: a refusal is a refusal.
+    #[test]
+    fn a_refusal_after_a_silent_server_is_uncertain() {
+        let raw = hex::decode(REAL_SEGWIT_TX).unwrap();
+        let send = |first: &'static str| {
+            let (first, _) = local_server(first, "");
+            let (refusing, _) = local_server("400 Bad Request", "min relay fee not met");
+            let client = EsploraClient::with_mirrors(vec![first, refusing]);
+            client.broadcast(&raw).unwrap_err().to_string()
+        };
+        for unclear in ["502 Bad Gateway", "408 Request Timeout"] {
+            let error = send(unclear);
+            assert_eq!(
+                error,
+                crate::wallet_flow::maybe_sent(REAL_SEGWIT_TXID).to_string(),
+                "{unclear}"
+            );
+        }
+        for busy in ["503 Service Unavailable", "429 Too Many Requests"] {
+            let error = send(busy);
+            assert!(error.contains("min relay fee not met"), "{busy}: {error}");
+        }
     }
 
     /// A real segwit transaction (block from 2026-10-05): txid recomputed here.
