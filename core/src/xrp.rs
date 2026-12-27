@@ -52,15 +52,26 @@ const MAX_FEE_DROPS: u64 = 1_000;
 /// Validity of a transaction: 20 ledgers (about 1 min) after the last validated
 /// one.
 const LEDGER_MARGIN: u32 = 20;
-/// Node errors that say nothing about the account or the transaction.
-const TRANSIENT_ERRORS: [&str; 6] = [
+/// Node errors that say nothing about the account or the transaction: overloaded, not up to
+/// date, or (`connectionError`) a relaying server that reaches none of its nodes. The node
+/// that says so took nothing.
+const TRANSIENT_ERRORS: [&str; 9] = [
     "tooBusy",
     "slowDown",
     "noNetwork",
     "noCurrent",
     "noClosed",
+    "notSynced",
     "amendmentBlocked",
+    "unlBlocked",
+    "connectionError",
 ];
+/// s1 and s2.ripple.com run Clio, which passes on to a node of its own what it does not
+/// answer itself, payments included. With these errors the exchange broke off on the way:
+/// the node may have taken the payment.
+const RELAY_ERRORS: [&str; 3] = ["requestError", "timeout", "invalidResponse"];
+/// The node could not read the payment, or its signature is wrong: refused.
+const REFUSED_ERRORS: [&str; 2] = ["invalidTransaction", "invalidParams"];
 /// "Destination tag required" account flag.
 const LSF_REQUIRE_DEST_TAG: u64 = 0x0002_0000;
 /// "Deposit-authorized only" account flag (DepositAuth).
@@ -92,10 +103,10 @@ fn rpc(net: &Network, method: &str, params: Value) -> Result<Value> {
                 .json_limited()
                 .context("réponse du nœud XRP illisible")?;
             let result = value["result"].clone();
-            // Node overloaded or not up to date: try the next one.
+            // Node overloaded, not up to date or cut off from the network: try the next one.
             if let Some(error) = result["error"]
                 .as_str()
-                .filter(|e| TRANSIENT_ERRORS.contains(e))
+                .filter(|e| TRANSIENT_ERRORS.contains(e) || RELAY_ERRORS.contains(e))
             {
                 bail!("nœud XRP : réponse {error}");
             }
@@ -240,6 +251,9 @@ pub struct Signed {
     pub blob: Vec<u8>,
     /// Identifier: SHA-512Half("TXN\0" ‖ signed transaction), in upper case.
     pub hash: String,
+    /// Account that pays, and the sequence this payment uses.
+    account: String,
+    sequence: u32,
 }
 
 pub fn sign(payment: &Payment, key: &SigningKey) -> Result<Signed> {
@@ -250,7 +264,12 @@ pub fn sign(payment: &Payment, key: &SigningKey) -> Result<Signed> {
     let der = signature.to_der();
     let blob = payment.serialize(Some(der.as_bytes()));
     let hash = hex::encode_upper(sha512_half(&[b"TXN\0".as_slice(), &blob].concat()));
-    Ok(Signed { blob, hash })
+    Ok(Signed {
+        blob,
+        hash,
+        account: encode_address(&payment.account),
+        sequence: payment.sequence,
+    })
 }
 
 // --- Account and network --------------------------------------------------------
@@ -515,19 +534,19 @@ pub fn send_xrp(
 
 /// Broadcasts (moving to the next node if one does not answer). Without a clear
 /// answer from any of them, it is "maybe sent" (see `wallet_flow::maybe_sent`);
-/// already received (`tefALREADY`, or a sequence consumed by THIS transaction): the
-/// same transaction, already sent. Never "refused": sending again would take the
-/// next sequence and pay twice.
+/// already received (`tefALREADY`, or a sequence that THIS transaction used in a validated
+/// ledger): the same transaction, already sent. Never "refused": sending again would take
+/// the next sequence and pay twice.
 pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
     let body =
         json!({ "method": "submit", "params": [{ "tx_blob": hex::encode_upper(&signed.blob) }] });
     let mut uncertain = false;
     let mut last = anyhow!("nœud XRP injoignable");
     for &node in net.nodes {
-        let result = match client().post(node).json(&body).send() {
+        let answer = match client().post(node).json(&body).send() {
             Ok(response) if response.status().is_success() => {
                 match response.json_limited::<Value>() {
-                    Ok(value) => value["result"].clone(),
+                    Ok(value) => value,
                     Err(_) => {
                         uncertain = true;
                         continue;
@@ -545,22 +564,25 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
                 continue;
             }
         };
-        // Node overloaded or not up to date: try the next one.
-        if let Some(error) = result["error"]
-            .as_str()
-            .filter(|e| TRANSIENT_ERRORS.contains(e))
-        {
+        let result = &answer["result"];
+        let error = result["error"].as_str().unwrap_or("");
+        // Node overloaded, not up to date or cut off from the network: try the next one.
+        // From a node behind a relaying server (`forwarded`), it may be the second answer:
+        // the server also moves on to its next node when one breaks off, and does not say so.
+        if TRANSIENT_ERRORS.contains(&error) {
+            uncertain |= answer["forwarded"].as_bool() == Some(true);
             last = anyhow!("nœud XRP : réponse {error}");
             continue;
         }
-        let known = || {
-            rpc(net, "tx", json!({ "transaction": signed.hash })).is_ok_and(|tx| {
-                tx["hash"]
-                    .as_str()
-                    .is_some_and(|h| h.eq_ignore_ascii_case(&signed.hash))
-            })
-        };
-        return submit_outcome(&result, &signed.hash, uncertain, known);
+        // Neither a result nor a refusal: a relay that broke off, a node that failed on the
+        // way. The payment may have been taken; the next node may know.
+        if !result["engine_result"].is_string() && !REFUSED_ERRORS.contains(&error) {
+            uncertain = true;
+            continue;
+        }
+        return submit_outcome(result, &signed.hash, uncertain, || {
+            sequence_used_by_it(net, signed)
+        });
     }
     Err(if uncertain {
         crate::wallet_flow::maybe_sent(&signed.hash)
@@ -569,34 +591,68 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
     })
 }
 
+/// Whether the payment itself used its sequence, from the validated transactions of its
+/// account: `Some(false)` when another one did, `None` as long as none of them uses it.
+/// (`tx` does not tell: a node also finds there a payment it has just refused.)
+fn sequence_used_by_it(net: &Network, signed: &Signed) -> Option<bool> {
+    let result = rpc(
+        net,
+        "account_tx",
+        json!({ "account": signed.account, "limit": 50, "ledger_index_min": -1, "ledger_index_max": -1 }),
+    )
+    .ok()?;
+    let user = result["transactions"].as_array()?.iter().find_map(|item| {
+        let tx = &item["tx"];
+        let uses_it = item["validated"].as_bool() == Some(true)
+            && tx["Account"].as_str() == Some(signed.account.as_str())
+            && tx["Sequence"].as_u64() == Some(u64::from(signed.sequence));
+        tx["hash"].as_str().filter(|_| uses_it)
+    })?;
+    Some(user.eq_ignore_ascii_case(&signed.hash))
+}
+
 /// `uncertain`: a node asked before this one may have relayed the payment without
-/// answering clearly.
+/// answering clearly. `used_by_it`: see `sequence_used_by_it`.
 fn submit_outcome(
     result: &Value,
     hash: &str,
     uncertain: bool,
-    known: impl FnOnce() -> bool,
+    used_by_it: impl FnOnce() -> Option<bool>,
 ) -> Result<String> {
     let engine = result["engine_result"].as_str().unwrap_or("");
+    // The sequence is taken, and the node does not say by what: another transaction, or this
+    // very payment, when another node has already passed it on (a relaying server hands it to
+    // its next node when the first one breaks off).
+    let used_by_it = (engine == "tefPAST_SEQ").then(used_by_it).flatten();
     // Accepted (or queued) by the network, or already received.
     if engine == "tesSUCCESS"
         || engine == "terQUEUED"
         || engine == "tefALREADY"
-        || (engine == "tefPAST_SEQ" && known())
+        || used_by_it == Some(true)
     {
         return Ok(hash.to_string());
     }
-    // Neither applied nor refused for good: a node keeps a ter..., tel... or tef... payment
-    // it received directly and tries it again in the next ledgers (before
-    // `LastLedgerSequence`). `accepted` says so: "applied, queued, broadcast, or kept for
-    // later"; false means that the payment cannot succeed. Without that field, the codes
-    // that are kept: ter... (except a missing source account) and tel.... "Maybe sent",
-    // never "refused": sending again would pay twice (33rd and 36th review rounds).
-    let kept = !engine.starts_with("tec")
-        && result["accepted"].as_bool().unwrap_or_else(|| {
-            engine.starts_with("tel") || (engine.starts_with("ter") && engine != "terNO_ACCOUNT")
-        });
-    if kept || uncertain {
+    // "Maybe sent", never "refused", as long as the payment may still go through: sending
+    // again would pay twice (33rd and 36th review rounds).
+    let may_go_through = match engine {
+        // No later ledger can take it once another transaction has used its sequence.
+        "tefPAST_SEQ" => used_by_it.is_none(),
+        // Its last ledger has gone by. The node says `accepted: true` all the same.
+        "tefMAX_LEDGER" => uncertain,
+        // In the ledger, and the payment failed.
+        _ if engine.starts_with("tec") => uncertain,
+        // A node keeps a ter..., tel... or tef... payment it received directly and tries it
+        // again in the next ledgers (before `LastLedgerSequence`). `accepted` says so:
+        // "applied, queued, broadcast, or kept for later"; false means that the payment
+        // cannot succeed. Without that field, the codes that are kept: ter... and tel....
+        _ => {
+            uncertain
+                || result["accepted"]
+                    .as_bool()
+                    .unwrap_or_else(|| engine.starts_with("ter") || engine.starts_with("tel"))
+        }
+    };
+    if may_go_through {
         return Err(crate::wallet_flow::maybe_sent(hash));
     }
     let signed_hash = hash;
@@ -704,34 +760,32 @@ mod tests {
     /// same one, already sent; a sequence taken by another one: refused.
     #[test]
     fn an_already_received_payment_counts_as_sent() {
-        let outcome = |engine: &str, known: bool| {
-            submit_outcome(&json!({ "engine_result": engine }), "AB", false, || known)
+        let outcome = |engine: &str, used_by_it: Option<bool>| {
+            submit_outcome(&json!({ "engine_result": engine }), "AB", false, || {
+                used_by_it
+            })
         };
-        assert!(outcome("tesSUCCESS", false).is_ok());
-        assert!(outcome("tefALREADY", false).is_ok());
-        assert!(outcome("tefPAST_SEQ", true).is_ok());
-        assert!(outcome("tefPAST_SEQ", false)
+        assert!(outcome("tesSUCCESS", None).is_ok());
+        assert!(outcome("tefALREADY", None).is_ok());
+        assert!(outcome("tefPAST_SEQ", Some(true)).is_ok());
+        assert!(outcome("tefPAST_SEQ", Some(false))
             .unwrap_err()
             .to_string()
             .starts_with("transaction XRP refusée"));
-        assert!(outcome("tecUNFUNDED_PAYMENT", false)
+        assert!(outcome("tecUNFUNDED_PAYMENT", None)
             .unwrap_err()
             .to_string()
             .contains("frais du réseau prélevés (identifiant AB)"));
-        // Not applied yet (ter...): maybe sent; missing source account: refused.
-        for engine in ["terPRE_SEQ", "terRETRY", "terINSUF_FEE_B"] {
+        // Not applied yet (ter...): maybe sent.
+        for engine in ["terPRE_SEQ", "terRETRY", "terINSUF_FEE_B", "terNO_ACCOUNT"] {
             assert!(
-                outcome(engine, false)
+                outcome(engine, None)
                     .unwrap_err()
                     .to_string()
                     .contains("peut-être partie"),
                 "{engine}"
             );
         }
-        assert!(outcome("terNO_ACCOUNT", false)
-            .unwrap_err()
-            .to_string()
-            .starts_with("transaction XRP refusée"));
     }
 
     /// The node keeps a payment it could not apply yet and tries it again in the next
@@ -740,7 +794,7 @@ mod tests {
     #[test]
     fn a_payment_the_node_keeps_is_never_reported_as_refused() {
         let outcome = |result: Value, uncertain: bool| {
-            submit_outcome(&result, "AB", uncertain, || false)
+            submit_outcome(&result, "AB", uncertain, || None)
                 .unwrap_err()
                 .to_string()
         };
@@ -766,51 +820,180 @@ mod tests {
             outcome(json!({ "engine_result": "telCAN_NOT_QUEUE_FEE" }), false)
                 .contains("peut-être partie")
         );
-        for engine in ["temBAD_FEE", "tefPAST_SEQ"] {
+        for engine in ["temBAD_FEE", "tefWRONG_PRIOR"] {
             assert!(outcome(json!({ "engine_result": engine }), false)
                 .starts_with("transaction XRP refusée"));
             assert!(outcome(json!({ "engine_result": engine }), true).contains("peut-être partie"));
         }
-        // A failure written in the ledger keeps its own text, whatever `accepted` says.
-        assert!(outcome(
-            json!({ "engine_result": "tecNO_DST", "accepted": true }),
-            false
-        )
-        .contains("frais du réseau prélevés (identifiant AB)"));
+        // No later ledger can take it: refused, although the node says `accepted`, unless a
+        // node that went silent before had taken the payment.
+        let expired = json!({ "engine_result": "tefMAX_LEDGER", "accepted": true });
+        assert!(outcome(expired.clone(), false).starts_with("transaction XRP refusée"));
+        assert!(outcome(expired, true).contains("peut-être partie"));
+        // A failure written in the ledger keeps its own text, whatever `accepted` says. Here
+        // too, another node may have taken the payment before.
+        let failed = json!({ "engine_result": "tecNO_DST", "accepted": true });
+        assert!(
+            outcome(failed.clone(), false).contains("frais du réseau prélevés (identifiant AB)")
+        );
+        assert!(outcome(failed, true).contains("peut-être partie"));
         // A call the node could not read: refused.
         assert!(outcome(json!({ "error": "invalidTransaction" }), false)
             .starts_with("transaction XRP refusée"));
     }
 
-    /// The first node breaks off after receiving the payment, the second one refuses it
-    /// because it already has it: maybe sent. The refusal of the only node that answered
-    /// stays a refusal.
+    /// Payment "AB", which uses the sequence 7 of its account.
+    fn signed_ab() -> Signed {
+        Signed {
+            blob: vec![1],
+            hash: "AB".into(),
+            account: "rUs".into(),
+            sequence: 7,
+        }
+    }
+
+    /// The same sequence, taken by this payment or by another one: the node's answer is the
+    /// same (seen on Testnet on 2026-12-27: `tesSUCCESS` for a payment, `tefPAST_SEQ` for the
+    /// same one handed over again at once). Only a validated ledger tells which, and until
+    /// then the payment is not called refused.
+    #[test]
+    fn a_taken_sequence_is_a_refusal_only_when_another_payment_took_it() {
+        use crate::btc_rpc::tests::local_server;
+        let send = |first: &'static str, transactions: &str| {
+            // The same body serves both calls, `submit` and `account_tx`.
+            let body = format!(
+                r#"{{"result":{{"engine_result":"tefPAST_SEQ","accepted":true,"kept":true,
+                    "status":"success","transactions":{transactions}}}}}"#
+            );
+            let nodes: &'static [&'static str] = Box::leak(Box::new([
+                local_server(first, "").0,
+                local_server("200 OK", Box::leak(body.into_boxed_str())).0,
+            ]));
+            submit(&Network { nodes }, &signed_ab()).map_err(|e| e.to_string())
+        };
+        let used = |account: &str, sequence: u32, hash: &str, validated: bool| {
+            format!(
+                r#"[{{"validated":true,"tx":{{"Account":"rUs","Sequence":6,"hash":"01"}}}},
+                    {{"validated":{validated},"tx":{{"Account":"{account}","Sequence":{sequence},"hash":"{hash}"}}}}]"#
+            )
+        };
+        // The first node could not be asked, or took the payment without a word.
+        for first in ["503 Service Unavailable", "502 Bad Gateway"] {
+            assert_eq!(send(first, &used("rUs", 7, "ab", true)).unwrap(), "AB");
+            let refused = send(first, &used("rUs", 7, "CD", true)).unwrap_err();
+            assert!(refused.starts_with("transaction XRP refusée"), "{refused}");
+            for unknown in [
+                "[]".to_string(),
+                "null".to_string(),
+                used("rUs", 8, "CD", true),
+                used("rThem", 7, "CD", true),
+                used("rUs", 7, "CD", false),
+                used("rUs", 7, "ab", false),
+            ] {
+                let error = send(first, &unknown).unwrap_err();
+                assert!(
+                    error.contains("peut-être partie") && error.contains("AB"),
+                    "{first}, {unknown}: {error}"
+                );
+            }
+        }
+    }
+
+    /// A node that breaks off after receiving the payment makes the refusal of the next one
+    /// uncertain. The refusal of the only node that answered stays a refusal.
     #[test]
     fn a_refusal_after_a_silent_node_is_uncertain() {
         use crate::btc_rpc::tests::local_server;
-        let signed = Signed {
-            blob: vec![1],
-            hash: "AB".into(),
-        };
+        let signed = signed_ab();
         const REFUSED: &str =
-            r#"{"result":{"engine_result":"tefPAST_SEQ","accepted":false,"status":"success"}}"#;
-        let send = |first: &'static str| {
+            r#"{"result":{"engine_result":"temBAD_AMOUNT","accepted":false,"status":"success"}}"#;
+        let send = |status: &'static str, first: &'static str| {
             let nodes: &'static [&'static str] = Box::leak(Box::new([
-                local_server(first, "").0,
+                local_server(status, first).0,
                 local_server("200 OK", REFUSED).0,
             ]));
             submit(&Network { nodes }, &signed).unwrap_err().to_string()
         };
         for unclear in ["502 Bad Gateway", "408 Request Timeout"] {
-            let error = send(unclear);
+            let error = send(unclear, "");
             assert!(error.contains("peut-être partie"), "{unclear}: {error}");
         }
         for busy in ["503 Service Unavailable", "429 Too Many Requests"] {
-            let error = send(busy);
+            let error = send(busy, "");
             assert!(
                 error.starts_with("transaction XRP refusée"),
                 "{busy}: {error}"
             );
+        }
+        // Clio, whose own node broke off after the payment went to it; a node behind Clio, not
+        // always the first one it asked; a node that failed on the way; an answer that says
+        // nothing.
+        for unclear in [
+            r#"{"result":{"error":"tooBusy","status":"error"},"forwarded":true}"#,
+            r#"{"result":{"error":"notSynced","status":"error"},"forwarded":true}"#,
+            r#"{"result":{"error":"timeout","error_message":"Request to xrpld timed out."}}"#,
+            r#"{"result":{"error":"requestError","status":"error"}}"#,
+            r#"{"result":{"error":"invalidResponse","status":"error"}}"#,
+            r#"{"result":{"error":"internalSubmit","error_exception":"x"}}"#,
+            r#"{"result":{"tx_json":{},"status":"success"}}"#,
+            r#"{"error":"x"}"#,
+        ] {
+            let error = send("200 OK", unclear);
+            assert!(error.contains("peut-être partie"), "{unclear}: {error}");
+        }
+        // Nothing was taken: the second node's refusal stays a refusal.
+        for nothing in [
+            r#"{"result":{"error":"connectionError","status":"error"}}"#,
+            r#"{"result":{"error":"tooBusy","status":"error"}}"#,
+            r#"{"result":{"error":"notSynced","status":"error"}}"#,
+        ] {
+            let error = send("200 OK", nothing);
+            assert!(
+                error.starts_with("transaction XRP refusée"),
+                "{nothing}: {error}"
+            );
+        }
+        // A payment the first node cannot read is refused at once.
+        let error = send(
+            "200 OK",
+            r#"{"result":{"error":"invalidTransaction","error_exception":"fails local checks"}}"#,
+        );
+        assert_eq!(error, "transaction XRP refusée : fails local checks");
+    }
+
+    /// The only node there is: the payment may have gone out, or certainly has not.
+    #[test]
+    fn the_only_node_breaks_off() {
+        use crate::btc_rpc::tests::local_server;
+        let send = |body: &'static str| {
+            let nodes: &'static [&'static str] =
+                Box::leak(Box::new([local_server("200 OK", body).0]));
+            submit(&Network { nodes }, &signed_ab())
+        };
+        let error = send(r#"{"result":{"error":"timeout","status":"error"}}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("peut-être partie"), "{error}");
+        let error = send(r#"{"result":{"error":"connectionError","status":"error"}}"#)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "nœud XRP : réponse connectionError");
+    }
+
+    /// Reads go to the next node when the relaying server lost its own.
+    #[test]
+    fn a_read_goes_past_a_relay_that_breaks_off() {
+        use crate::btc_rpc::tests::local_server;
+        for broken in [
+            r#"{"result":{"error":"timeout","status":"error"}}"#,
+            r#"{"result":{"error":"connectionError","status":"error"}}"#,
+        ] {
+            let nodes: &'static [&'static str] = Box::leak(Box::new([
+                local_server("200 OK", broken).0,
+                local_server("200 OK", r#"{"result":{"status":"success"}}"#).0,
+            ]));
+            let answer = rpc(&Network { nodes }, "fee", json!({})).unwrap();
+            assert_eq!(answer["status"].as_str(), Some("success"), "{broken}");
         }
     }
 
@@ -972,8 +1155,10 @@ mod tests {
     }
 
     /// Real network: reads (balance, reserve, fee, history), network rules (required
-    /// tag, activation) and a payment signed from an account that was never activated,
-    /// refused for the ACCOUNT (terNO_ACCOUNT) after the node's signature check.
+    /// tag, activation) and a payment signed from an account that was never activated: the
+    /// node checks the signature, answers that the ACCOUNT is missing (terNO_ACCOUNT), and
+    /// keeps the payment for the next ledgers. The app never gets there: it refuses to
+    /// prepare a payment from such an account.
     /// `cargo test -- --ignored real_xrp --nocapture`
     #[test]
     #[ignore]
@@ -1010,9 +1195,20 @@ mod tests {
                 .unwrap(),
         };
         let signed = sign(&payment, &key).unwrap();
+        let answer = rpc(
+            &MAINNET,
+            "submit",
+            json!({ "tx_blob": hex::encode_upper(&signed.blob) }),
+        )
+        .unwrap();
+        println!("{answer}");
+        assert_eq!(
+            (&answer["engine_result"], &answer["accepted"]),
+            (&json!("terNO_ACCOUNT"), &json!(true))
+        );
         let error = submit(&MAINNET, &signed).unwrap_err().to_string();
         println!("{error}");
-        assert!(error.contains("terNO_ACCOUNT"), "{error}");
+        assert!(error.contains("peut-être partie"), "{error}");
         // Counter-check: the same transaction with a tampered signature is refused
         // EARLIER.
         let mut blob = signed.blob.clone();
@@ -1025,14 +1221,15 @@ mod tests {
             &MAINNET,
             &Signed {
                 blob,
-                hash: signed.hash.clone(),
+                ..sign(&payment, &key).unwrap()
             },
         )
         .unwrap_err()
         .to_string();
         println!("{error}");
         assert!(
-            !error.contains("terNO_ACCOUNT") && error.to_lowercase().contains("signature"),
+            error.starts_with("transaction XRP refusée")
+                && error.to_lowercase().contains("signature"),
             "{error}"
         );
         assert!(
@@ -1155,7 +1352,8 @@ mod tests {
                 >= 2
         );
         // What the node says of a payment it keeps for later (its turn has not come: a
-        // sequence too far ahead) and of one that can never succeed (amount of zero).
+        // sequence too far ahead), of one that can never succeed (amount of zero), and of one
+        // whose sequence is taken.
         let state = account_state(&TESTNET, &alice_address).unwrap().unwrap();
         let answer = |sequence: u32, amount: u64| {
             let payment = Payment {
@@ -1186,22 +1384,47 @@ mod tests {
                 result["engine_result"].as_str().unwrap_or("").to_string(),
                 result["accepted"].as_bool(),
                 result["kept"].as_bool(),
-                submit_outcome(&result, &signed.hash, false, || false)
-                    .unwrap_err()
-                    .to_string(),
+                // Through the whole path, a second time.
+                submit(&TESTNET, &signed).map_err(|e| e.to_string()),
+                signed.hash,
             )
         };
-        let (engine, accepted, kept, message) = answer(state.sequence + 5, 1_000);
+        let (engine, accepted, kept, second, _) = answer(state.sequence + 5, 1_000);
+        let message = second.unwrap_err();
         assert_eq!(
             (engine.as_str(), accepted, kept),
             ("terPRE_SEQ", Some(true), Some(true))
         );
         assert!(message.contains("peut-être partie"), "{message}");
-        let (engine, accepted, kept, message) = answer(state.sequence, 0);
+        let (engine, accepted, kept, second, _) = answer(state.sequence, 0);
+        let message = second.unwrap_err();
         assert_eq!(
             (engine.as_str(), accepted, kept),
             ("temBAD_AMOUNT", Some(false), Some(false))
         );
         assert!(message.starts_with("transaction XRP refusée"), "{message}");
+        let (engine, accepted, kept, second, hash) = answer(state.sequence - 1, 1_000);
+        let message = second.unwrap_err();
+        assert_eq!(
+            (engine.as_str(), accepted, kept),
+            ("tefPAST_SEQ", Some(true), Some(true))
+        );
+        assert!(message.starts_with("transaction XRP refusée"), "{message}");
+        // The node remembers the payment it refused, and says that it is in no ledger.
+        let remembered = rpc(&TESTNET, "tx", json!({ "transaction": hash })).unwrap();
+        println!("{remembered}");
+        assert_eq!(
+            (&remembered["hash"], &remembered["validated"]),
+            (&json!(hash), &json!(false))
+        );
+        // The same payment handed over twice, as a relaying server does when the exchange with
+        // its first node breaks off: sent or maybe sent, never "refused".
+        let (engine, _, _, second, hash) = answer(state.sequence, 1_000);
+        println!("{engine}, then {second:?}");
+        assert_eq!(engine, "tesSUCCESS");
+        match second {
+            Ok(id) => assert_eq!(id, hash),
+            Err(message) => assert!(message.contains("peut-être partie"), "{message}"),
+        }
     }
 }

@@ -577,24 +577,12 @@ pub(crate) mod tests {
             .address_history_after(address, Some(&history.last().unwrap().txid))
             .unwrap();
         assert!(older.iter().all(|tx| tx.confirmed));
-        // UTXOs of an ordinary address (first recipient of a transaction in the latest
-        // block): mempool.space refuses the list beyond 500 UTXOs (400 "Too many unspent
-        // transaction outputs"), which is the case for `address`.
-        let tip = reqwest::blocking::get(format!("{}/blocks/tip/hash", MAINNET_MIRRORS[1]))
-            .unwrap()
-            .text_limited()
-            .unwrap();
-        let block: serde_json::Value =
-            reqwest::blocking::get(format!("{}/block/{tip}/txs", MAINNET_MIRRORS[1]))
-                .unwrap()
-                .json_limited()
-                .unwrap();
-        let ordinary = block[1]["vout"][0]["scriptpubkey_address"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let utxos = client.utxos(&ordinary).unwrap();
-        assert!(client.utxos(address).is_err(), "plus de 500 UTXO : refusé");
+        // The whole list: its sum is the confirmed balance. Beyond 500 UTXOs mempool.space
+        // used to refuse it (400 "Too many unspent transaction outputs").
+        let utxos = client.utxos(address).unwrap();
+        assert!(utxos.len() > 500, "{} UTXO", utxos.len());
+        let sum: i128 = utxos.iter().map(|utxo| i128::from(utxo.value_sat)).sum();
+        assert_eq!(sum, stats.confirmed_sat);
         let fees = client.fee_estimates().unwrap();
         assert!(fees.iter().all(|(_, rate)| *rate >= 1.0));
         let txid: [u8; 32] = hex::decode(&history.last().unwrap().txid)
