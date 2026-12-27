@@ -36,13 +36,15 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - **XRP and NEAR: a payment is no longer called "refused" when it may still go through.** An XRP node keeps some of the
   payments it cannot apply at once and tries them again, an XRP server can lose the answer of the node it passes the
   payment to, and NEAR's nodes answer "timeout" for a payment they did pass on. Starting over could have paid twice. The
-  wallet now says that the payment may have been sent, with its identifier to check first. A server that answers
-  "timeout" is read the same way on Bitcoin, Dogecoin, TRON, Cardano, Stellar, Stacks and Tezos, and so is a Bitcoin or
-  TRON payment that a second server refuses after the first one went silent.
+  wallet now says that the payment may have been sent, with its identifier to check first. When an XRP node answers that
+  the payment fails for now, the wallet gives the reason and says that it can still go through: only a validated ledger
+  is final. A server that answers "timeout" is read the same way on Bitcoin, Dogecoin, TRON, Cardano, Stellar, Stacks
+  and Tezos, and so is a Bitcoin or TRON payment that a second server refuses after the first one went silent.
 - **XRP: a refused payment is no longer shown as sent.** When another payment had just taken the same number in the
   account, from the same wallet on a second computer for example, the node refused this one but still remembered it, and
   the wallet took that for "already received". It now looks in the validated ledgers for the payment that took that
-  number, and says that yours may have been sent as long as there is none.
+  number: yours is "sent" only if it is that one and it succeeded, and it may have been sent as long as there is none.
+- XRP history: a payment of yours that failed is now listed as failed, with the network fee it cost. It was missing.
 - EVM networks: a payment that the node already has is shown as sent with Besu too, one of Ethereum's node programs. Its
   words for that were taken for a refusal.
 - **Restoring over a wallet: if the new vault cannot be written (full disk, file held by an antivirus), the wallet that
