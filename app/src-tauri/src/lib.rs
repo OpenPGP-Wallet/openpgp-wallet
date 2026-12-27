@@ -2264,10 +2264,20 @@ fn translate_error(msg: &str) -> String {
 
 /// The English version of a message of the core, if it is one.
 fn to_english(msg: &str) -> Option<String> {
+    to_english_within(msg, MAX_MESSAGE_PARTS)
+}
+
+/// How many messages one inside another are translated: an error of the core with its
+/// causes has a handful. The words of a node or of a swap service can end up in there, and
+/// they must not decide how deep this goes.
+const MAX_MESSAGE_PARTS: usize = 16;
+
+fn to_english_within(msg: &str, parts: usize) -> Option<String> {
+    let parts = parts.checked_sub(1)?;
     if let Some((_, en)) = EXACT_ERROR_TRANSLATIONS.iter().find(|(fr, _)| *fr == msg) {
         return Some(en.to_string());
     }
-    let inner = |text: &str| to_english(text).unwrap_or_else(|| text.to_string());
+    let inner = |text: &str| to_english_within(text, parts).unwrap_or_else(|| text.to_string());
     translate_dynamic_error(msg)
         .or_else(|| english::version_of(msg, inner))
         .or_else(|| {
@@ -2278,7 +2288,7 @@ fn to_english(msg: &str) -> Option<String> {
                 .find(|(at, _)| !msg[..*at].ends_with(' '))?;
             Some(format!(
                 "{}: {}",
-                to_english(&msg[..at])?,
+                to_english_within(&msg[..at], parts)?,
                 inner(&msg[at + 2..])
             ))
         })
@@ -13364,6 +13374,16 @@ mod tests {
             assert!(warning.starts_with("⚠ Seul le pont Mayan (Swift) décide"));
             assert!(warning.contains("ne peut pas vérifier l'adresse d'arrivée"));
         }
+    }
+
+    /// The words of a service inside a message do not decide how deep the translation goes:
+    /// past a number of causes that no error of the core has, they are left as they are.
+    #[test]
+    fn a_long_chain_of_messages_does_not_exhaust_the_stack() {
+        let link = "coffre local introuvable: ";
+        let english = to_english(&link.repeat(3_000)).unwrap();
+        assert!(english.starts_with("local vault not found: local vault not found: "));
+        assert!(english.ends_with(&link.repeat(2_900)));
     }
 
     /// Only a Mainnet FROST account is worth a line before the wallet goes.
