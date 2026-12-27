@@ -27,14 +27,10 @@ anyhow = "1.0"             # simpler error handling
 #           signed transactions).
 # serde/serde_json : (de)serialization of JSON-RPC requests/responses.
 # hex     : hex conversions (addresses, keys, raw transactions) for display and RPC.
-# bip39   : optional 12-word mnemonic generation in the `wallet_demo` example, for
-#           teaching/comparison only. The project avoids this concept in production:
-#           the user never sees or types recovery words.
 # bech32/sha2/ripemd : needed to derive Bitcoin addresses (P2WPKH, "bc1q..."/"tb1q...")
 #           from the same master seed: hash160 = RIPEMD160(SHA256(pubkey)), then
 #           bech32 encoding (BIP173).
 bip32 = "0.5"
-bip39 = "2"
 bech32 = "0.9"
 sha2 = "0.10"
 ripemd = "0.1"
@@ -232,5 +228,9 @@ sequoia-openpgp = { version = "2.1", default-features = false, features = ["cryp
 openssl = { version = "0.10", features = ["vendored"] }
 
 [dev-dependencies]
+# Tests against reference wallets, whose keys come from a mnemonic, and an optional one
+# in the `wallet_demo` example, for teaching/comparison only. The app never contains
+# this code: the user never sees or types recovery words.
+bip39 = "2"
 # Zcash tests: the official derivation (ZIP-32 AccountId) compared with ours.
 zip32 = "0.3"
