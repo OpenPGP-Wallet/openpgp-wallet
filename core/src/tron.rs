@@ -76,7 +76,7 @@ fn post(path: &str, body: Value) -> Result<Value> {
                 "nœud Tron : {}",
                 value["Error"]
                     .as_str()
-                    .unwrap_or("erreur")
+                    .unwrap_or("erreur inconnue")
                     .chars()
                     .take(120)
                     .collect::<String>()
@@ -737,7 +737,7 @@ fn broadcast_to(nodes: &[&str], signed: &Signed) -> Result<String> {
                 "nœud Tron : {}",
                 reply["Error"]
                     .as_str()
-                    .unwrap_or("erreur")
+                    .unwrap_or("erreur inconnue")
                     .chars()
                     .take(120)
                     .collect::<String>()
@@ -760,7 +760,7 @@ fn broadcast_outcome(reply: &Value, txid: &str) -> Result<String> {
     if reply["result"].as_bool() == Some(true) {
         return Ok(txid.to_string());
     }
-    let code = reply["code"].as_str().unwrap_or("ERREUR");
+    let code = reply["code"].as_str().unwrap_or("");
     if code == "DUP_TRANSACTION_ERROR" {
         return Ok(txid.to_string());
     }
@@ -774,7 +774,10 @@ fn broadcast_outcome(reply: &Value, txid: &str) -> Result<String> {
         })
         .unwrap_or_default();
     let message: String = message.chars().take(200).collect();
-    bail!("transaction Tron refusée : {code} {message}")
+    bail!(
+        "transaction Tron refusée : {}",
+        crate::wallet_flow::reason(&[code, &message])
+    )
 }
 
 // --- History --------------------------------------------------------------------
@@ -919,6 +922,12 @@ mod tests {
         .unwrap_err()
         .to_string()
         .starts_with("transaction Tron refusée : SIGERROR"));
+        assert_eq!(
+            broadcast_outcome(&json!({ "result": false }), "ab")
+                .unwrap_err()
+                .to_string(),
+            "transaction Tron refusée : erreur inconnue"
+        );
     }
 
     #[test]

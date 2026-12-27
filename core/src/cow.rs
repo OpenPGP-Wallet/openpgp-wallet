@@ -603,15 +603,11 @@ pub fn submit(
         );
         return Ok(expected);
     }
-    let error = response
-        .get("errorType")
-        .and_then(Value::as_str)
-        .unwrap_or("erreur inconnue");
-    let detail = response
-        .get("description")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    bail!("ordre CoW refusé : {error} {detail}")
+    let said = |field: &str| response.get(field).and_then(Value::as_str).unwrap_or("");
+    bail!(
+        "ordre CoW refusé : {}",
+        crate::wallet_flow::reason(&[said("errorType"), said("description")])
+    )
 }
 
 /// State of an order ("open", "fulfilled", "expired", "cancelled"…).

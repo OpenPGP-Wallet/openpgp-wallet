@@ -1237,22 +1237,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             .replacen(" : ", ": ", 1);
         return Some(format!("Zcash server{rest}"));
     }
-    // The device secret or private key that cannot be reached (never a wrong password).
-    for (fr, en) in [
-        (
-            "secret de l'appareil introuvable (ni coffre OS, ni fichier)",
-            "device secret not found (neither in the OS credential store nor in a file)",
-        ),
-        (
-            "clé privée de l'appareil introuvable (ni coffre OS, ni fichier)",
-            "device private key not found (neither in the OS credential store nor in a file)",
-        ),
-    ] {
-        if let Some(detail) = msg.strip_prefix(fr) {
-            let detail = detail.replacen(" (coffre OS : ", " (OS credential store: ", 1);
-            return Some(format!("{en}{detail}"));
-        }
-    }
     if let Some(amount) = msg
         .strip_prefix("ADA insuffisants : il faut au moins ")
         .and_then(|r| r.strip_suffix(" ADA (dépôt et frais du réseau compris)"))
@@ -1359,36 +1343,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             ));
         }
     }
-    // "NEAR Intents ne confirme pas votre adresse d'arrivée — échange refusé" (NEAR
-    // Intents does not confirm your destination address: swap refused)
-    for provider in ["NEAR Intents", "Chainflip"] {
-        if let Some(what) = msg
-            .strip_prefix(&format!("{provider} ne confirme pas "))
-            .and_then(|rest| rest.strip_suffix(" — échange refusé"))
-        {
-            let what = match what {
-                "un dépôt en attente" => "a pending deposit",
-                "l'adresse de dépôt" => "the deposit address",
-                "les cryptos de l'échange" => "the cryptos of the swap",
-                "le montant" => "the amount",
-                "le type de dépôt" => "the deposit type",
-                "votre adresse d'arrivée" => "your destination address",
-                "votre adresse de remboursement" => "your refund address",
-                "le minimum de réception" => "the minimum received",
-                "le minimum de réception annoncé" => "the announced minimum received",
-                "l'échéance" | "l'échéance du canal" => "the deadline",
-                "une échéance assez lointaine" => "a deadline far enough away",
-                "des commissions raisonnables" => "reasonable fees",
-                "ces cryptos" => "these cryptos",
-                "un canal en attente de dépôt" => "a channel waiting for a deposit",
-                "le canal" => "the channel",
-                "le prix minimum" => "the minimum price",
-                "un canal encore ouvert" => "an open channel",
-                other => other,
-            };
-            return Some(format!("{provider} does not confirm {what} — swap refused"));
-        }
-    }
     if let Some(rest) = msg.strip_prefix("aucune route SwapKit pour cet échange") {
         return Some(format!("no SwapKit route for this swap{rest}"));
     }
@@ -1425,15 +1379,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             rest.replace(" disponibles, ", " available, ")
                 .replace(" de frais requis", " in fees required")
         ));
-    }
-    if let Some(rest) = msg.strip_prefix("transaction Tron refusée : ") {
-        return Some(format!("Tron transaction refused: {rest}"));
-    }
-    if let Some(rest) = msg.strip_prefix("nœud Tron : réponse ") {
-        return Some(format!("Tron node: response {rest}"));
-    }
-    if let Some(rest) = msg.strip_prefix("nœud Tron : ") {
-        return Some(format!("Tron node: {rest}"));
     }
     if let Some(rest) = msg
         .strip_prefix("paramètre Tron ")
@@ -2065,9 +2010,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
         return Some(format!(
             "no LI.FI route with a verifiable recipient (bridges excluded: {rest}"
         ));
-    }
-    if let Some(rest) = msg.strip_prefix("ordre CoW refusé : ") {
-        return Some(format!("CoW order refused: {rest}"));
     }
     if let Some(rest) = msg.strip_prefix("profil actif introuvable (index ") {
         return Some(format!("active profile not found (index {rest}"));
@@ -13224,6 +13166,32 @@ mod tests {
             to_english("transaction Tron refusée : CONTRACT_VALIDATE_ERROR x").unwrap(),
             "Tron transaction refused: CONTRACT_VALIDATE_ERROR x"
         );
+        // What stands inside the message is translated too.
+        for (message, english) in [
+            (
+                "NEAR Intents ne confirme pas un dépôt simple, sans memo — échange refusé",
+                "NEAR Intents does not confirm a plain deposit, without a memo — swap refused",
+            ),
+            (
+                "transaction Tron refusée : erreur inconnue",
+                "Tron transaction refused: unknown error",
+            ),
+            ("nœud Tron : erreur inconnue", "Tron node: unknown error"),
+            (
+                "nœud Tron : réponse 502 Bad Gateway",
+                "Tron node: response 502 Bad Gateway",
+            ),
+            (
+                "ordre CoW refusé : erreur inconnue",
+                "CoW order refused: unknown error",
+            ),
+            (
+                "ordre CoW refusé : InsufficientBalance x",
+                "CoW order refused: InsufficientBalance x",
+            ),
+        ] {
+            assert_eq!(to_english(message).as_deref(), Some(english), "{message}");
+        }
     }
 
     /// FROST messages: each one `core` names has its English text, and so do its other
@@ -14231,6 +14199,10 @@ mod tests {
             (
                 "secret de l'appareil introuvable (ni coffre OS, ni fichier) (coffre OS : x)",
                 "device secret not found (neither in the OS credential store nor in a file) (OS credential store: x)",
+            ),
+            (
+                "secret de l'appareil introuvable (ni coffre OS, ni fichier) (coffre OS : lecture depuis le coffre natif de l'OS: x)",
+                "device secret not found (neither in the OS credential store nor in a file) (OS credential store: cannot read from the system credential store: x)",
             ),
             (
                 "clé privée de l'appareil introuvable (ni coffre OS, ni fichier)",

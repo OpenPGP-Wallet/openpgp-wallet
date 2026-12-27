@@ -78,6 +78,9 @@ const MESSAGES: &[(&str, &str)] = &[
     ("clé privée générée non-UTF8 (bug de génération PGP)", "the private key generated is not UTF-8 (bug in the PGP generation)"),
     ("écriture de la clé privée de l'appareil (coffre OS indisponible)", "cannot write the device's private key (system credential store unavailable)"),
     ("suppression du fichier de clé privée de l'appareil impossible", "cannot delete the device's private key file"),
+    ("clé privée de l'appareil introuvable (ni coffre OS, ni fichier){}", "device private key not found (neither in the OS credential store nor in a file){}"),
+    ("secret de l'appareil introuvable (ni coffre OS, ni fichier){}", "device secret not found (neither in the OS credential store nor in a file){}"),
+    (" (coffre OS : {})", " (OS credential store: {})"),
     ("effacement de {} impossible : le fichier est encore ouvert (autre programme ?) — rien n'a été supprimé, fermez l'app puis recommencez", "cannot erase {}: the file is still open (another program?) — nothing was deleted, close the app and start again"),
     ("horloge système invalide", "invalid system clock"),
     ("impossible d'archiver le dernier profil actif restant", "the last active profile cannot be archived"),
@@ -512,6 +515,7 @@ const MESSAGES: &[(&str, &str)] = &[
     // Quotes and refusals: the name of the service is a value
     ("devis {} refusé : {}", "{} quote refused: {}"),
     ("devis CoW refusé : {} {}", "CoW quote refused: {} {}"),
+    ("ordre CoW refusé : {}", "CoW order refused: {}"),
     ("échange non disponible entre ces deux cryptos", "swap not available between these two cryptos"),
     ("envoi de swap non pris en charge pour cet actif : {}", "swap transfer not supported for this asset: {}"),
     ("devis {} sans adresse de vault", "{} quote without a vault address"),
@@ -533,12 +537,38 @@ const MESSAGES: &[(&str, &str)] = &[
     ("réponse de diffusion {} sans identifiant", "{} broadcast answer without an ID"),
     ("transaction refusée par {} : {}", "transaction refused by {}: {}"),
     ("transaction Stellar refusée : {}", "Stellar transaction refused: {}"),
+    ("transaction Tron refusée : {}", "Tron transaction refused: {}"),
+    ("nœud Tron : {}", "Tron node: {}"),
+    ("nœud Tron : réponse {}", "Tron node: response {}"),
     ("transaction XRP refusée : {}", "XRP transaction refused: {}"),
     ("le paiement XRP échoue pour l'instant ({}), mais il peut encore passer — vérifiez l'historique avant de renvoyer (identifiant {})", "the XRP payment is failing for now ({}), but it can still go through — check the history before sending again (ID {})"),
     ("SwapKit a refusé la demande : {}", "SwapKit refused the request: {}"),
     ("erreur inconnue", "unknown error"),
     ("raison inconnue", "unknown reason"),
     ("réponse inattendue", "unexpected answer"),
+    // What the service that runs the swap does not confirm
+    ("NEAR Intents ne confirme pas {} — échange refusé", "NEAR Intents does not confirm {} — swap refused"),
+    ("Chainflip ne confirme pas {} — échange refusé", "Chainflip does not confirm {} — swap refused"),
+    ("un dépôt en attente", "a pending deposit"),
+    ("un dépôt simple, sans memo", "a plain deposit, without a memo"),
+    ("l'adresse de dépôt", "the deposit address"),
+    ("les cryptos de l'échange", "the cryptos of the swap"),
+    ("le montant", "the amount"),
+    ("le type de dépôt", "the deposit type"),
+    ("votre adresse d'arrivée", "your destination address"),
+    ("votre adresse de remboursement", "your refund address"),
+    ("le minimum de réception", "the minimum received"),
+    ("le minimum de réception annoncé", "the announced minimum received"),
+    ("l'échéance", "the deadline"),
+    ("l'échéance du canal", "the deadline"),
+    ("une échéance assez lointaine", "a deadline far enough away"),
+    ("des commissions raisonnables", "reasonable fees"),
+    ("ces cryptos", "these cryptos"),
+    ("un canal en attente de dépôt", "a channel waiting for a deposit"),
+    ("le canal", "the channel"),
+    ("le prix minimum", "the minimum price"),
+    ("un canal encore ouvert", "an open channel"),
+    // Quotes for something else than what was asked
     ("devis CoW d'un autre type d'ordre", "CoW quote for another type of order"),
     ("devis CoW pour un autre destinataire", "CoW quote for another recipient"),
     ("devis CoW pour un autre jeton acheté", "CoW quote that buys another token"),
@@ -819,6 +849,10 @@ mod tests {
             ("write!(f, ", 0),
             // What stands for a reason the service did not give.
             ("unwrap_or(", 0),
+            // What a message holds: what a swap service does not confirm, and why the
+            // system credential store did not answer.
+            ("refused(", 0),
+            ("Err(e) => format!(", 0),
         ];
         const APP: &[(&str, usize)] = &[("translate_error(", 0), ("grace_period(", 1)];
         let mut messages = BTreeSet::new();
@@ -861,7 +895,7 @@ mod tests {
             }
         }
         // The names of fields and methods are left as they are, in any language.
-        messages.retain(|message| message.contains(' '));
+        messages.retain(|message| message.contains([' ', '\'']));
         messages
     }
 
@@ -908,10 +942,7 @@ mod tests {
             "réponse de {what} Jupiter incomplète",
             "réponse de devis Jupiter incomplète",
         ),
-        (
-            "{what} Jupiter refusé : {error}",
-            "swap Jupiter refusé : erreur inconnue",
-        ),
+        ("{what} Jupiter refusé : {error}", "swap Jupiter refusé : 7"),
         (
             "{what} Jupiter refusé : {message}",
             "devis Jupiter refusé : 7",
@@ -939,7 +970,7 @@ mod tests {
     }
 
     fn has_french(text: &str) -> bool {
-        const WORDS: [&str; 28] = [
+        const WORDS: [&str; 31] = [
             "le",
             "la",
             "les",
@@ -968,6 +999,9 @@ mod tests {
             "requis",
             "frais",
             "envoi",
+            "erreur",
+            "inconnu",
+            "inconnue",
         ];
         text.contains(['é', 'è', 'ê', 'à', 'ù', 'ç', 'ô', 'î', 'ï', 'œ'])
             || text
