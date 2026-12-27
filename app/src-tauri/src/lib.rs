@@ -4,6 +4,7 @@
 //! new backup kit are the only secret returned to the frontend (see
 //! `BackupShareDto`).
 
+mod english;
 mod frost;
 
 use openpgp_wallet_core::{
@@ -790,7 +791,6 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("symbole : 1 à 10 lettres ou chiffres (ex. ETH)", "symbol: 1 to 10 letters or digits (e.g. ETH)"),
     ("identifiant de chaîne invalide", "invalid chain ID"),
     ("enregistrement des réseaux ajoutés", "could not save the added networks"),
-    ("20 réseaux ajoutés au plus", "20 added networks at most"),
     ("historique indisponible : aucun explorateur indiqué pour ce réseau ajouté", "history unavailable: no explorer given for this added network"),
     (
         "adresse Bitcoin mal formée (version SegWit, encodage ou longueur incohérents)",
@@ -1131,51 +1131,6 @@ const LEDGER_PREFIX_TRANSLATIONS: &[(&str, &str)] = &[
     ("lecture USB depuis le Trezor impossible : ", "USB read from the Trezor failed: "),
 ];
 
-/// Refusal to add a network (core/src/custom_networks.rs) that carries a value.
-fn translate_custom_network_error(msg: &str) -> Option<String> {
-    let chain = |s: &str| {
-        s.replace("identifiant de chaîne", "chain ID")
-            .replace(" au lieu de ", " instead of ")
-    };
-    let url_reason = |reason: &str| match reason {
-        "https://… attendu" => Some("https://… expected"),
-        "hôte manquant" => Some("missing host"),
-        "identifiants dans l'adresse refusés" => Some("credentials in the address refused"),
-        "« # » refusé" => Some("« # » refused"),
-        "« ? » refusé" => Some("« ? » refused"),
-        "https:// obligatoire (http:// seulement pour un nœud local)" => {
-            Some("https:// required (http:// only for a local node)")
-        }
-        _ => None,
-    };
-    if let Some(reason) = msg.strip_prefix("adresse du RPC : ") {
-        return url_reason(reason).map(|en| format!("RPC address: {en}"));
-    }
-    if let Some(reason) = msg.strip_prefix("adresse de l'explorateur : ") {
-        return url_reason(reason).map(|en| format!("explorer address: {en}"));
-    }
-    if let Some(rest) = msg.strip_prefix("ce réseau est déjà dans l'app (") {
-        return Some(format!(
-            "this network is already in the app ({}",
-            chain(rest)
-        ));
-    }
-    if let Some(rest) = msg.strip_prefix("réseau déjà ajouté (") {
-        return Some(format!("network already added ({}", chain(rest)));
-    }
-    if let Some(rest) = msg.strip_prefix("réseau ajouté introuvable (") {
-        return Some(format!("added network not found ({}", chain(rest)));
-    }
-    if let Some(rest) = msg.strip_prefix("ce RPC répond pour un autre réseau (") {
-        return Some(format!(
-            "this RPC answers for another network ({}",
-            chain(rest)
-        ));
-    }
-    msg.strip_prefix("RPC injoignable ou invalide : ")
-        .map(|rest| format!("RPC unreachable or invalid: {rest}"))
-}
-
 /// Messages with an interpolated value (index, RPC method, amount...): an exact match
 /// cannot work, so they are rebuilt by splitting around the fixed part of the message.
 fn translate_dynamic_error(msg: &str) -> Option<String> {
@@ -1286,22 +1241,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             return Some(format!("{en}{detail}"));
         }
     }
-    // A biometric file that cannot be read or removed.
-    for file in [
-        "device_vault_biometric.bin",
-        "device_vault_biometric.asc",
-        "device_biometric_sealed_secret.bin",
-        "device_biometric_key_meta.json",
-        "device_biometric_pubkey.asc",
-        "device_biometric_privkey.asc",
-    ] {
-        if msg == format!("lecture de {file}") {
-            return Some(format!("reading {file}"));
-        }
-        if msg == format!("suppression de {file} impossible") {
-            return Some(format!("could not remove {file}"));
-        }
-    }
     if let Some(amount) = msg
         .strip_prefix("ADA insuffisants : il faut au moins ")
         .and_then(|r| r.strip_suffix(" ADA (dépôt et frais du réseau compris)"))
@@ -1317,9 +1256,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
         return Some(format!(
             "amount too small for the Bitcoin network: at least {amount} BTC to this address"
         ));
-    }
-    if let Some(en) = translate_custom_network_error(msg) {
-        return Some(en);
     }
     use openpgp_wallet_core::wallet_flow::{MAYBE_SENT_PREFIX, MAYBE_SENT_SUFFIX};
     if let Some(id) = msg
@@ -1370,16 +1306,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
     {
         return Some(format!("{en}{rest}"));
     }
-    for device in ["Ledger", "Trezor"] {
-        if let Some(label) = msg
-            .strip_prefix(&format!("ce {device} ne correspond pas au compte « "))
-            .and_then(|rest| {
-                rest.strip_suffix(" » (autre appareil ou autre phrase de récupération)")
-            })
-        {
-            return Some(format!("this {device} does not match the account \"{label}\" (another device or another recovery phrase)"));
-        }
-    }
     if let Some(label) = msg
         .strip_prefix("le compte « ")
         .and_then(|rest| rest.strip_suffix(" » n'est pas sur ce réseau"))
@@ -1421,9 +1347,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             ));
         }
     }
-    if let Some(rest) = msg.strip_prefix("ZEC insuffisants : ") {
-        return Some(format!("insufficient ZEC: {rest}"));
-    }
     // "NEAR Intents ne confirme pas votre adresse d'arrivée — échange refusé" (NEAR
     // Intents does not confirm your destination address: swap refused)
     for provider in ["NEAR Intents", "Chainflip"] {
@@ -1453,9 +1376,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             };
             return Some(format!("{provider} does not confirm {what} — swap refused"));
         }
-    }
-    if let Some(rest) = msg.strip_prefix("SwapKit a refusé la demande : ") {
-        return Some(format!("SwapKit refused the request: {rest}"));
     }
     if let Some(rest) = msg.strip_prefix("aucune route SwapKit pour cet échange") {
         return Some(format!("no SwapKit route for this swap{rest}"));
@@ -1595,9 +1515,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
         return Some(format!(
             "abnormally high Stellar network fee ({rest} XLM) — try again later"
         ));
-    }
-    if let Some(rest) = msg.strip_prefix("transaction Stellar refusée : ") {
-        return Some(format!("Stellar transaction refused: {rest}"));
     }
     if let Some(hash) = msg
         .strip_prefix("réseau Stellar lent : transaction ")
@@ -1990,14 +1907,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
     {
         return Some(format!("the Zcash network was upgraded (branch {announced}, this app knows {known}) — update the app before sending"));
     }
-    if let Some(rest) = msg.strip_prefix("devis LI.FI refusé : ") {
-        return Some(format!("LI.FI quote refused: {rest}"));
-    }
-    for name in ["THORChain", "Maya", "Jupiter"] {
-        if let Some(rest) = msg.strip_prefix(&format!("devis {name} refusé : ")) {
-            return Some(format!("{name} quote refused: {rest}"));
-        }
-    }
     if let Some(rest) = msg.strip_prefix("swap Jupiter refusé : ") {
         return Some(format!("Jupiter swap refused: {rest}"));
     }
@@ -2075,11 +1984,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
         return Some(format!(
             "the name \"{name}\" already belongs to someone else on {network}"
         ));
-    }
-    if let Some(rest) = msg.strip_prefix("transaction refusée par ") {
-        if let Some((network, reason)) = rest.split_once(" : ") {
-            return Some(format!("transaction refused by {network}: {reason}"));
-        }
     }
     if let Some(rest) = msg.strip_prefix("XMR insuffisants pour les frais (") {
         return Some(format!(
@@ -2159,9 +2063,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             "no LI.FI route with a verifiable recipient (bridges excluded: {rest}"
         ));
     }
-    if let Some(rest) = msg.strip_prefix("devis CoW refusé : ") {
-        return Some(format!("CoW quote refused: {rest}"));
-    }
     if let Some(rest) = msg.strip_prefix("ordre CoW refusé : ") {
         return Some(format!("CoW order refused: {rest}"));
     }
@@ -2173,16 +2074,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
     }
     if let Some(rest) = msg.strip_prefix("profil introuvable (index ") {
         return Some(format!("profile not found (index {rest}"));
-    }
-    if let Some(rest) = msg.strip_prefix("adresse non-testnet (préfixe 'tb' attendu, trouvé '") {
-        return Some(format!(
-            "non-testnet address (prefix 'tb' expected, found '{rest}"
-        ));
-    }
-    if let Some(rest) = msg.strip_prefix("adresse non-mainnet (préfixe 'bc' attendu, trouvé '") {
-        return Some(format!(
-            "non-mainnet address (prefix 'bc' expected, found '{rest}"
-        ));
     }
     if let Some(rest) = msg.strip_prefix("erreur RPC ") {
         if let Some((method, err)) = rest.split_once(" : ") {
@@ -2223,7 +2114,15 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             .replace("disponibles", "available")
             .replace("de frais de gas requis", "gas fee required")
             .replace("de frais requis", "fee required")
-            .replace(" requis", " required");
+            .replace("de frais/rent requis", "fee/rent required")
+            .replace("unité(s)", "unit(s)")
+            .replace(" requises", " required")
+            .replace(" requis", " required")
+            .replace("jusqu'à ", "up to ")
+            .replace(
+                "nécessaires (montant + frais du réseau)",
+                "needed (amount + network fee)",
+            );
         return Some(format!("insufficient funds: {translated}"));
     }
     if let Some(rest) = msg.strip_suffix(
@@ -2345,16 +2244,32 @@ fn translate_error(msg: &str) -> String {
     if !UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
         return msg.to_string();
     }
-    if let Some((_, en)) = EXACT_ERROR_TRANSLATIONS.iter().find(|(fr, _)| *fr == msg) {
-        return en.to_string();
-    }
-    if let Some(en) = translate_dynamic_error(msg) {
-        return en;
-    }
-    // A message not in the table (most likely a raw error from a third-party library,
+    // A message not in the tables (most likely a raw error from a third-party library,
     // already in English/technical: reqwest, serde_json, io::Error...): left as is
     // rather than risking a wrong translation.
-    msg.to_string()
+    to_english(msg).unwrap_or_else(|| msg.to_string())
+}
+
+/// The English version of a message of the core, if it is one.
+fn to_english(msg: &str) -> Option<String> {
+    if let Some((_, en)) = EXACT_ERROR_TRANSLATIONS.iter().find(|(fr, _)| *fr == msg) {
+        return Some(en.to_string());
+    }
+    let inner = |text: &str| to_english(text).unwrap_or_else(|| text.to_string());
+    translate_dynamic_error(msg)
+        .or_else(|| english::version_of(msg, inner))
+        .or_else(|| {
+            // An error followed by its causes (`{:#}`): ": " stands between them, where
+            // the core's own texts have a space before their colons.
+            let (at, _) = msg
+                .match_indices(": ")
+                .find(|(at, _)| !msg[..*at].ends_with(' '))?;
+            Some(format!(
+                "{}: {}",
+                to_english(&msg[..at])?,
+                inner(&msg[at + 2..])
+            ))
+        })
 }
 
 /// Picks the French or English text according to the current UI language. Used for
@@ -7183,7 +7098,7 @@ async fn run_blocking<T: Send + 'static>(
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(work)
         .await
-        .map_err(|e| format!("opération interrompue : {e}"))?
+        .map_err(|e| translate_error(&format!("opération interrompue : {e}")))?
 }
 
 #[tauri::command]
@@ -11732,6 +11647,24 @@ fn quoted_block(lines: impl IntoIterator<Item = String>, max_lines: usize) -> St
     out.join("\n")
 }
 
+/// A WalletConnect event with the reason it carries in the language of the interface.
+fn in_the_ui_language(
+    mut event: openpgp_wallet_core::walletconnect::engine::WcEvent,
+) -> openpgp_wallet_core::walletconnect::engine::WcEvent {
+    use openpgp_wallet_core::walletconnect::engine::WcEvent;
+    if let WcEvent::Proposal {
+        incompatible: Some(text),
+        ..
+    }
+    | WcEvent::RelayStatus {
+        error: Some(text), ..
+    } = &mut event
+    {
+        *text = translate_error(text);
+    }
+    event
+}
+
 fn host_of(url: &str) -> String {
     tauri::Url::parse(url)
         .ok()
@@ -12492,7 +12425,7 @@ pub fn run() {
                 let handle = app.handle().clone();
                 let sink: openpgp_wallet_core::walletconnect::EventSink =
                     std::sync::Arc::new(move |event| {
-                        let _ = handle.emit("wc-event", &event);
+                        let _ = handle.emit("wc-event", &in_the_ui_language(event));
                     });
                 match openpgp_wallet_core::walletconnect::WalletConnect::start(&dir, sink) {
                     Ok(client) => {
@@ -13011,34 +12944,34 @@ mod tests {
     #[test]
     fn ledger_errors_are_translated_with_their_values() {
         assert_eq!(
-            translate_dynamic_error("opération refusée sur le Ledger (0x6985)").unwrap(),
+            to_english("opération refusée sur le Ledger (0x6985)").unwrap(),
             "operation refused on the Ledger (0x6985)"
         );
         assert_eq!(
-            translate_dynamic_error("le Ledger a renvoyé l'erreur 0x1234").unwrap(),
+            to_english("le Ledger a renvoyé l'erreur 0x1234").unwrap(),
             "the Ledger returned error 0x1234"
         );
         assert_eq!(
-            translate_dynamic_error(
+            to_english(
                 "le Ledger n'est pas sur le bon réseau : ouvrez l'application « Bitcoin Test »"
             )
             .unwrap(),
             "the Ledger is not on the right network: open the app « Bitcoin Test »"
         );
         assert_eq!(
-            translate_dynamic_error("ce Ledger ne correspond pas au compte « Épargne » (autre appareil ou autre phrase de récupération)").unwrap(),
+            to_english("ce Ledger ne correspond pas au compte « Épargne » (autre appareil ou autre phrase de récupération)").unwrap(),
             "this Ledger does not match the account \"Épargne\" (another device or another recovery phrase)"
         );
         assert_eq!(
-            translate_dynamic_error("ce Trezor ne correspond pas au compte « B » (autre appareil ou autre phrase de récupération)").unwrap(),
+            to_english("ce Trezor ne correspond pas au compte « B » (autre appareil ou autre phrase de récupération)").unwrap(),
             "this Trezor does not match the account \"B\" (another device or another recovery phrase)"
         );
         assert_eq!(
-            translate_dynamic_error("le compte « A » n'est pas sur ce réseau").unwrap(),
+            to_english("le compte « A » n'est pas sur ce réseau").unwrap(),
             "the account \"A\" is not on this network"
         );
         assert_eq!(
-            translate_dynamic_error("données refusées par le Trezor : Invalid path").unwrap(),
+            to_english("données refusées par le Trezor : Invalid path").unwrap(),
             "data refused by the Trezor: Invalid path"
         );
         assert!(EXACT_ERROR_TRANSLATIONS
@@ -13052,20 +12985,18 @@ mod tests {
     fn swap_halt_and_rent_errors_are_translated() {
         use openpgp_wallet_core::{sol_rpc, thorchain_rpc};
         assert_eq!(
-            translate_dynamic_error(&thorchain_rpc::halted_message("THORChain", &["Solana"])).unwrap(),
+            to_english(&thorchain_rpc::halted_message("THORChain", &["Solana"])).unwrap(),
             "THORChain has paused swaps on Solana for now (incident or maintenance on their side) — try again later or choose another provider"
         );
-        assert!(translate_dynamic_error(&thorchain_rpc::halted_message(
+        assert!(to_english(&thorchain_rpc::halted_message(
             "Maya",
             &["Bitcoin", "Zcash"]
         ))
         .unwrap()
         .starts_with("Maya has paused swaps on Bitcoin and Zcash for now"));
-        assert!(
-            translate_dynamic_error(&thorchain_rpc::halted_message("Maya", &[]))
-                .unwrap()
-                .starts_with("Maya has paused swaps for now")
-        );
+        assert!(to_english(&thorchain_rpc::halted_message("Maya", &[]))
+            .unwrap()
+            .starts_with("Maya has paused swaps for now"));
         // Node unreachable: default reserve (0.00065024 SOL).
         let rpc = sol_rpc::SolRpc::new("http://127.0.0.1:1");
         let rent = |index: u64| {
@@ -13076,10 +13007,10 @@ mod tests {
             .unwrap()
             .to_string()
         };
-        assert!(translate_dynamic_error(&rent(0))
+        assert!(to_english(&rent(0))
             .unwrap()
             .starts_with("SOL balance too tight: at least 0.00065024 SOL must remain"));
-        assert!(translate_dynamic_error(&rent(2)).unwrap().starts_with("another account touched by the operation would end up below Solana's minimum reserve (0.00065024 SOL)"));
+        assert!(to_english(&rent(2)).unwrap().starts_with("another account touched by the operation would end up below Solana's minimum reserve (0.00065024 SOL)"));
     }
 
     /// Swaps from Bitcoin and Zcash: `core`'s dynamic messages translated (forms
@@ -13087,26 +13018,23 @@ mod tests {
     #[test]
     fn bitcoin_and_zcash_swap_errors_are_translated() {
         assert_eq!(
-            translate_dynamic_error("montant trop faible pour Maya : au moins 0.0013944 ZEC (en dessous, le dépôt serait ignoré ou son remboursement impossible)").unwrap(),
+            to_english("montant trop faible pour Maya : au moins 0.0013944 ZEC (en dessous, le dépôt serait ignoré ou son remboursement impossible)").unwrap(),
             "amount too small for Maya: at least 0.0013944 ZEC (below that, the deposit would be ignored or its refund impossible)"
         );
         assert_eq!(
-            translate_dynamic_error(
-                "frais LI.FI de la transaction Bitcoin au-delà de 1,05 % — refusé"
-            )
-            .unwrap(),
+            to_english("frais LI.FI de la transaction Bitcoin au-delà de 1,05 % — refusé").unwrap(),
             "LI.FI fees in the Bitcoin transaction above 1.05% — refused"
         );
         assert_eq!(
-            translate_dynamic_error("frais réseau Bitcoin anormalement élevés dans la transaction LI.FI (101913 sat pour ~244 vB, plafond 50 sat/vB) — refusé").unwrap(),
+            to_english("frais réseau Bitcoin anormalement élevés dans la transaction LI.FI (101913 sat pour ~244 vB, plafond 50 sat/vB) — refusé").unwrap(),
             "abnormally high Bitcoin network fee in the LI.FI transaction (101913 sat for ~244 vB, cap 50 sat/vB) — refused"
         );
         assert_eq!(
-            translate_dynamic_error("les frais Zcash ont augmenté depuis la confirmation (0.00025000 au lieu de 0.00020000 ZEC) — relancez l'échange").unwrap(),
+            to_english("les frais Zcash ont augmenté depuis la confirmation (0.00025000 au lieu de 0.00020000 ZEC) — relancez l'échange").unwrap(),
             "Zcash fees increased since the confirmation (0.00025000 instead of 0.00020000 ZEC) — start again"
         );
         assert_eq!(
-            translate_dynamic_error("devis Maya refusé : amount less than dust threshold").unwrap(),
+            to_english("devis Maya refusé : amount less than dust threshold").unwrap(),
             "Maya quote refused: amount less than dust threshold"
         );
         // Bitcoin recipient: dust (real message from `api::btc_recipient`), address
@@ -13119,7 +13047,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert_eq!(
-            translate_dynamic_error(&dust).unwrap(),
+            to_english(&dust).unwrap(),
             "amount too small for the Bitcoin network: at least 0.00000546 BTC to this address"
         );
         for refused in [
@@ -13174,21 +13102,19 @@ mod tests {
         for refusal in refusals {
             let fr = refusal.unwrap_err().to_string();
             let translated = EXACT_ERROR_TRANSLATIONS.iter().any(|(text, _)| *text == fr)
-                || translate_dynamic_error(&fr).is_some();
+                || to_english(&fr).is_some();
             assert!(translated, "{fr}");
         }
         assert_eq!(
-            translate_dynamic_error(
+            to_english(
                 "ce RPC répond pour un autre réseau (identifiant de chaîne 8453 au lieu de 10)"
             )
             .unwrap(),
             "this RPC answers for another network (chain ID 8453 instead of 10)"
         );
         assert_eq!(
-            translate_dynamic_error(
-                "ce réseau est déjà dans l'app (Ethereum, identifiant de chaîne 1)"
-            )
-            .unwrap(),
+            to_english("ce réseau est déjà dans l'app (Ethereum, identifiant de chaîne 1)")
+                .unwrap(),
             "this network is already in the app (Ethereum, chain ID 1)"
         );
 
@@ -13269,24 +13195,20 @@ mod tests {
             );
         }
         assert_eq!(
-            translate_dynamic_error(
-                "NEAR Intents ne confirme pas votre adresse d'arrivée — échange refusé"
-            )
-            .unwrap(),
+            to_english("NEAR Intents ne confirme pas votre adresse d'arrivée — échange refusé")
+                .unwrap(),
             "NEAR Intents does not confirm your destination address — swap refused"
         );
         assert_eq!(
-            translate_dynamic_error("Chainflip ne confirme pas le prix minimum — échange refusé")
-                .unwrap(),
+            to_english("Chainflip ne confirme pas le prix minimum — échange refusé").unwrap(),
             "Chainflip does not confirm the minimum price — swap refused"
         );
         assert_eq!(
-            translate_dynamic_error("TRX insuffisants : 1.000000 TRX disponibles, 2.000000 TRX + 0.270000 TRX de frais requis").unwrap(),
+            to_english("TRX insuffisants : 1.000000 TRX disponibles, 2.000000 TRX + 0.270000 TRX de frais requis").unwrap(),
             "insufficient TRX: 1.000000 TRX available, 2.000000 TRX + 0.270000 TRX in fees required"
         );
         assert_eq!(
-            translate_dynamic_error("transaction Tron refusée : CONTRACT_VALIDATE_ERROR x")
-                .unwrap(),
+            to_english("transaction Tron refusée : CONTRACT_VALIDATE_ERROR x").unwrap(),
             "Tron transaction refused: CONTRACT_VALIDATE_ERROR x"
         );
     }
@@ -13350,14 +13272,13 @@ mod tests {
                     .any(|(fr, _)| *fr == message);
                 // No French left around the values: its colons follow a space.
                 let variable = message != literal
-                    && translate_dynamic_error(&message).is_some_and(|en| !en.contains(" : "));
+                    && to_english(&message).is_some_and(|en| !en.contains(" : "));
                 assert!(fixed || variable, "no English text: {message}");
             }
         }
         assert!(errors > 50, "errors not found in the code");
         assert_eq!(
-            translate_dynamic_error("serveur Zcash https://x:443 injoignable : transport error")
-                .unwrap(),
+            to_english("serveur Zcash https://x:443 injoignable : transport error").unwrap(),
             "Zcash server https://x:443 unreachable: transport error"
         );
         for (fr, en) in [
@@ -13374,10 +13295,7 @@ mod tests {
                 source.contains(&format!("\"{fr}\"")),
                 "no longer in the code: {fr}"
             );
-            assert_eq!(
-                translate_dynamic_error(&format!("{fr} (x)")),
-                Some(format!("{en} (x)"))
-            );
+            assert_eq!(to_english(&format!("{fr} (x)")), Some(format!("{en} (x)")));
         }
     }
 
@@ -13416,7 +13334,7 @@ mod tests {
                     .iter()
                     .find(|(fr, _)| *fr == message)
                     .map(|(_, en)| en.to_string())
-                    .or_else(|| translate_dynamic_error(&message));
+                    .or_else(|| to_english(&message));
                 assert_eq!(translated.as_deref(), Some(english));
             }
         }
@@ -13477,7 +13395,7 @@ mod tests {
             ),
         ] {
             assert!(source.contains(&format!("\"{written}\"")), "no longer in the code: {written}");
-            assert_eq!(translate_dynamic_error(&message).as_deref(), Some(english));
+            assert_eq!(to_english(&message).as_deref(), Some(english));
         }
         for fixed in [
             STILL_WAITING,
@@ -13532,27 +13450,27 @@ mod tests {
             assert!(EXACT_ERROR_TRANSLATIONS.iter().any(|(fr, _)| *fr == message), "sans traduction : {message}");
         }
         assert_eq!(
-            translate_dynamic_error("XRP insuffisants : 0.500000 XRP envoyables (1.000000 XRP restent bloqués par la réserve du réseau), 2.000000 XRP + 0.000010 XRP de frais demandés").unwrap(),
+            to_english("XRP insuffisants : 0.500000 XRP envoyables (1.000000 XRP restent bloqués par la réserve du réseau), 2.000000 XRP + 0.000010 XRP de frais demandés").unwrap(),
             "insufficient XRP: 0.500000 XRP sendable (1.000000 XRP stay locked by the network reserve), 2.000000 XRP + 0.000010 XRP in fees requested"
         );
         assert_eq!(
-            translate_dynamic_error("ce destinataire n'est pas encore activé : envoyez-lui au moins 1.000000 XRP (réserve du réseau)").unwrap(),
+            to_english("ce destinataire n'est pas encore activé : envoyez-lui au moins 1.000000 XRP (réserve du réseau)").unwrap(),
             "this recipient is not activated yet: send it at least 1.000000 XRP (network reserve)"
         );
         assert_eq!(
-            translate_dynamic_error("transaction XRP refusée : terNO_ACCOUNT x").unwrap(),
+            to_english("transaction XRP refusée : terNO_ACCOUNT x").unwrap(),
             "XRP transaction refused: terNO_ACCOUNT x"
         );
         assert_eq!(
-            translate_dynamic_error("transaction XRP refusée : tecNO_DST_INSUF_XRP x — frais du réseau prélevés (identifiant AB12)").unwrap(),
+            to_english("transaction XRP refusée : tecNO_DST_INSUF_XRP x — frais du réseau prélevés (identifiant AB12)").unwrap(),
             "XRP transaction refused: tecNO_DST_INSUF_XRP x — network fee charged (ID AB12)"
         );
         assert_eq!(
-            translate_dynamic_error("les frais XRP ont augmenté depuis la confirmation (0.000020 au lieu de 0.000010 XRP) — relancez l'envoi").unwrap(),
+            to_english("les frais XRP ont augmenté depuis la confirmation (0.000020 au lieu de 0.000010 XRP) — relancez l'envoi").unwrap(),
             "XRP fees increased since the confirmation (0.000020 instead of 0.000010 XRP) — start again"
         );
         assert_eq!(
-            translate_dynamic_error(
+            to_english(
                 "frais du réseau XRP anormalement élevés (0.002000 XRP) — réessayez plus tard"
             )
             .unwrap(),
@@ -13607,24 +13525,23 @@ mod tests {
             );
         }
         assert_eq!(
-            translate_dynamic_error("XLM insuffisants : 0.5000000 XLM envoyables (1.0000000 XLM restent bloqués par la réserve du réseau), 2.0000000 XLM + 0.0018460 XLM de frais demandés").unwrap(),
+            to_english("XLM insuffisants : 0.5000000 XLM envoyables (1.0000000 XLM restent bloqués par la réserve du réseau), 2.0000000 XLM + 0.0018460 XLM de frais demandés").unwrap(),
             "insufficient XLM: 0.5000000 XLM sendable (1.0000000 XLM stay locked by the network reserve), 2.0000000 XLM + 0.0018460 XLM in fees requested"
         );
         assert_eq!(
-            translate_dynamic_error("ce destinataire n'est pas encore activé : envoyez-lui au moins 1.0000000 XLM (réserve du réseau)").unwrap(),
+            to_english("ce destinataire n'est pas encore activé : envoyez-lui au moins 1.0000000 XLM (réserve du réseau)").unwrap(),
             "this recipient is not activated yet: send it at least 1.0000000 XLM (network reserve)"
         );
         assert_eq!(
-            translate_dynamic_error("transaction Stellar refusée : tx_failed op_underfunded")
-                .unwrap(),
+            to_english("transaction Stellar refusée : tx_failed op_underfunded").unwrap(),
             "Stellar transaction refused: tx_failed op_underfunded"
         );
         assert_eq!(
-            translate_dynamic_error("réseau Stellar lent : transaction ab12 envoyée mais pas encore confirmée — vérifiez l'historique avant de renvoyer").unwrap(),
+            to_english("réseau Stellar lent : transaction ab12 envoyée mais pas encore confirmée — vérifiez l'historique avant de renvoyer").unwrap(),
             "slow Stellar network: transaction ab12 sent but not confirmed yet — check the history before sending again"
         );
         assert_eq!(
-            translate_dynamic_error("les frais Stellar ont augmenté depuis la confirmation (0.0020000 au lieu de 0.0018460 XLM) — relancez l'envoi").unwrap(),
+            to_english("les frais Stellar ont augmenté depuis la confirmation (0.0020000 au lieu de 0.0018460 XLM) — relancez l'envoi").unwrap(),
             "Stellar fees increased since the confirmation (0.0020000 instead of 0.0018460 XLM) — start again"
         );
     }
@@ -13671,19 +13588,19 @@ mod tests {
             );
         }
         assert_eq!(
-            translate_dynamic_error("NEAR insuffisants : 0.5 NEAR envoyables (0.00182 NEAR restent réservés au stockage du compte), 2 NEAR + 0.0005 NEAR de frais demandés").unwrap(),
+            to_english("NEAR insuffisants : 0.5 NEAR envoyables (0.00182 NEAR restent réservés au stockage du compte), 2 NEAR + 0.0005 NEAR de frais demandés").unwrap(),
             "insufficient NEAR: 0.5 NEAR sendable (0.00182 NEAR stay reserved for the account storage), 2 NEAR + 0.0005 NEAR in fees requested"
         );
         assert_eq!(
-            translate_dynamic_error("ce destinataire n'est pas encore activé : envoyez-lui au moins 0.00182 NEAR (stockage du compte)").unwrap(),
+            to_english("ce destinataire n'est pas encore activé : envoyez-lui au moins 0.00182 NEAR (stockage du compte)").unwrap(),
             "this recipient is not activated yet: send it at least 0.00182 NEAR (account storage)"
         );
         assert_eq!(
-            translate_dynamic_error("transaction NEAR refusée : INVALID_TRANSACTION x").unwrap(),
+            to_english("transaction NEAR refusée : INVALID_TRANSACTION x").unwrap(),
             "NEAR transaction refused: INVALID_TRANSACTION x"
         );
         assert_eq!(
-            translate_dynamic_error("les frais NEAR ont augmenté depuis la confirmation (0.0006 au lieu de 0.0005 NEAR) — relancez l'envoi").unwrap(),
+            to_english("les frais NEAR ont augmenté depuis la confirmation (0.0006 au lieu de 0.0005 NEAR) — relancez l'envoi").unwrap(),
             "NEAR fees increased since the confirmation (0.0006 instead of 0.0005 NEAR) — start again"
         );
     }
@@ -13719,19 +13636,19 @@ mod tests {
             assert!(EXACT_ERROR_TRANSLATIONS.iter().any(|(fr, _)| *fr == message), "sans traduction : {message}");
         }
         assert_eq!(
-            translate_dynamic_error("ADA insuffisants : 5.000000 ADA dépensables, 4.500000 ADA + frais demandés, et la monnaie rendue doit porter au moins 0.986990 ADA — envoyez le maximum ou un montant plus petit").unwrap(),
+            to_english("ADA insuffisants : 5.000000 ADA dépensables, 4.500000 ADA + frais demandés, et la monnaie rendue doit porter au moins 0.986990 ADA — envoyez le maximum ou un montant plus petit").unwrap(),
             "insufficient ADA: 5.000000 ADA spendable, 4.500000 ADA + fees requested, and the change must carry at least 0.986990 ADA — send the maximum or a smaller amount"
         );
         assert_eq!(
-            translate_dynamic_error("montant trop petit : chaque envoi Cardano porte au moins 0.986990 ADA (minimum du réseau)").unwrap(),
+            to_english("montant trop petit : chaque envoi Cardano porte au moins 0.986990 ADA (minimum du réseau)").unwrap(),
             "amount too small: every Cardano transfer carries at least 0.986990 ADA (network minimum)"
         );
         assert_eq!(
-            translate_dynamic_error("transaction Cardano refusée : x").unwrap(),
+            to_english("transaction Cardano refusée : x").unwrap(),
             "Cardano transaction refused: x"
         );
         assert_eq!(
-            translate_dynamic_error("les frais Cardano ont augmenté depuis la confirmation (0.180000 au lieu de 0.170000 ADA) — relancez l'envoi").unwrap(),
+            to_english("les frais Cardano ont augmenté depuis la confirmation (0.180000 au lieu de 0.170000 ADA) — relancez l'envoi").unwrap(),
             "Cardano fees increased since the confirmation (0.180000 instead of 0.170000 ADA) — start again"
         );
     }
@@ -13885,7 +13802,7 @@ mod tests {
                 "the MoonPay Trade swap would deliver less than the guaranteed minimum to your address (10 instead of at least 12) — refusing to sign",
             ),
         ] {
-            assert_eq!(translate_dynamic_error(fr).as_deref(), Some(en));
+            assert_eq!(to_english(fr).as_deref(), Some(en));
         }
     }
 
@@ -13943,7 +13860,7 @@ mod tests {
             ),
             ("adresse d'un autre réseau que Bittensor (format SS58 0 au lieu de 42)", "address from another network than Bittensor (SS58 format 0 instead of 42)"),
         ] {
-            assert_eq!(translate_dynamic_error(fr).as_deref(), Some(en));
+            assert_eq!(to_english(fr).as_deref(), Some(en));
         }
     }
 
@@ -13985,15 +13902,15 @@ mod tests {
             );
         }
         assert_eq!(
-            translate_dynamic_error("STX insuffisants : 1.000000 STX disponibles (5.000000 STX bloqués par le stacking), 2.000000 STX + 0.003000 STX de frais demandés").unwrap(),
+            to_english("STX insuffisants : 1.000000 STX disponibles (5.000000 STX bloqués par le stacking), 2.000000 STX + 0.003000 STX de frais demandés").unwrap(),
             "insufficient STX: 1.000000 STX available (5.000000 STX locked by stacking), 2.000000 STX + 0.003000 STX in fees requested"
         );
         assert_eq!(
-            translate_dynamic_error("transaction Stacks refusée : BadNonce").unwrap(),
+            to_english("transaction Stacks refusée : BadNonce").unwrap(),
             "Stacks transaction refused: BadNonce"
         );
         assert_eq!(
-            translate_dynamic_error("les frais Stacks ont augmenté depuis la confirmation (0.004000 au lieu de 0.003000 STX) — relancez l'envoi").unwrap(),
+            to_english("les frais Stacks ont augmenté depuis la confirmation (0.004000 au lieu de 0.003000 STX) — relancez l'envoi").unwrap(),
             "Stacks fees increased since the confirmation (0.004000 instead of 0.003000 STX) — start again"
         );
     }
@@ -14054,7 +13971,7 @@ mod tests {
             ("nœud Tezos : réponse 502 Bad Gateway", "Tezos node: response 502 Bad Gateway"),
             ("constante Tezos cost_per_byte illisible", "unreadable Tezos constant cost_per_byte"),
         ] {
-            assert_eq!(translate_dynamic_error(fr).as_deref(), Some(en), "{fr}");
+            assert_eq!(to_english(fr).as_deref(), Some(en), "{fr}");
         }
     }
 
@@ -14100,19 +14017,19 @@ mod tests {
             );
         }
         assert_eq!(
-            translate_dynamic_error("DOGE insuffisants : 12.00000000 DOGE demandés, 3.49885600 DOGE envoyables au plus (frais déduits)").unwrap(),
+            to_english("DOGE insuffisants : 12.00000000 DOGE demandés, 3.49885600 DOGE envoyables au plus (frais déduits)").unwrap(),
             "insufficient DOGE: 12.00000000 DOGE requested, 3.49885600 DOGE sendable at most (fees deducted)"
         );
         assert_eq!(
-            translate_dynamic_error("les frais Dogecoin ont augmenté depuis la confirmation (0.12000000 au lieu de 0.11000000 DOGE) — relancez l'envoi").unwrap(),
+            to_english("les frais Dogecoin ont augmenté depuis la confirmation (0.12000000 au lieu de 0.11000000 DOGE) — relancez l'envoi").unwrap(),
             "Dogecoin fees increased since the confirmation (0.12000000 instead of 0.11000000 DOGE) — start again"
         );
         assert_eq!(
-            translate_dynamic_error("transaction Dogecoin refusée : Missing inputs").unwrap(),
+            to_english("transaction Dogecoin refusée : Missing inputs").unwrap(),
             "Dogecoin transaction refused: Missing inputs"
         );
         assert_eq!(
-            translate_dynamic_error("service Dogecoin : réponse 429 Too Many Requests").unwrap(),
+            to_english("service Dogecoin : réponse 429 Too Many Requests").unwrap(),
             "Dogecoin service: response 429 Too Many Requests"
         );
         for prefix in [
@@ -14299,7 +14216,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                translate_dynamic_error(message).as_deref(),
+                to_english(message).as_deref(),
                 Some(english),
                 "{message}"
             );
@@ -14351,7 +14268,7 @@ mod tests {
             ("sauvegarde incomplète sur la clé USB (part.asc absent)", "(part.asc missing)"),
             ("fichier de sauvegarde anormalement gros sur la clé USB (part.asc)", "(part.asc)"),
         ] {
-            assert!(translate_dynamic_error(message).is_some_and(|en| en.contains(english)), "{message}");
+            assert!(to_english(message).is_some_and(|en| en.contains(english)), "{message}");
         }
     }
 

@@ -1124,7 +1124,7 @@ pub struct CacheError(String);
 
 impl std::fmt::Display for CacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "cache de blocs : {}", self.0)
+        write!(f, "block cache: {}", self.0)
     }
 }
 
@@ -1140,7 +1140,7 @@ fn height_of(block: &CompactBlock) -> BlockHeight {
 }
 
 fn poisoned() -> CacheError {
-    CacheError("verrou empoisonné".into())
+    CacheError("poisoned lock".into())
 }
 
 impl BlockSource for MemoryCache {
