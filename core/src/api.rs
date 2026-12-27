@@ -1057,13 +1057,49 @@ fn open_password_vault(
     Err(failure.unwrap_or_else(|| anyhow::anyhow!(vault::WRONG_PASSWORD)))
 }
 
+/// The device secret as it is stored, to put it back if the vault that was to replace
+/// its own cannot be written. What could not be read then is left alone: an entry that
+/// was there but out of reach must not be deleted.
+struct StoredVaultSecret {
+    in_store: Result<Option<Zeroizing<String>>>,
+    in_file: std::io::Result<Zeroizing<Vec<u8>>>,
+}
+
+impl StoredVaultSecret {
+    fn read(data_dir: &Path, store: &dyn secure_storage::KeyStore) -> Self {
+        let username = secure_storage::vault_secret_username(data_dir);
+        Self {
+            in_store: store.read(&username),
+            in_file: std::fs::read(data_dir.join(DEVICE_VAULT_SECRET_FILE)).map(Zeroizing::new),
+        }
+    }
+
+    fn put_back(&self, data_dir: &Path, store: &dyn secure_storage::KeyStore) {
+        let username = secure_storage::vault_secret_username(data_dir);
+        let _ = match &self.in_store {
+            Ok(Some(text)) => store.write(&username, text),
+            Ok(None) => store.remove(&username),
+            Err(_) => Ok(()),
+        };
+        let file = data_dir.join(DEVICE_VAULT_SECRET_FILE);
+        let _ = match &self.in_file {
+            Ok(content) => crate::durable::write_synced(&file, content),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => remove_if_present(&file),
+            Err(_) => Ok(()),
+        };
+    }
+}
+
 /// Writes the password vault of `master_entropy`, with a NEW device secret. Only
 /// for a wallet that has no password vault yet (conversion) or whose vault is being
 /// replaced (creation, restore): the device secret of an existing vault is
 /// overwritten.
 ///
 /// The vault only takes its name once the secret, read back from where it was
-/// stored, opens it. A crash before that leaves the previous state (see `durable`).
+/// stored, opens it. If that fails, the previous vault keeps its place and gets its
+/// secret back. A power cut between the new secret and the new name leaves an old
+/// vault without its secret: only a restore replaces a vault, and its two shares are
+/// at hand to start again.
 fn write_password_vault(
     data_dir: &Path,
     store: &dyn secure_storage::KeyStore,
@@ -1072,16 +1108,23 @@ fn write_password_vault(
 ) -> Result<()> {
     let secret = vault::new_device_secret()?;
     let file = vault::seal_password(master_entropy, device_password, &secret)?;
-    write_device_vault_secret(data_dir, store, &secret)?;
-    let reopened = open_password_vault(data_dir, store, &file, device_password)
-        .context("vérification du nouveau coffre de l'appareil")?;
-    anyhow::ensure!(
-        reopened.as_slice() == master_entropy,
-        "vérification du nouveau coffre de l'appareil : contenu différent"
-    );
-    let path = data_dir.join(DEVICE_PASSWORD_VAULT_FILE);
-    crate::durable::replace(&path, &path.with_extension("bin.tmp"), &file)
-        .context("écriture du coffre de l'appareil")
+    let previous = StoredVaultSecret::read(data_dir, store);
+    let written = (|| {
+        write_device_vault_secret(data_dir, store, &secret)?;
+        let reopened = open_password_vault(data_dir, store, &file, device_password)
+            .context("vérification du nouveau coffre de l'appareil")?;
+        anyhow::ensure!(
+            reopened.as_slice() == master_entropy,
+            "vérification du nouveau coffre de l'appareil : contenu différent"
+        );
+        let path = data_dir.join(DEVICE_PASSWORD_VAULT_FILE);
+        crate::durable::replace(&path, &path.with_extension("bin.tmp"), &file)
+            .context("écriture du coffre de l'appareil")
+    })();
+    if written.is_err() {
+        previous.put_back(data_dir, store);
+    }
+    written
 }
 
 /// What the device password opens: the password vault, or the OpenPGP vault of a
@@ -1091,8 +1134,8 @@ enum PasswordPath {
     Legacy(Vec<u8>),
 }
 
-/// The password vault whenever there is one: an OpenPGP vault left next to it (a
-/// conversion interrupted before its last step) is never read again.
+/// The password vault whenever there is one: an OpenPGP vault left next to it (see
+/// `finish_password_upgrade`) does not unlock anything any more.
 fn read_password_path(data_dir: &Path) -> Result<PasswordPath> {
     match std::fs::read(data_dir.join(DEVICE_PASSWORD_VAULT_FILE)) {
         Ok(file) => Ok(PasswordPath::Vault(file)),
@@ -1116,6 +1159,11 @@ fn read_password_path(data_dir: &Path) -> Result<PasswordPath> {
 ///    for its identity alone (`keep_legacy_biometric_path`);
 /// 3. the OpenPGP vault is deleted.
 ///
+/// An OpenPGP vault that was already next to a password vault is deleted only if it
+/// holds this wallet. 2.20.2 or older, started again on the same folder, does not see
+/// the password vault and makes a new wallet there: that one is left where it is, for
+/// the version that made it.
+///
 /// The caller treats a failure as "later": the wallet is unlocked either way.
 fn finish_password_upgrade(
     data_dir: &Path,
@@ -1123,15 +1171,29 @@ fn finish_password_upgrade(
     master_entropy: &[u8],
     device_password: &str,
 ) -> Result<()> {
-    if !data_dir.join(DEVICE_PASSWORD_VAULT_FILE).exists() {
+    let converted_now = !data_dir.join(DEVICE_PASSWORD_VAULT_FILE).exists();
+    if converted_now {
         write_password_vault(data_dir, store, master_entropy, device_password)?;
     }
     let legacy = data_dir.join(DEVICE_VAULT_FILE);
-    if legacy.exists() {
+    if legacy.exists()
+        && (converted_now || legacy_vault_holds(data_dir, master_entropy, device_password))
+    {
         keep_legacy_biometric_path(data_dir, master_entropy)?;
         remove_if_present(&legacy).context("suppression de l'ancien coffre impossible")?;
     }
     Ok(())
+}
+
+/// Whether the OpenPGP vault opens with this password and holds `master_entropy`.
+fn legacy_vault_holds(data_dir: &Path, master_entropy: &[u8], device_password: &str) -> bool {
+    std::fs::read(data_dir.join(DEVICE_VAULT_FILE)).is_ok_and(|message| {
+        with_device_privkey_path(data_dir, |privkey_path| {
+            pgp_engine::decrypt_share(&message, privkey_path, device_password)
+        })
+        .map(Zeroizing::new)
+        .is_ok_and(|held| held.as_slice() == master_entropy)
+    })
 }
 
 /// Windows Hello was enabled up to 2.20.2 and has not been used since: the secret
@@ -1475,8 +1537,9 @@ fn restore_wallet_with(
 
     let (device_pub, device_priv) = generate_pgp_identity("device", new_device_password)?;
     let device_priv = Zeroizing::new(device_priv); // see the equivalent comment in create_wallet
-    std::fs::write(data_dir.join(DEVICE_PUBKEY_FILE), &device_pub)?;
-    write_device_privkey(data_dir, &device_priv)?;
+
+    // The vault first. If it cannot be written, the old wallet still opens: its vault,
+    // its device secret, and its private key, which a vault from 2.20.2 or older needs.
     write_password_vault(
         data_dir,
         active_key_store(),
@@ -1487,6 +1550,9 @@ fn restore_wallet_with(
     // password must not open anything here any more.
     remove_if_present(&data_dir.join(DEVICE_VAULT_FILE))
         .context("suppression de l'ancien coffre impossible")?;
+    // Then the identity, which only the certificate and the messages use.
+    std::fs::write(data_dir.join(DEVICE_PUBKEY_FILE), &device_pub)?;
+    write_device_privkey(data_dir, &device_priv)?;
 
     // Proving possession of 2 backup shares is a far stronger proof of identity than a
     // password; any anti-brute-force lock built up on the old password (before the
@@ -12591,6 +12657,11 @@ mod tests {
         );
         assert!(!dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
         assert_eq!(std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap(), legacy);
+        // Nor is the device secret made for it left behind.
+        assert!(active_key_store()
+            .read(&secure_storage::vault_secret_username(&dir))
+            .unwrap()
+            .is_none());
 
         std::fs::remove_dir(&obstacle).unwrap();
         assert_eq!(
@@ -12632,6 +12703,39 @@ mod tests {
             "le coffre du mot de passe n'est pas réécrit, ni son secret remplacé"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 2.20.2 started again on the folder of a converted wallet does not see the
+    /// password vault, and creates another wallet there. Its vault is not a leftover:
+    /// it stays, whether its password is the same or not.
+    #[test]
+    fn a_wallet_made_since_by_an_older_version_is_not_deleted() {
+        for other_password in [
+            TEST_PASSWORD,
+            "un autre mot de passe, bien assez long aussi",
+        ] {
+            let dir = fresh_dir("vault_v2_older_version_again");
+            let addresses = create_wallet(&dir, TEST_PASSWORD).unwrap().addresses;
+            let other = create_legacy_wallet(&dir, other_password);
+            let its_vault = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+
+            for _ in 0..2 {
+                assert_eq!(
+                    initial_addresses_for(&dir, TEST_PASSWORD).evm,
+                    addresses.evm
+                );
+            }
+            assert_eq!(
+                std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap(),
+                its_vault
+            );
+            // What that version needs to open it is still there.
+            assert_eq!(
+                read_with_the_device_key(&dir, &files_of(&dir), other_password),
+                vec![other]
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// Windows Hello enabled up to 2.20.2, the password used first: the password path
@@ -12851,6 +12955,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A restore whose vault cannot be written: the wallet it was to replace still opens
+    /// with its password, from a password vault or from one of 2.20.2 or older. Once the
+    /// cause is gone, the same restore goes through.
+    #[test]
+    fn a_restore_that_fails_leaves_the_old_wallet_openable() {
+        let sealer = FakeSealer { fail_enroll: false };
+        let source = fresh_dir("vault_v2_failed_restore_source");
+        let created = create_wallet(&source, TEST_PASSWORD).unwrap();
+        let [b1, b2, _] = &created.backups[..] else {
+            panic!("3 parts attendues")
+        };
+        let new_password = "un autre mot de passe, bien assez long aussi";
+        for legacy in [false, true] {
+            let dir = fresh_dir("vault_v2_failed_restore_target");
+            let old = if legacy {
+                evm_of(&create_legacy_wallet(&dir, TEST_PASSWORD))
+            } else {
+                create_wallet(&dir, TEST_PASSWORD).unwrap().addresses.evm
+            };
+            let restore = || {
+                restore_wallet_with(
+                    &dir,
+                    new_password,
+                    (&b1.encrypted_share, &b1.privkey_armored, &b1.passphrase),
+                    (&b2.encrypted_share, &b2.privkey_armored, &b2.passphrase),
+                    &sealer,
+                )
+            };
+            // A folder where the vault's temporary file goes: it cannot be written.
+            let obstacle = dir
+                .join(DEVICE_PASSWORD_VAULT_FILE)
+                .with_extension("bin.tmp");
+            std::fs::create_dir(&obstacle).unwrap();
+            assert!(restore().is_err());
+            assert!(unlock_wallet(&dir, new_password).is_err());
+            assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, old);
+
+            std::fs::remove_dir(&obstacle).unwrap();
+            assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, old);
+            restore().expect("restauration");
+            assert_eq!(
+                initial_addresses_for(&dir, new_password).evm,
+                created.addresses.evm
+            );
+            assert!(unlock_wallet(&dir, TEST_PASSWORD).is_err());
+            // The messages go with the new identity and its password.
+            let pubkey = read_device_pubkey_armored(&dir).unwrap();
+            let message = crate::messaging::encrypt_message(&[pubkey], "bonjour").unwrap();
+            assert_eq!(
+                decrypt_incoming_message(&dir, new_password, &message).unwrap(),
+                "bonjour"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let _ = std::fs::remove_dir_all(&source);
+    }
+
     /// A reset leaves none of the vault's files, nor its secret in the OS store, and
     /// the device takes a new wallet.
     #[test]
@@ -12932,6 +13093,58 @@ mod tests {
         fn remove(&self, _username: &str) -> Result<()> {
             Err(anyhow::anyhow!("coffre OS indisponible (simulé)"))
         }
+    }
+
+    /// The secret of the vault being replaced goes back where it was. An OS store that
+    /// could not be read then is left as it is: what it holds may be that secret.
+    #[test]
+    fn what_could_not_be_read_is_not_deleted_when_the_secret_is_put_back() {
+        /// Answers `read` with an error, and counts what is asked of it next.
+        struct Unreadable(std::sync::atomic::AtomicUsize);
+        impl secure_storage::KeyStore for Unreadable {
+            fn write(&self, _username: &str, _secret: &str) -> Result<()> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+            fn read(&self, _username: &str) -> Result<Option<Zeroizing<String>>> {
+                Err(anyhow::anyhow!("coffre OS indisponible (simulé)"))
+            }
+            fn remove(&self, _username: &str) -> Result<()> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+        }
+        let dir = fresh_dir("vault_v2_put_back");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(DEVICE_VAULT_SECRET_FILE);
+
+        let store = Unreadable(Default::default());
+        std::fs::write(&file, "before").unwrap();
+        let previous = StoredVaultSecret::read(&dir, &store);
+        std::fs::write(&file, "after").unwrap();
+        previous.put_back(&dir, &store);
+        assert_eq!(std::fs::read(&file).unwrap(), b"before");
+        assert_eq!(store.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+        // Nothing was there: nothing stays.
+        std::fs::remove_file(&file).unwrap();
+        let memory = secure_storage::InMemoryKeyStore::default();
+        let store: &dyn secure_storage::KeyStore = &memory;
+        let username = secure_storage::vault_secret_username(&dir);
+        let previous = StoredVaultSecret::read(&dir, store);
+        std::fs::write(&file, "after").unwrap();
+        store.write(&username, "after").unwrap();
+        previous.put_back(&dir, store);
+        assert!(!file.exists() && store.read(&username).unwrap().is_none());
+
+        // In the store: back in the store.
+        store.write(&username, "before").unwrap();
+        let previous = StoredVaultSecret::read(&dir, store);
+        store.write(&username, "after").unwrap();
+        previous.put_back(&dir, store);
+        assert_eq!(store.read(&username).unwrap().unwrap().as_str(), "before");
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Without an OS store the device secret goes to a file, and the vault is written

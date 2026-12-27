@@ -17,10 +17,20 @@ pub fn write_synced(path: &Path, content: &[u8]) -> std::io::Result<()> {
 }
 
 /// Replaces `path` with `content`: written and flushed under `temporary` (in the same
-/// folder), then renamed over `path`. On failure, `path` is untouched and the temporary
-/// file is removed.
+/// folder), read back, then renamed over `path`. On failure, `path` is untouched and the
+/// temporary file is removed.
 pub fn replace(path: &Path, temporary: &Path, content: &[u8]) -> std::io::Result<()> {
-    let written = write_synced(temporary, content).and_then(|()| std::fs::rename(temporary, path));
+    let written = write_synced(temporary, content)
+        .and_then(|()| std::fs::read(temporary))
+        .and_then(|read| {
+            if read == content {
+                std::fs::rename(temporary, path)
+            } else {
+                Err(std::io::Error::other(
+                    "the file read back is not the one written",
+                ))
+            }
+        });
     if written.is_err() {
         let _ = std::fs::remove_file(temporary);
     }
