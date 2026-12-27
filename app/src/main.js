@@ -1286,6 +1286,8 @@ const I18N = {
     "frost.oldTitleMain": "Ancien compte (Mainnet) — à vider",
     "frost.oldTitleTest": "Ancien compte (réseau de test) — à vider",
     "frost.oldHint": "Compte récupéré avec le membre 3. Transférez tout vers le nouveau compte, puis retirez-le.",
+    "frost.oldMainHint": "Compte récupéré avec le membre 3. Transférez tout vers votre compte ZEC ordinaire, puis retirez-le.",
+    "frost.unreadable": "Ce compte ne peut pas être lu : {error}. Fermez puis rouvrez l'application. Si cela continue, le co-signataire et la sauvegarde (membre 3) peuvent toujours le vider : « frost-zec qr sign-local » (voir le README de frost-zec). Le retirer met ses fichiers de côté, rien n'est effacé.",
     "frost.sweep": "Tout transférer vers le nouveau compte…",
     "frost.sweepTitle": "Transférer l'ancien compte",
     "frost.sweepStep2": "{amount} {unit} vers le nouveau compte (frais {fee} {unit}). Entrez votre mot de passe pour créer la demande de signature.",
@@ -2119,6 +2121,8 @@ const I18N = {
     "frost.oldTitleMain": "Old account (Mainnet) — to empty",
     "frost.oldTitleTest": "Old account (testnet) — to empty",
     "frost.oldHint": "Account recovered with member 3. Move everything to the new account, then remove it.",
+    "frost.oldMainHint": "Account recovered with member 3. Move everything to your ordinary ZEC account, then remove it.",
+    "frost.unreadable": "This account cannot be read: {error}. Close the app and open it again. If it goes on, the co-signer and the backup (member 3) can still empty it: “frost-zec qr sign-local” (see frost-zec's README). Removing it sets its files aside, nothing is deleted.",
     "frost.sweep": "Move everything to the new account…",
     "frost.sweepTitle": "Move the old account",
     "frost.sweepStep2": "{amount} {unit} to the new account (fee {fee} {unit}). Enter your password to create the signing request.",
@@ -10294,8 +10298,13 @@ const FROST_FRAME_MS = 250;
 let frostQrTimer = null;
 let frostQrToken = 0;
 let frostFlow = null;
-// The last sync error of each network, shown under its account.
+// The last sync error of each account (`frostKey`), shown on its card.
 const frostSyncErrors = {};
+
+// A network has one account in use, and at times an old one to empty.
+function frostKey({ network, old }) {
+  return old ? `${network}-old` : network;
+}
 
 function frostEl(id) {
   return document.getElementById(id);
@@ -10318,6 +10327,7 @@ async function loadFrostAccounts() {
   const list = frostEl("frost-accounts");
   try {
     const accounts = await invoke("frost_accounts");
+    const has = (network) => accounts.some((a) => a.network === network && !a.old);
     if (accounts.length) {
       list.replaceChildren(...accounts.map(frostAccountRow));
     } else {
@@ -10326,7 +10336,6 @@ async function loadFrostAccounts() {
       empty.textContent = t("frost.none");
       list.replaceChildren(empty);
     }
-    const has = (network) => accounts.some((a) => a.network === network && !a.old);
     const busy = (network) => accounts.some((a) => a.network === network);
     // No FROST account is created or recovered on Mainnet any more
     // (zcash/pqzcash#49): those buttons exist for testnet only.
@@ -10349,38 +10358,74 @@ function frostUnit(network) {
   return network === "test" ? "TAZ" : "ZEC";
 }
 
-// The card of an old account a recovery is emptying: its balance and
-// address, the sweep to the new account, and its removal.
-function frostOldAccountRow(account) {
+// The line of a card that says how far the account is synced, or why it is not.
+function frostSyncLine(account) {
+  const line = document.createElement("p");
+  const error = !frostSyncing && frostSyncErrors[frostKey(account)];
+  line.className = error ? "error" : "muted";
+  line.textContent = error ? t("frost.syncFailed", { error }) : frostSyncedText(account);
+  return line;
+}
+
+// The button that removes an account.
+function frostRemoval(account) {
+  return account.old
+    ? frostRemoveButton(t("frost.removeOld"), "frost_remove_old", account)
+    : frostRemoveButton(t("frost.remove"), "frost_remove", account);
+}
+
+// The card of an account that cannot be read: the reason, and its removal.
+function frostUnreadableRow(account) {
   const row = document.createElement("div");
   row.className = "card frost-account";
   const title = document.createElement("h3");
-  title.textContent = t(account.network === "main" ? "frost.oldTitleMain" : "frost.oldTitleTest");
+  if (account.old) title.textContent = t(account.network === "main" ? "frost.oldTitleMain" : "frost.oldTitleTest");
+  else title.textContent = account.network === "main" ? t("frost.mainnet") : t("frost.testnet");
+  const reason = document.createElement("p");
+  reason.className = "error";
+  reason.textContent = t("frost.unreadable", { error: account.error });
+  row.append(title, reason, frostRemoval(account));
+  return row;
+}
+
+// The card of an old account a recovery is emptying: its balance and address, the
+// transfer of everything it holds, and its removal. On testnet it goes to the new
+// account; on Mainnet, where nothing is paid into a FROST account any more, to the
+// wallet's ordinary shielded account.
+function frostOldAccountRow(account) {
+  const main = account.network === "main";
+  const row = document.createElement("div");
+  row.className = "card frost-account";
+  const title = document.createElement("h3");
+  title.textContent = t(main ? "frost.oldTitleMain" : "frost.oldTitleTest");
   const hint = document.createElement("p");
   hint.className = "muted";
-  hint.textContent = t("frost.oldHint");
+  hint.textContent = t(main ? "frost.oldMainHint" : "frost.oldHint");
   const balance = document.createElement("p");
   balance.textContent = t("frost.balance", {
     spendable: frostZec(account.spendable),
     pending: frostZec(account.pending),
     unit: frostUnit(account.network),
   });
-  const sync = document.createElement("p");
-  sync.className = "muted";
-  sync.textContent = frostSyncedText(account);
+  const sync = frostSyncLine(account);
   const address = document.createElement("code");
   address.className = "frost-address";
   address.textContent = frostShortAddress(account.address);
   address.title = account.address;
   const actions = document.createElement("div");
   actions.className = "row-buttons";
-  actions.append(frostButton("primary", t("frost.sweep"), () => openFrostSweep(account.network)));
-  const remove = frostRemoveButton(t("frost.removeOld"), "frost_remove_old", account.network);
-  row.append(title, hint, balance, sync, address, actions, remove);
+  actions.append(
+    main
+      ? frostButton("primary", t("frost.moveOut"), () => openFrostMoveOut(account))
+      : frostButton("primary", t("frost.sweep"), () => openFrostSweep(account)),
+  );
+  row.append(title, hint, balance, sync, address, actions, frostRemoval(account));
   return row;
 }
 
+// The card of an account.
 function frostAccountRow(account) {
+  if (account.error) return frostUnreadableRow(account);
   if (account.old) return frostOldAccountRow(account);
   const row = document.createElement("div");
   row.className = "card frost-account";
@@ -10392,15 +10437,8 @@ function frostAccountRow(account) {
     pending: frostZec(account.pending),
     unit: frostUnit(account.network),
   });
-  const sync = document.createElement("p");
-  sync.className = "muted";
-  sync.textContent = frostSyncedText(account);
-  const syncError = frostSyncErrors[account.network];
-  if (syncError && !frostSyncing) {
-    sync.className = "error";
-    sync.textContent = t("frost.syncFailed", { error: syncError });
-  }
-  const remove = frostRemoveButton(t("frost.remove"), "frost_remove", account.network);
+  const sync = frostSyncLine(account);
+  const remove = frostRemoval(account);
   const actions = document.createElement("div");
   actions.className = "row-buttons";
   // Mainnet: FROST is retired (zcash/pqzcash#49). The card says so and offers
@@ -10411,7 +10449,7 @@ function frostAccountRow(account) {
   retired.textContent = t("frost.mainRetired");
   if (account.network === "main" && account.confirmed) {
     actions.append(
-      frostButton("primary", t("frost.moveOut"), () => openFrostMoveOut(account.network)),
+      frostButton("primary", t("frost.moveOut"), () => openFrostMoveOut(account)),
     );
     row.append(title, retired, balance, sync, actions, remove);
     return row;
@@ -10470,13 +10508,13 @@ function openFrostFinish(network) {
 // then be created.
 let frostRemoving = false;
 
-function frostRemoveButton(label, command, network) {
+function frostRemoveButton(label, command, account) {
   return frostButton("link", label, async () => {
     if (frostRemoving) return;
     frostRemoving = true;
     try {
       await syncFrostAccounts();
-      if (await invoke(command, { network })) delete frostSyncErrors[network];
+      if (await invoke(command, { network: account.network })) delete frostSyncErrors[frostKey(account)];
     } catch (e) {
       alert(t("common.error", { err: e }));
     } finally {
@@ -10497,13 +10535,14 @@ async function syncFrostAccounts() {
   if (frostSyncing) return frostSyncing;
   frostSyncing = (async () => {
     const accounts = await loadFrostAccounts();
-    // One sync per network: it covers the account and an old one to sweep.
-    for (const network of new Set(accounts.map((a) => a.network))) {
+    // One after the other, whatever happens to each: an account that cannot be
+    // synced must not keep another one from being emptied.
+    for (const account of accounts) {
       try {
-        await invoke("frost_sync", { network });
-        delete frostSyncErrors[network];
+        await invoke("frost_sync", { network: account.network, old: account.old });
+        delete frostSyncErrors[frostKey(account)];
       } catch (e) {
-        frostSyncErrors[network] = String(e);
+        frostSyncErrors[frostKey(account)] = String(e);
       }
     }
     return accounts;
@@ -10524,17 +10563,17 @@ function frostSyncedText(account) {
     : t("frost.notSynced");
 }
 
-// Syncs before an account is emptied: what can be moved, whether the last
+// Syncs before `account` is emptied: what can be moved, whether the last
 // transfer is in a block, and how long the next one has to reach one, all come
 // from the last sync. A transfer could not be sent offline: that is said here,
 // before the co-signer is asked to sign. False if the window was closed
 // meanwhile.
-async function frostSyncFirst(network) {
+async function frostSyncFirst(account) {
   const flow = frostFlow;
   syncFrostAccounts();
   await frostWaitForSync();
   if (frostFlow !== flow) return false;
-  const error = frostSyncErrors[network];
+  const error = frostSyncErrors[frostKey(account)];
   if (error) throw t("frost.syncFailed", { error });
   return true;
 }
@@ -10816,11 +10855,12 @@ async function openFrostSend(network) {
 
 // The recovery's sweep: every spendable note of the old account to the new
 // one, confirmed in a native window by the backend, then signed as a send.
-async function openFrostSweep(network) {
+async function openFrostSweep(account) {
+  const { network } = account;
   frostOpen(t("frost.sweepTitle"));
-  frostFlow = { kind: "sweep", network };
+  frostFlow = { kind: "sweep", network, old: true };
   try {
-    if (!(await frostSyncFirst(network))) return;
+    if (!(await frostSyncFirst(account))) return;
     const summary = await invoke("frost_sweep_prepare", { network });
     frostSigning(t("frost.sweepStep2", { ...summary, unit: frostUnit(network) }), summary.remaining);
   } catch (e) {
@@ -10831,14 +10871,15 @@ async function openFrostSweep(network) {
 // A Mainnet account moved out: every coin, less the fee, to the current
 // profile's shielded ZEC account. The backend checks that the address is this
 // wallet's, then asks for the native confirmation and the cancellation delay.
-async function openFrostMoveOut(network) {
+async function openFrostMoveOut(account) {
+  const { network, old } = account;
   frostOpen(t("frost.moveOutTitle"));
-  frostFlow = { kind: "moveOut", network };
+  frostFlow = { kind: "moveOut", network, old };
   try {
     const to = addressForCoin("zecs");
     if (!to) throw t("frost.moveOutNoAddress");
-    if (!(await frostSyncFirst(network))) return;
-    const summary = await invoke("frost_move_out_prepare", { network, to });
+    if (!(await frostSyncFirst(account))) return;
+    const summary = await invoke("frost_move_out_prepare", { network, old, to });
     frostSigning(t("frost.moveOutStep2", { ...summary, unit: frostUnit(network) }), summary.remaining);
   } catch (e) {
     frostFail(e);
@@ -10852,12 +10893,12 @@ async function openFrostMoveOut(network) {
 // closed.
 function frostSayRemaining(when, remaining) {
   if (!remaining || !frostFlow) return;
-  const { kind, network } = frostFlow;
+  const { kind, network, old } = frostFlow;
   const line = frostEl("frost-left");
   line.textContent = t(`frost.${when}${remaining.notes === 1 ? "One" : "Many"}`, {
     ...remaining,
     unit: frostUnit(network),
-    account: t(kind === "sweep" ? "frost.leftInOld" : "frost.leftIn"),
+    account: t(old ? "frost.leftInOld" : "frost.leftIn"),
     button: t(kind === "sweep" ? "frost.sweep" : "frost.moveOut"),
   });
   line.classList.remove("hidden");

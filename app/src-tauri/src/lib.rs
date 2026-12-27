@@ -11,7 +11,7 @@ use openpgp_wallet_core::{
     price_history, price_rpc, sent_recipients, wallet_flow,
 };
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -98,10 +98,6 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     (
         openpgp_wallet_core::zcash_frost::LAST_TRANSFER_WAITING,
         "nothing more to move, but the last transfer from this FROST account is not confirmed yet: try again in a few minutes, and do not remove this account before that. If it is never confirmed, the funds come back to this account after about an hour",
-    ),
-    (
-        openpgp_wallet_core::zcash_frost::OLD_ACCOUNT_FIRST,
-        "an old FROST account is still in this wallet, which can only empty it into this one: empty the old account and remove it first. If that is not possible, the co-signer and member 3 can empty it too: “frost-zec qr sign-local” (see frost-zec's README)",
     ),
     (
         "phrase de passe incorrecte, ou fichier de sauvegarde abîmé",
@@ -1213,6 +1209,10 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
         (
             "état de la chaîne Zcash illisible : ",
             "unreadable Zcash chain state: ",
+        ),
+        (
+            "version du réseau Zcash illisible : ",
+            "unreadable Zcash network version: ",
         ),
         ("paiement invalide (", "invalid payment ("),
         (
@@ -3057,17 +3057,19 @@ fn on_main_thread<T: Send + 'static>(
 ///
 /// Since 2026-10-07: the secure window (see `secure_confirm`), with a phrase to
 /// type.
-fn confirm_reset_window(app: &tauri::AppHandle) -> bool {
+fn confirm_reset_window(app: &tauri::AppHandle, dir: &Path) -> bool {
+    let mut paragraphs = vec![
+        text("Il sera effacé de cet ordinateur.", "It will be erased from this computer."),
+        text(
+            "Pour le retrouver, il vous faudra 2 parts de votre kit de sauvegarde. Sans elles, vos fonds seront perdus.",
+            "To get it back, you will need 2 shares of your backup kit. Without them, your funds will be lost.",
+        ),
+    ];
+    paragraphs.extend(frost_not_in_the_kit(dir));
     let mut details = SecureConfirmDetails::new(
         "trash",
         ("Supprimer le portefeuille ?", "Delete the wallet?"),
-        vec![
-            text("Il sera effacé de cet ordinateur.", "It will be erased from this computer."),
-            text(
-                "Pour le retrouver, il vous faudra 2 parts de votre kit de sauvegarde. Sans elles, vos fonds seront perdus.",
-                "To get it back, you will need 2 shares of your backup kit. Without them, your funds will be lost.",
-            ),
-        ],
+        paragraphs,
         ("Supprimer", "Delete"),
     );
     details.danger = true;
@@ -3077,6 +3079,23 @@ fn confirm_reset_window(app: &tauri::AppHandle) -> bool {
     ));
     details.phrase_prompt = Some(text("Pour confirmer, écrivez :", "To confirm, type:"));
     secure_confirm(app, details)
+}
+
+/// The backup kit does not hold a FROST account, and the account's files stay on this
+/// computer: only the wallet being deleted or replaced can sign with them, under its
+/// present password. Said while the account can still be emptied. Nothing is said of a
+/// testnet account, whose coins have no value.
+fn frost_not_in_the_kit(dir: &Path) -> Option<String> {
+    use openpgp_wallet_core::zcash_frost::{has_account, Net, Slot};
+    [Slot::Current, Slot::Old]
+        .into_iter()
+        .any(|slot| has_account(dir, Net::Main, slot))
+        .then(|| {
+            text(
+                "Votre compte FROST n'est pas dans ce kit : videz-le d'abord (page FROST).",
+                "Your FROST account is not in that kit: empty it first (FROST page).",
+            )
+        })
 }
 
 /// Deletes the local vault (see `api::reset_wallet`): lets the user go back to
@@ -3091,7 +3110,7 @@ fn confirm_reset_window(app: &tauri::AppHandle) -> bool {
 async fn reset_wallet(app: tauri::AppHandle) -> Result<(), String> {
     run_blocking(move || {
         let dir = data_dir(&app)?;
-        if !confirm_reset_window(&app) {
+        if !confirm_reset_window(&app, &dir) {
             return Err(translate_error(
                 "Réinitialisation annulée (confirmation refusée).",
             ));
@@ -3523,7 +3542,7 @@ fn list_archived_profiles(app: tauri::AppHandle) -> Result<Vec<ProfileLabelDto>,
 /// through the "receive" screen would go straight to them. The same defense as
 /// `confirm_transaction_native`: a confirmation outside the main page (see
 /// `secure_confirm`), so it cannot be faked or bypassed from a compromised frontend.
-fn confirm_restore_window(app: &tauri::AppHandle, check: &api::RestoreCheck) -> bool {
+fn confirm_restore_window(app: &tauri::AppHandle, dir: &Path, check: &api::RestoreCheck) -> bool {
     let short = |address: &str| {
         let chars: Vec<char> = address.chars().collect();
         if chars.len() <= 20 {
@@ -3537,31 +3556,33 @@ fn confirm_restore_window(app: &tauri::AppHandle, check: &api::RestoreCheck) -> 
         }
     };
     let english = UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
+    let mut paragraphs = vec![
+        text("Il remplacera celui de cet ordinateur.", "It will replace the one on this computer."),
+        if check.verified {
+            text(
+                "Parts vérifiées : elles viennent du même kit et redonnent bien son portefeuille.",
+                "Shares verified: they come from the same kit and give back its wallet.",
+            )
+        } else {
+            text(
+                "Sauvegarde faite avant les vérifications : assurez-vous que ces adresses sont bien les vôtres.",
+                "Backup made before checks existed: make sure these addresses are yours.",
+            )
+        },
+        if english { format!("Ethereum address: {}", short(&check.addresses.evm)) } else { format!("Adresse Ethereum : {}", short(&check.addresses.evm)) },
+        if english { format!("Bitcoin address: {}", short(&check.addresses.btc_mainnet)) } else { format!("Adresse Bitcoin : {}", short(&check.addresses.btc_mainnet)) },
+        text(
+            "Utilisez uniquement les parts de votre propre kit, jamais celles qu'on vous aurait données.",
+            "Only use the shares of your own kit, never ones someone gave you.",
+        ),
+    ];
+    paragraphs.extend(frost_not_in_the_kit(dir));
     secure_confirm(
         app,
         SecureConfirmDetails::new(
             "swap",
             ("Restaurer ce portefeuille ?", "Restore this wallet?"),
-            vec![
-                text("Il remplacera celui de cet ordinateur.", "It will replace the one on this computer."),
-                if check.verified {
-                    text(
-                        "Parts vérifiées : elles viennent du même kit et redonnent bien son portefeuille.",
-                        "Shares verified: they come from the same kit and give back its wallet.",
-                    )
-                } else {
-                    text(
-                        "Sauvegarde faite avant les vérifications : assurez-vous que ces adresses sont bien les vôtres.",
-                        "Backup made before checks existed: make sure these addresses are yours.",
-                    )
-                },
-                if english { format!("Ethereum address: {}", short(&check.addresses.evm)) } else { format!("Adresse Ethereum : {}", short(&check.addresses.evm)) },
-                if english { format!("Bitcoin address: {}", short(&check.addresses.btc_mainnet)) } else { format!("Adresse Bitcoin : {}", short(&check.addresses.btc_mainnet)) },
-                text(
-                    "Utilisez uniquement les parts de votre propre kit, jamais celles qu'on vous aurait données.",
-                    "Only use the shares of your own kit, never ones someone gave you.",
-                ),
-            ],
+            paragraphs,
             ("Restaurer", "Restore"),
         ),
     )
@@ -3886,7 +3907,7 @@ fn restore_wallet_from_usb_blocking(
         (&second.0, &second.1, &second.2),
     )
     .t_err()?;
-    if !confirm_restore_window(&app, &check) {
+    if !confirm_restore_window(&app, &dir, &check) {
         return Err(translate_error(
             "Restauration annulée (confirmation refusée).",
         ));
@@ -4048,7 +4069,7 @@ fn restore_wallet_blocking(
         (&share2, &priv2, &passphrase2),
     )
     .t_err()?;
-    if !confirm_restore_window(&app, &check) {
+    if !confirm_restore_window(&app, &dir, &check) {
         return Err(translate_error(
             "Restauration annulée (confirmation refusée).",
         ));
