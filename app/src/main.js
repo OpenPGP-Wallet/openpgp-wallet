@@ -896,7 +896,7 @@ const I18N = {
     "wallet.balanceError": "erreur",
     "message.title": "Chiffrer un message",
     "message.subtitle":
-      "Chiffrez un message pour que seul son destinataire puisse le lire — l'usage d'origine de PGP, la technologie qui protège aussi votre portefeuille.",
+      "Chiffrez un message pour que seul son destinataire puisse le lire — l'usage d'origine de PGP, la technologie qui chiffre aussi votre kit de sauvegarde.",
     "message.recipientsTitle": "Destinataires",
     "message.addRecipient": "Ajouter un destinataire",
     "message.name": "Nom",
@@ -1734,7 +1734,7 @@ const I18N = {
     "wallet.balanceError": "error",
     "message.title": "Encrypt a message",
     "message.subtitle":
-      "Encrypt a message so only its recipient can read it — the original purpose of PGP, the technology that also protects your wallet.",
+      "Encrypt a message so only its recipient can read it — the original purpose of PGP, the technology that also encrypts your backup kit.",
     "message.recipientsTitle": "Recipients",
     "message.addRecipient": "Add a recipient",
     "message.name": "Name",

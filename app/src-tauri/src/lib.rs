@@ -162,8 +162,21 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("base du compte FROST illisible", "FROST account database unreadable"),
     ("base du compte FROST : nettoyage impossible", "FROST account database: cannot clean it up"),
     ("nom de fichier", "file name"),
+    // Jupiter (core/src/jupiter_rpc.rs)
+    ("requête de devis Jupiter impossible", "could not ask Jupiter for a quote"),
+    ("requête de swap Jupiter impossible", "could not ask Jupiter for the swap"),
+    ("réponse de devis Jupiter illisible", "unreadable Jupiter quote"),
+    ("réponse de swap Jupiter illisible", "unreadable Jupiter swap"),
+    ("réponse de devis Jupiter incomplète", "incomplete Jupiter quote"),
+    ("réponse de swap Jupiter incomplète", "incomplete Jupiter swap"),
     ("démarrage du client Zcash impossible", "cannot start the Zcash client"),
     ("aucun serveur Zcash configuré", "no Zcash server configured"),
+    (
+        openpgp_wallet_core::zcash::STILL_WAITING,
+        "an earlier payment that still waits for its block already uses this ZEC: this new one is refused. Wait until the earlier one is confirmed, then start again",
+    ),
+    ("hauteur hors limites", "height out of range"),
+    ("branche de consensus illisible", "unreadable consensus branch"),
     ("serveur Zcash injoignable", "Zcash server unreachable"),
     ("état de la chaîne Zcash invalide", "invalid Zcash chain state"),
     ("hauteur d'activation d'Ironwood inconnue", "unknown activation height of Ironwood"),
@@ -1956,21 +1969,37 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
     {
         return Some(format!("another account touched by the operation would end up below Solana's minimum reserve ({reserve} SOL); the network would refuse it — try a larger amount"));
     }
-    if let Some(rest) = msg.strip_prefix("transaction Zcash refusée par le réseau : ") {
-        return Some(format!("Zcash transaction refused by the network: {rest}"));
+    if let Some(reason) = msg
+        .strip_prefix("transaction Zcash refusée par le réseau : ")
+        .and_then(|rest| rest.strip_suffix(openpgp_wallet_core::zcash::REFUSED_FOR_NOW))
+    {
+        return Some(format!("Zcash transaction refused by the network: {reason} — a server may still try it again: check the history in a few minutes before you start again"));
     }
-    if let Some(rest) = msg.strip_prefix("le réseau Zcash a changé de version") {
-        return Some(format!(
-            "the Zcash network was upgraded{rest} — update the app before sending"
-        ));
+    if let Some(txid) = msg
+        .strip_prefix("transaction Zcash envoyée (")
+        .and_then(|rest| {
+            rest.strip_suffix(") mais pas encore acceptée par le réseau — vérifiez l'historique dans quelques minutes avant de recommencer")
+        })
+    {
+        return Some(format!("Zcash transaction sent ({txid}) but not accepted by the network yet — check the history in a few minutes before you start again"));
+    }
+    if let Some((announced, known)) = msg
+        .strip_prefix("le réseau Zcash a changé de version (branche ")
+        .and_then(|rest| rest.strip_suffix(") — mettez l'app à jour avant d'envoyer"))
+        .and_then(|rest| rest.split_once(", l'app connaît "))
+    {
+        return Some(format!("the Zcash network was upgraded (branch {announced}, this app knows {known}) — update the app before sending"));
     }
     if let Some(rest) = msg.strip_prefix("devis LI.FI refusé : ") {
         return Some(format!("LI.FI quote refused: {rest}"));
     }
-    for name in ["THORChain", "Maya"] {
+    for name in ["THORChain", "Maya", "Jupiter"] {
         if let Some(rest) = msg.strip_prefix(&format!("devis {name} refusé : ")) {
             return Some(format!("{name} quote refused: {rest}"));
         }
+    }
+    if let Some(rest) = msg.strip_prefix("swap Jupiter refusé : ") {
+        return Some(format!("Jupiter swap refused: {rest}"));
     }
     for name in ["Etherscan", "Routescan"] {
         if let Some(rest) = msg.strip_prefix(&format!("{name} a refusé la demande : ")) {
@@ -13348,6 +13377,120 @@ mod tests {
             assert_eq!(
                 translate_dynamic_error(&format!("{fr} (x)")),
                 Some(format!("{en} (x)"))
+            );
+        }
+    }
+
+    /// Every message Jupiter's client can answer with, in English.
+    #[test]
+    fn jupiter_errors_are_translated() {
+        let source = include_str!("../../../core/src/jupiter_rpc.rs");
+        for (written, english) in [
+            (
+                "requête de {what} Jupiter impossible",
+                [
+                    "could not ask Jupiter for a quote",
+                    "could not ask Jupiter for the swap",
+                ],
+            ),
+            (
+                "réponse de {what} Jupiter illisible",
+                ["unreadable Jupiter quote", "unreadable Jupiter swap"],
+            ),
+            (
+                "réponse de {what} Jupiter incomplète",
+                ["incomplete Jupiter quote", "incomplete Jupiter swap"],
+            ),
+            (
+                "{what} Jupiter refusé : {message}",
+                ["Jupiter quote refused: x", "Jupiter swap refused: x"],
+            ),
+        ] {
+            assert!(
+                source.contains(&format!("\"{written}\"")),
+                "no longer in the code: {written}"
+            );
+            for (what, english) in ["devis", "swap"].into_iter().zip(english) {
+                let message = written.replace("{what}", what).replace("{message}", "x");
+                let translated = EXACT_ERROR_TRANSLATIONS
+                    .iter()
+                    .find(|(fr, _)| *fr == message)
+                    .map(|(_, en)| en.to_string())
+                    .or_else(|| translate_dynamic_error(&message));
+                assert_eq!(translated.as_deref(), Some(english));
+            }
+        }
+    }
+
+    /// "Checked in a simulation" is only said when there was one, and an address that only
+    /// the bridge decides is never said to be checked.
+    #[test]
+    fn the_arrival_address_of_a_lifi_swap_is_described_as_checked_or_not() {
+        let line = |verified, simulated| lifi_receiver_line(verified, simulated, "Mayan (Swift)");
+        assert!(line(true, true).contains("vérifiée par l'app dans une simulation"));
+        assert!(line(true, false).contains("vérifiée par l'app dans la transaction elle-même"));
+        for simulated in [true, false] {
+            let warning = line(false, simulated);
+            assert!(warning.starts_with("⚠ Seul le pont Mayan (Swift) décide"));
+            assert!(warning.contains("ne peut pas vérifier l'adresse d'arrivée"));
+        }
+    }
+
+    /// Only a Mainnet FROST account is worth a line before the wallet goes.
+    #[test]
+    fn a_frost_account_is_said_not_to_be_in_the_kit() {
+        let dir = std::env::temp_dir().join(format!("wallet-frost-kit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(frost_not_in_the_kit(&dir).is_none());
+        std::fs::write(dir.join("zcash_frost_test.json"), "{}").unwrap();
+        assert!(frost_not_in_the_kit(&dir).is_none());
+        for name in ["zcash_frost_main_old.json", "zcash_frost_main.json"] {
+            std::fs::write(dir.join(name), "{}").unwrap();
+            assert!(frost_not_in_the_kit(&dir).is_some(), "{name}");
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a Zcash send answers when the network refuses it, does not confirm it in
+    /// time, or was upgraded: written that way in the code, and fully in English.
+    #[test]
+    fn zcash_send_errors_are_translated() {
+        use openpgp_wallet_core::zcash::{REFUSED_FOR_NOW, STILL_WAITING};
+        let source = include_str!("../../../core/src/zcash.rs");
+        for (written, message, english) in [
+            (
+                "transaction Zcash refusée par le réseau : {message}{REFUSED_FOR_NOW}",
+                format!("transaction Zcash refusée par le réseau : bad-txns{REFUSED_FOR_NOW}"),
+                "Zcash transaction refused by the network: bad-txns — a server may still try it again: check the history in a few minutes before you start again",
+            ),
+            (
+                "transaction Zcash envoyée ({txid}) mais pas encore acceptée par le réseau — vérifiez l'historique dans quelques minutes avant de recommencer",
+                "transaction Zcash envoyée (ab12) mais pas encore acceptée par le réseau — vérifiez l'historique dans quelques minutes avant de recommencer".to_string(),
+                "Zcash transaction sent (ab12) but not accepted by the network yet — check the history in a few minutes before you start again",
+            ),
+            (
+                "le réseau Zcash a changé de version (branche {server_branch:08x}, l'app connaît {:08x}) — mettez l'app à jour avant d'envoyer",
+                "le réseau Zcash a changé de version (branche 12345678, l'app connaît 9abcdef0) — mettez l'app à jour avant d'envoyer".to_string(),
+                "the Zcash network was upgraded (branch 12345678, this app knows 9abcdef0) — update the app before sending",
+            ),
+        ] {
+            assert!(source.contains(&format!("\"{written}\"")), "no longer in the code: {written}");
+            assert_eq!(translate_dynamic_error(&message).as_deref(), Some(english));
+        }
+        for fixed in [
+            STILL_WAITING,
+            "hauteur hors limites",
+            "branche de consensus illisible",
+        ] {
+            assert!(
+                source.contains(&format!("\"{fixed}\"")),
+                "no longer in the code: {fixed}"
+            );
+            assert!(
+                EXACT_ERROR_TRANSLATIONS.iter().any(|(fr, _)| *fr == fixed),
+                "no English text: {fixed}"
             );
         }
     }
