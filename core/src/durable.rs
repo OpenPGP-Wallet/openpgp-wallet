@@ -16,15 +16,14 @@ pub fn write_synced(path: &Path, content: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Replaces `path` with `content`: written and flushed under `temporary` (in the same
-/// folder), read back, then renamed over `path`. On failure, `path` is untouched and the
-/// temporary file is removed.
-pub fn replace(path: &Path, temporary: &Path, content: &[u8]) -> std::io::Result<()> {
+/// Writes `content` to `temporary`, flushes it and reads it back, before it is renamed. On
+/// failure (a full disk, most often) the temporary file is removed.
+pub fn prepare(temporary: &Path, content: &[u8]) -> std::io::Result<()> {
     let written = write_synced(temporary, content)
-        .and_then(|()| std::fs::read(temporary))
+        .and_then(|()| std::fs::read(temporary).map(zeroize::Zeroizing::new))
         .and_then(|read| {
-            if read == content {
-                std::fs::rename(temporary, path)
+            if read.as_slice() == content {
+                Ok(())
             } else {
                 Err(std::io::Error::other(
                     "the file read back is not the one written",
@@ -35,6 +34,18 @@ pub fn replace(path: &Path, temporary: &Path, content: &[u8]) -> std::io::Result
         let _ = std::fs::remove_file(temporary);
     }
     written
+}
+
+/// Replaces `path` with `content`: written, flushed and read back under `temporary` (in the
+/// same folder), then renamed over `path`. On failure, `path` is untouched and the temporary
+/// file is removed.
+pub fn replace(path: &Path, temporary: &Path, content: &[u8]) -> std::io::Result<()> {
+    prepare(temporary, content)?;
+    let renamed = std::fs::rename(temporary, path);
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    renamed
 }
 
 #[cfg(test)]
@@ -72,6 +83,13 @@ mod tests {
         let temporary = dir.join("missing").join("seat.tmp");
         assert!(replace(&path, &temporary, b"lost").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+
+        // Written, but the name is a folder's: the temporary file does not stay.
+        let taken = dir.join("taken");
+        std::fs::create_dir(&taken).unwrap();
+        let temporary = dir.join("seat.tmp");
+        assert!(replace(&taken, &temporary, b"lost").is_err());
+        assert!(taken.is_dir() && !temporary.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

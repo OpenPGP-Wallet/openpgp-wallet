@@ -302,6 +302,14 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("lecture de la clé publique de l'appareil", "reading the device's public key"),
     ("le message déchiffré n'est pas du texte UTF-8 valide", "the decrypted message is not valid UTF-8 text"),
     ("coffre local introuvable", "local vault not found"),
+    (
+        api::RESTORED_BUT_INCOMPLETE,
+        "the wallet is restored and opens with the new password, but one of its files could not be updated: start the restore again",
+    ),
+    (
+        api::WINDOWS_HELLO_NOT_READY,
+        "Windows Hello is not ready for this wallet: open it with your password. If this message comes back, turn Windows Hello on again in the settings.",
+    ),
     ("gas_price * gas_limit dépasse la capacité représentable", "gas_price * gas_limit exceeds the representable range"),
     ("montant + frais de gas dépasse la capacité représentable", "amount + gas fee exceeds the representable range"),
     ("montant + frais dépasse la capacité représentable", "amount + fee exceeds the representable range"),
@@ -1021,6 +1029,10 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
         "new device vault check: different content",
     ),
     ("suppression de l'ancien coffre impossible", "could not remove the old vault"),
+    (
+        "écriture du certificat de l'appareil impossible",
+        "could not write the device certificate",
+    ),
     (
         "écriture du secret de l'appareil impossible (coffre OS indisponible)",
         "could not write the device secret (OS credential store unavailable)",
@@ -3025,10 +3037,11 @@ fn confirm_reset_window(app: &tauri::AppHandle, dir: &Path) -> bool {
     secure_confirm(app, details)
 }
 
-/// The backup kit does not hold a FROST account, and the account's files stay on this
-/// computer: only the wallet being deleted or replaced can sign with them, under its
-/// present password. Said while the account can still be emptied. Nothing is said of a
-/// testnet account, whose coins have no value.
+/// The backup kit does not hold a FROST account, whose files stay on this computer: only the
+/// wallet and the password that opened them last can sign with them (`zcash_frost`, the key
+/// of a seat). The same words in every case, since the app cannot tell them apart here: the
+/// account opens today, it has been locked since an earlier restore, or no wallet is left.
+/// Nothing is said of a testnet account, whose coins have no value.
 fn frost_not_in_the_kit(dir: &Path) -> Option<String> {
     use openpgp_wallet_core::zcash_frost::{has_account, Net, Slot};
     [Slot::Current, Slot::Old]
@@ -3036,8 +3049,8 @@ fn frost_not_in_the_kit(dir: &Path) -> Option<String> {
         .any(|slot| has_account(dir, Net::Main, slot))
         .then(|| {
             text(
-                "Votre compte FROST n'est pas dans ce kit : videz-le d'abord (page FROST).",
-                "Your FROST account is not in that kit: empty it first (FROST page).",
+                "Votre compte FROST n'est pas dans ce kit. Il ne s'ouvre qu'avec le portefeuille et le mot de passe qui l'ont ouvert en dernier : un autre mot de passe le laisse fermé. Si vous pouvez encore l'ouvrir, videz-le d'abord (page FROST).",
+                "Your FROST account is not in that kit. It only opens with the wallet and the password that opened it last: another password leaves it locked. If you can still open it, empty it first (FROST page).",
             )
         })
 }
@@ -3856,8 +3869,9 @@ fn restore_wallet_from_usb_blocking(
             "Restauration annulée (confirmation refusée).",
         ));
     }
-    // The old wallet's keys are forgotten before its state is erased.
-    forget_session(&app);
+    // The old wallet's keys and connections are forgotten before its state is erased, and
+    // whatever comes next: a restore can fail after the wallet has been replaced.
+    forget_wallet_connections(&app);
     let addresses = api::restore_wallet(
         &dir,
         &new_password,
@@ -3866,7 +3880,6 @@ fn restore_wallet_from_usb_blocking(
     )
     .t_err()?;
     state.0.lock().unwrap_or_else(|p| p.into_inner()).clear();
-    forget_wallet_connections(&app);
     remember_addresses(&app, 0, &addresses);
     Ok(addresses.into())
 }
@@ -4021,9 +4034,10 @@ fn restore_wallet_blocking(
 
     // A restore still only recreates a single default profile (see
     // `api::restore_wallet`): any extra profile labels created on the old device are
-    // not part of the Shamir backup. The old wallet's keys are forgotten before its
-    // state is erased.
-    forget_session(&app);
+    // not part of the Shamir backup. The old wallet's keys and connections are forgotten
+    // before its state is erased, and whatever comes next: a restore can fail after the
+    // wallet has been replaced.
+    forget_wallet_connections(&app);
     let addresses = api::restore_wallet(
         &dir,
         &new_password,
@@ -4032,8 +4046,6 @@ fn restore_wallet_blocking(
     )
     .t_err()?;
     restore_files_clear(app.clone());
-    // New wallet: the old one's connections and addresses no longer apply.
-    forget_wallet_connections(&app);
     remember_addresses(&app, 0, &addresses);
     Ok(addresses.into())
 }
@@ -13365,7 +13377,12 @@ mod tests {
         assert!(frost_not_in_the_kit(&dir).is_none());
         for name in ["zcash_frost_main_old.json", "zcash_frost_main.json"] {
             std::fs::write(dir.join(name), "{}").unwrap();
-            assert!(frost_not_in_the_kit(&dir).is_some(), "{name}");
+            let line = frost_not_in_the_kit(&dir).unwrap();
+            assert!(
+                line.contains("un autre mot de passe le laisse fermé")
+                    && line.contains("videz-le d'abord"),
+                "{name}: {line}"
+            );
             std::fs::remove_file(dir.join(name)).unwrap();
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -14152,6 +14169,8 @@ mod tests {
         for message in [
             vault::WRONG_PASSWORD,
             vault::WRONG_BIOMETRIC_SECRET,
+            api::RESTORED_BUT_INCOMPLETE,
+            api::WINDOWS_HELLO_NOT_READY,
             "coffre de l'appareil illisible",
             "coffre de l'appareil : coûts Argon2 refusés",
             "coffre de l'appareil : secret de taille inattendue",
@@ -14161,6 +14180,7 @@ mod tests {
             "vérification du nouveau coffre de l'appareil",
             "vérification du nouveau coffre de l'appareil : contenu différent",
             "suppression de l'ancien coffre impossible",
+            "écriture du certificat de l'appareil impossible",
             "écriture du secret de l'appareil impossible (coffre OS indisponible)",
             "suppression du fichier du secret de l'appareil impossible",
             "secret biométrique de taille inattendue",
