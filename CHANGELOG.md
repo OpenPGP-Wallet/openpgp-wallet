@@ -5,6 +5,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+## [2.22.2] - 2026-12-28
+
 ### Fixed
 - **LI.FI swaps from an EVM network: the arrival address is no longer said to be checked when only the bridge decides
   it.** The wallet read that address in what LI.FI's contract announces. For some bridges the contract also makes sure
@@ -691,7 +693,8 @@ The app is renamed "PGP Wallet".
 First working proof of concept: a non-custodial Bitcoin, Ethereum and Solana wallet whose master key is
 protected by 2-of-3 Shamir secret sharing and OpenPGP, with no seed phrase.
 
-[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.22.1...HEAD
+[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.22.2...HEAD
+[2.22.2]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.2
 [2.22.1]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.1
 [2.22.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.0
 [2.21.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.21.0
