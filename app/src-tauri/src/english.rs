@@ -533,6 +533,8 @@ const MESSAGES: &[(&str, &str)] = &[
     ("réponse de diffusion {} sans identifiant", "{} broadcast answer without an ID"),
     ("transaction refusée par {} : {}", "transaction refused by {}: {}"),
     ("transaction Stellar refusée : {}", "Stellar transaction refused: {}"),
+    ("transaction XRP refusée : {}", "XRP transaction refused: {}"),
+    ("le paiement XRP échoue pour l'instant ({}), mais il peut encore passer — vérifiez l'historique avant de renvoyer (identifiant {})", "the XRP payment is failing for now ({}), but it can still go through — check the history before sending again (ID {})"),
     ("SwapKit a refusé la demande : {}", "SwapKit refused the request: {}"),
     ("erreur inconnue", "unknown error"),
     ("raison inconnue", "unknown reason"),

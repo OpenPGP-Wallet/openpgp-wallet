@@ -26,6 +26,16 @@ pub fn maybe_sent(id: &str) -> anyhow::Error {
     anyhow!("{MAYBE_SENT_PREFIX}{id}{MAYBE_SENT_SUFFIX}")
 }
 
+/// Why a service refused, in its own words (a code, a message): those it gave, if any.
+pub(crate) fn reason(said: &[&str]) -> String {
+    let said: Vec<&str> = said.iter().copied().filter(|s| !s.is_empty()).collect();
+    if said.is_empty() {
+        "erreur inconnue".to_string()
+    } else {
+        said.join(" ")
+    }
+}
+
 /// Nothing could have gone out: the connection was never even established.
 pub fn nothing_sent(error: &reqwest::Error) -> bool {
     error.is_connect() || error.is_builder()

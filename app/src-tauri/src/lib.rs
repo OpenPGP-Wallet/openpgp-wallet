@@ -1477,15 +1477,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             "abnormally high XRP network fee ({rest} XRP) — try again later"
         ));
     }
-    if let Some(rest) = msg.strip_prefix("transaction XRP refusée : ") {
-        return Some(format!(
-            "XRP transaction refused: {}",
-            rest.replace(
-                " — frais du réseau prélevés (identifiant ",
-                " — network fee charged (ID "
-            )
-        ));
-    }
     if let Some(rest) = msg.strip_prefix("nœud XRP : réponse ") {
         return Some(format!("XRP node: response {rest}"));
     }
@@ -13499,8 +13490,13 @@ mod tests {
             "XRP transaction refused: terNO_ACCOUNT x"
         );
         assert_eq!(
-            to_english("transaction XRP refusée : tecNO_DST_INSUF_XRP x — frais du réseau prélevés (identifiant AB12)").unwrap(),
-            "XRP transaction refused: tecNO_DST_INSUF_XRP x — network fee charged (ID AB12)"
+            to_english("transaction XRP refusée : erreur inconnue").unwrap(),
+            "XRP transaction refused: unknown error"
+        );
+        // Kept as it is by the interface, which looks for "check the history" (friendlyError).
+        assert_eq!(
+            to_english("le paiement XRP échoue pour l'instant (tecNO_DST_INSUF_XRP x), mais il peut encore passer — vérifiez l'historique avant de renvoyer (identifiant AB12)").unwrap(),
+            "the XRP payment is failing for now (tecNO_DST_INSUF_XRP x), but it can still go through — check the history before sending again (ID AB12)"
         );
         assert_eq!(
             to_english("les frais XRP ont augmenté depuis la confirmation (0.000020 au lieu de 0.000010 XRP) — relancez l'envoi").unwrap(),

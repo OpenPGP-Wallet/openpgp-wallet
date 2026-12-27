@@ -592,7 +592,8 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
 }
 
 /// Whether the payment itself used its sequence, from the validated transactions of its
-/// account: `Some(false)` when another one did, `None` as long as none of them uses it.
+/// account: `Some(false)` when another one did, `None` as long as none of them uses it, or
+/// when this one did and failed (the history then lists it as failed).
 /// (`tx` does not tell: a node also finds there a payment it has just refused.)
 fn sequence_used_by_it(net: &Network, signed: &Signed) -> Option<bool> {
     let result = rpc(
@@ -601,14 +602,21 @@ fn sequence_used_by_it(net: &Network, signed: &Signed) -> Option<bool> {
         json!({ "account": signed.account, "limit": 50, "ledger_index_min": -1, "ledger_index_max": -1 }),
     )
     .ok()?;
-    let user = result["transactions"].as_array()?.iter().find_map(|item| {
+    let user = result["transactions"].as_array()?.iter().find(|item| {
         let tx = &item["tx"];
-        let uses_it = item["validated"].as_bool() == Some(true)
+        item["validated"].as_bool() == Some(true)
             && tx["Account"].as_str() == Some(signed.account.as_str())
-            && tx["Sequence"].as_u64() == Some(u64::from(signed.sequence));
-        tx["hash"].as_str().filter(|_| uses_it)
+            && tx["Sequence"].as_u64() == Some(u64::from(signed.sequence))
     })?;
-    Some(user.eq_ignore_ascii_case(&signed.hash))
+    let itself = user["tx"]["hash"]
+        .as_str()?
+        .eq_ignore_ascii_case(&signed.hash);
+    (!itself || succeeded(user)).then_some(itself)
+}
+
+/// A transaction of a validated ledger did what it was made for, and not only pay its fee.
+fn succeeded(item: &Value) -> bool {
+    item["meta"]["TransactionResult"].as_str() == Some("tesSUCCESS")
 }
 
 /// `uncertain`: a node asked before this one may have relayed the payment without
@@ -632,6 +640,21 @@ fn submit_outcome(
     {
         return Ok(hash.to_string());
     }
+    let message = [
+        "engine_result_message",
+        "error_exception",
+        "error_message",
+        "error",
+    ]
+    .iter()
+    .find_map(|k| result[*k].as_str())
+    .unwrap_or("");
+    let detail = crate::wallet_flow::reason(&[engine, message]);
+    // tec...: the payment fails in the ledger this node is building (the checks before the
+    // dialog prevent it). The node passes it on, and only a validated ledger is final.
+    if engine.starts_with("tec") {
+        bail!("le paiement XRP échoue pour l'instant ({detail}), mais il peut encore passer — vérifiez l'historique avant de renvoyer (identifiant {hash})");
+    }
     // "Maybe sent", never "refused", as long as the payment may still go through: sending
     // again would pay twice (33rd and 36th review rounds).
     let may_go_through = match engine {
@@ -639,8 +662,6 @@ fn submit_outcome(
         "tefPAST_SEQ" => used_by_it.is_none(),
         // Its last ledger has gone by. The node says `accepted: true` all the same.
         "tefMAX_LEDGER" => uncertain,
-        // In the ledger, and the payment failed.
-        _ if engine.starts_with("tec") => uncertain,
         // A node keeps a ter..., tel... or tef... payment it received directly and tries it
         // again in the next ledgers (before `LastLedgerSequence`). `accepted` says so:
         // "applied, queued, broadcast, or kept for later"; false means that the payment
@@ -654,27 +675,6 @@ fn submit_outcome(
     };
     if may_go_through {
         return Err(crate::wallet_flow::maybe_sent(hash));
-    }
-    let signed_hash = hash;
-    let message = [
-        "engine_result_message",
-        "error_exception",
-        "error_message",
-        "error",
-    ]
-    .iter()
-    .find_map(|k| result[*k].as_str())
-    .unwrap_or("erreur inconnue");
-    let detail = [engine, message]
-        .iter()
-        .filter(|p| !p.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
-    // tec...: the payment fails, but the transaction goes into the ledger and its fee
-    // is charged (the checks before the dialog prevent this).
-    if engine.starts_with("tec") {
-        bail!("transaction XRP refusée : {detail} — frais du réseau prélevés (identifiant {signed_hash})");
     }
     bail!("transaction XRP refusée : {detail}")
 }
@@ -708,13 +708,6 @@ pub fn history(net: &Network, address: &str, limit: usize) -> Result<Vec<history
         else {
             continue;
         };
-        // Amount actually delivered, in XRP only (tokens ignored).
-        let Some(delivered) = item["meta"]["delivered_amount"]
-            .as_str()
-            .and_then(|d| d.parse::<i128>().ok())
-        else {
-            continue;
-        };
         let fee = tx["Fee"]
             .as_str()
             .and_then(|f| f.parse::<i128>().ok())
@@ -724,12 +717,21 @@ pub fn history(net: &Network, address: &str, limit: usize) -> Result<Vec<history
         if !outgoing && tx["Destination"].as_str() != Some(address.trim()) {
             continue;
         }
+        let success = succeeded(item);
+        // Amount actually delivered, in XRP only (tokens ignored). A payment that failed has
+        // none, and its sender paid the fee.
+        let delivered = match item["meta"]["delivered_amount"].as_str() {
+            Some(amount) => amount.parse::<i128>().ok(),
+            None => (outgoing && !success && tx["Amount"].is_string()).then_some(0),
+        };
+        let Some(delivered) = delivered else {
+            continue;
+        };
         let net = if outgoing {
             -(delivered + fee)
         } else {
             delivered
         };
-        let success = item["meta"]["TransactionResult"].as_str() == Some("tesSUCCESS");
         // Ledger date: seconds since January 1, 2000 (UTC).
         let timestamp_unix = tx["date"].as_i64().map(|d| d + 946_684_800);
         entries.push(history::TxEntry {
@@ -772,10 +774,6 @@ mod tests {
             .unwrap_err()
             .to_string()
             .starts_with("transaction XRP refusée"));
-        assert!(outcome("tecUNFUNDED_PAYMENT", None)
-            .unwrap_err()
-            .to_string()
-            .contains("frais du réseau prélevés (identifiant AB)"));
         // Not applied yet (ter...): maybe sent.
         for engine in ["terPRE_SEQ", "terRETRY", "terINSUF_FEE_B", "terNO_ACCOUNT"] {
             assert!(
@@ -830,16 +828,97 @@ mod tests {
         let expired = json!({ "engine_result": "tefMAX_LEDGER", "accepted": true });
         assert!(outcome(expired.clone(), false).starts_with("transaction XRP refusée"));
         assert!(outcome(expired, true).contains("peut-être partie"));
-        // A failure written in the ledger keeps its own text, whatever `accepted` says. Here
-        // too, another node may have taken the payment before.
-        let failed = json!({ "engine_result": "tecNO_DST", "accepted": true });
-        assert!(
-            outcome(failed.clone(), false).contains("frais du réseau prélevés (identifiant AB)")
-        );
-        assert!(outcome(failed, true).contains("peut-être partie"));
-        // A call the node could not read: refused.
+        // A call the node could not read: refused. Nothing said at all: refused too.
         assert!(outcome(json!({ "error": "invalidTransaction" }), false)
             .starts_with("transaction XRP refusée"));
+        assert_eq!(
+            outcome(json!({ "accepted": false }), false),
+            "transaction XRP refusée : erreur inconnue"
+        );
+    }
+
+    /// `tec...` is the result in the ledger the node is still building: it passes the payment
+    /// on, and only a validated ledger is final. Never "refused", whatever `accepted` says.
+    #[test]
+    fn a_payment_that_fails_for_now_is_not_refused() {
+        for (accepted, uncertain) in [
+            (json!(true), false),
+            (Value::Null, false),
+            (json!(true), true),
+        ] {
+            let error = submit_outcome(
+                &json!({
+                    "engine_result": "tecUNFUNDED_PAYMENT", "accepted": accepted,
+                    "engine_result_message": "Insufficient XRP balance to send."
+                }),
+                "AB",
+                uncertain,
+                || None,
+            )
+            .unwrap_err()
+            .to_string();
+            assert_eq!(
+                error,
+                "le paiement XRP échoue pour l'instant (tecUNFUNDED_PAYMENT Insufficient XRP \
+                 balance to send.), mais il peut encore passer — vérifiez l'historique avant de \
+                 renvoyer (identifiant AB)"
+            );
+        }
+    }
+
+    /// Nodes give no delivered amount for a payment that failed: its sender paid the fee, and
+    /// the history says so (the message of a payment that fails for now sends the user there).
+    #[test]
+    fn a_failed_payment_is_listed_with_its_fee() {
+        use crate::btc_rpc::tests::local_server;
+        const ME: &str = "rHsMGQEkVNJmpGWs8XUBoTBiAAbwxZN5v3";
+        const OTHER: &str = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe";
+        let payment = |id: char, from: &str, to: &str, amount: Value, meta: Value| {
+            json!({ "validated": true, "meta": meta, "tx": {
+                "TransactionType": "Payment", "Account": from, "Destination": to,
+                "Amount": amount, "Fee": "12", "date": 0, "hash": id.to_string().repeat(64),
+            }})
+        };
+        let paid = json!({ "TransactionResult": "tesSUCCESS", "delivered_amount": "5000000" });
+        let failed = json!({ "TransactionResult": "tecUNFUNDED_PAYMENT" });
+        let token = json!({ "currency": "USD", "issuer": OTHER, "value": "1" });
+        let body = json!({ "result": { "status": "success", "transactions": [
+            payment('A', ME, OTHER, json!("5000000"), paid.clone()),
+            payment('B', ME, OTHER, json!("5000000"), failed.clone()),
+            payment('C', OTHER, ME, json!("5000000"), paid),
+            // Not listed: someone else's failure, and tokens, delivered or not.
+            payment('D', OTHER, ME, json!("5000000"), failed.clone()),
+            payment('E', ME, OTHER, token.clone(), failed),
+            payment('F', ME, OTHER, token.clone(), json!({
+                "TransactionResult": "tesSUCCESS", "delivered_amount": token
+            })),
+            // A success whose amount the node does not know (payments before 2014).
+            payment('1', ME, OTHER, json!("5000000"), json!({
+                "TransactionResult": "tesSUCCESS", "delivered_amount": "unavailable"
+            })),
+        ]}});
+        let nodes: &'static [&'static str] = Box::leak(Box::new([local_server(
+            "200 OK",
+            Box::leak(body.to_string().into_boxed_str()),
+        )
+        .0]));
+        let listed: Vec<_> = history(&Network { nodes }, ME, 10)
+            .unwrap()
+            .into_iter()
+            .map(|e| {
+                let failed = matches!(e.status, history::TxStatus::Failed);
+                (e.id[..1].to_string(), e.kind, failed, e.net_amount_minor)
+            })
+            .collect();
+        let entry = |id: &str, kind, failed, net| (id.to_string(), kind, failed, Some(net));
+        assert_eq!(
+            listed,
+            [
+                entry("A", history::TxKind::Sent, false, -5_000_012),
+                entry("B", history::TxKind::Sent, true, -12),
+                entry("C", history::TxKind::Received, false, 5_000_000),
+            ]
+        );
     }
 
     /// Payment "AB", which uses the sequence 7 of its account.
@@ -871,18 +950,28 @@ mod tests {
             ]));
             submit(&Network { nodes }, &signed_ab()).map_err(|e| e.to_string())
         };
-        let used = |account: &str, sequence: u32, hash: &str, validated: bool| {
+        let used_with = |account: &str, sequence: u32, hash: &str, validated: bool, code: &str| {
             format!(
-                r#"[{{"validated":true,"tx":{{"Account":"rUs","Sequence":6,"hash":"01"}}}},
-                    {{"validated":{validated},"tx":{{"Account":"{account}","Sequence":{sequence},"hash":"{hash}"}}}}]"#
+                r#"[{{"validated":true,"meta":{{"TransactionResult":"tesSUCCESS"}},
+                     "tx":{{"Account":"rUs","Sequence":6,"hash":"01"}}}},
+                    {{"validated":{validated},"meta":{{"TransactionResult":"{code}"}},
+                     "tx":{{"Account":"{account}","Sequence":{sequence},"hash":"{hash}"}}}}]"#
             )
+        };
+        let used = |account: &str, sequence: u32, hash: &str, validated: bool| {
+            used_with(account, sequence, hash, validated, "tesSUCCESS")
         };
         // The first node could not be asked, or took the payment without a word.
         for first in ["503 Service Unavailable", "502 Bad Gateway"] {
             assert_eq!(send(first, &used("rUs", 7, "ab", true)).unwrap(), "AB");
-            let refused = send(first, &used("rUs", 7, "CD", true)).unwrap_err();
-            assert!(refused.starts_with("transaction XRP refusée"), "{refused}");
+            // Another payment took it, even one that failed.
+            for code in ["tesSUCCESS", "tecUNFUNDED_PAYMENT"] {
+                let refused = send(first, &used_with("rUs", 7, "CD", true, code)).unwrap_err();
+                assert!(refused.starts_with("transaction XRP refusée"), "{refused}");
+            }
             for unknown in [
+                // This one took it and failed: not "sent". The history says so.
+                used_with("rUs", 7, "ab", true, "tecUNFUNDED_PAYMENT"),
                 "[]".to_string(),
                 "null".to_string(),
                 used("rUs", 8, "CD", true),
@@ -1355,10 +1444,10 @@ mod tests {
         // sequence too far ahead), of one that can never succeed (amount of zero), and of one
         // whose sequence is taken.
         let state = account_state(&TESTNET, &alice_address).unwrap().unwrap();
-        let answer = |sequence: u32, amount: u64| {
+        let signed_payment = |sequence: u32, amount: u64, destination: AccountId| {
             let payment = Payment {
                 account: account_id(&alice),
-                destination: bob_account,
+                destination,
                 amount,
                 fee: 10,
                 sequence,
@@ -1372,14 +1461,17 @@ mod tests {
                     .try_into()
                     .unwrap(),
             };
-            let signed = sign(&payment, &alice).unwrap();
-            let result = rpc(
-                &TESTNET,
-                "submit",
-                json!({ "tx_blob": hex::encode_upper(&signed.blob) }),
-            )
-            .unwrap();
+            sign(&payment, &alice).unwrap()
+        };
+        let hand_over = |signed: &Signed| {
+            let blob = hex::encode_upper(&signed.blob);
+            let result = rpc(&TESTNET, "submit", json!({ "tx_blob": blob })).unwrap();
             println!("{result}");
+            result
+        };
+        let answer = |sequence: u32, amount: u64| {
+            let signed = signed_payment(sequence, amount, bob_account);
+            let result = hand_over(&signed);
             (
                 result["engine_result"].as_str().unwrap_or("").to_string(),
                 result["accepted"].as_bool(),
@@ -1419,12 +1511,35 @@ mod tests {
         );
         // The same payment handed over twice, as a relaying server does when the exchange with
         // its first node breaks off: sent or maybe sent, never "refused".
-        let (engine, _, _, second, hash) = answer(state.sequence, 1_000);
-        println!("{engine}, then {second:?}");
-        assert_eq!(engine, "tesSUCCESS");
-        match second {
-            Ok(id) => assert_eq!(id, hash),
-            Err(message) => assert!(message.contains("peut-être partie"), "{message}"),
+        let twice = signed_payment(state.sequence, 1_000, bob_account);
+        assert_eq!(hand_over(&twice)["engine_result"], "tesSUCCESS");
+        hand_over(&twice);
+        match submit(&TESTNET, &twice) {
+            Ok(id) => assert_eq!(id, twice.hash),
+            Err(e) => assert!(e.to_string().contains("peut-être partie"), "{e}"),
         }
+        // A payment that fails: too small to activate its recipient. The node says so at
+        // once and passes it on; the validated ledger has it, for its fee.
+        let failing = signed_payment(state.sequence + 1, 500_000, account_id(&random_key()));
+        let error = submit(&TESTNET, &failing).unwrap_err().to_string();
+        println!("{error}");
+        assert!(
+            error.contains("tecNO_DST_INSUF_XRP") && error.contains("vérifiez l'historique"),
+            "{error}"
+        );
+        let listed = (0..30)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let entries = history(&TESTNET, &alice_address, 10).unwrap();
+                entries.into_iter().find(|e| e.id == failing.hash)
+            })
+            .expect("paiement échoué absent de l'historique");
+        println!("{:?} {:?}", listed.kind, listed.net_amount_minor);
+        assert!(matches!(listed.status, history::TxStatus::Failed));
+        assert_eq!(listed.kind, history::TxKind::Sent);
+        assert_eq!(listed.net_amount_minor, Some(-10));
+        // Handed over again: its sequence is taken, by itself. Not "sent" for all that.
+        let error = submit(&TESTNET, &failing).unwrap_err().to_string();
+        assert!(error.contains("peut-être partie"), "{error}");
     }
 }
