@@ -33,18 +33,27 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   stopped. Zcash's next upgrade is targeted for January 2027.
 - ZEC: after a network upgrade, one transaction that the app cannot read no longer hides the whole history of a
   transparent address. The others are listed, and a line says how many are missing.
-- **XRP and NEAR: a payment is no longer called "refused" when it may still go through.** An XRP node keeps some of the
-  payments it cannot apply at once and tries them again, an XRP server can lose the answer of the node it passes the
-  payment to, and NEAR's nodes answer "timeout" for a payment they did pass on. Starting over could have paid twice. The
-  wallet now says that the payment may have been sent, with its identifier to check first. When an XRP node answers that
-  the payment fails for now, the wallet gives the reason and says that it can still go through: only a validated ledger
-  is final. A server that answers "timeout" is read the same way on Bitcoin, Dogecoin, TRON, Cardano, Stellar, Stacks
-  and Tezos, and so is a Bitcoin or TRON payment that a second server refuses after the first one went silent.
+- **A payment is no longer called "refused" when it may still go through.** Starting over could have paid twice. An
+  XRP node keeps some of the payments it cannot apply at once and tries them again. NEAR's nodes answer "timeout", and
+  can answer "internal error", for a payment they did pass on. An XRP or Stellar server, or a node of a network such
+  as Base or Arbitrum, can lose the answer of the one it hands the payment to, and a TRON node can keep a payment that
+  it finds nobody to pass on to. The wallet now says that the payment may have been sent, with its identifier to check
+  first. When an XRP node answers that the payment fails for now, the wallet gives the reason and says that it can
+  still go through: only a validated ledger is final. A server that answers "timeout" is read the same way on Bitcoin,
+  Dogecoin, TRON, Cardano, Stellar, Stacks and Tezos, and so is a Bitcoin or TRON payment that a second server refuses
+  after the first one went silent.
 - **XRP: a refused payment is no longer shown as sent.** When another payment had just taken the same number in the
   account, from the same wallet on a second computer for example, the node refused this one but still remembered it, and
   the wallet took that for "already received". It now looks in the validated ledgers for the payment that took that
   number: yours is "sent" only if it is that one and it succeeded, and it may have been sent as long as there is none.
 - XRP history: a payment of yours that failed is now listed as failed, with the network fee it cost. It was missing.
+- **Activity: a list that the service refuses to give is no longer shown as "no transaction" (TRON, NEAR, XRP).** A
+  payment to check before starting over looked as if it had never left. TRON's public service refuses requests that
+  come too close together, and the wallet could make four at once (TRX and USDT, for the list and for the chart): it
+  now makes them one at a time. When the limit is reached all the same, it says so, with a link to the explorer.
+- Activity: a payment just made stays "Pending" until the list shows it, and also while the list cannot be read. An
+  earlier payment, or one that had failed, could take its place, and it was no longer shown.
+- TRON: when the first node says that it is busy, the payment goes to the second one. It used to be called refused.
 - EVM networks: a payment that the node already has is shown as sent with Besu too, one of Ethereum's node programs. Its
   words for that were taken for a refusal.
 - **Restoring over a wallet: if the new vault cannot be written (full disk, file held by an antivirus), the wallet that
@@ -76,7 +85,7 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   a little too small and its last line was hidden, such as "Didn't ask for this? Click Cancel."
 - **English: every error message now has an English version.** About six hundred of them were still in French, among
   them reasons why the wallet refuses to sign. The reason why a site cannot be connected through WalletConnect is
-  translated too.
+  translated too, and a site whose request cannot be read or accepted gets the reason in English.
 
 ## [2.22.1] - 2026-12-26
 
