@@ -1062,6 +1062,22 @@ mod tests {
         assert!(gather(&[(key("sol_mainnet"), eth)], &map).missing);
     }
 
+    /// A refused history flattens the curve only where all the users of the app share a quota
+    /// (NodeReal, Alchemy). Elsewhere it is an error, and the curve already drawn stays.
+    #[test]
+    fn only_a_shared_quota_flattens_the_curve() {
+        let flat =
+            |network: &str, token| spec(network, token).unwrap().unwrap().uses_shared_quota();
+        for network in ["base_mainnet", "bsc_mainnet", "polygon_mainnet"] {
+            assert!(flat(network, None), "{network}");
+        }
+        assert!(flat("base_mainnet", Some("usdc")));
+        for network in ["tron_mainnet", "xrp_mainnet", "near_mainnet", "evm_mainnet"] {
+            assert!(!flat(network, None), "{network}");
+        }
+        assert!(!flat("tron_mainnet", Some("usdt")));
+    }
+
     #[test]
     fn samples_are_aligned_and_end_now() {
         assert_eq!(sample_times(100, 350, 100), vec![100, 200, 300, 350]);
