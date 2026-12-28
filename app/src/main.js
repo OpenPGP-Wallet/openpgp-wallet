@@ -6635,6 +6635,7 @@ setTimeout(() => applyCardOrder(), 0);
 
 const coinHistoryModal = document.getElementById("coin-history-modal");
 let coinHistoryCoin = null;
+let endCoinHistoryLoad = null;
 
 function coinHistoryOpen() {
   return !coinHistoryModal.classList.contains("hidden");
@@ -6648,9 +6649,12 @@ function renderCoinHistoryTitle() {
   setWithCoinIcon(document.getElementById("coin-history-title"), coinHistoryCoin, t("coinHistory.title", { name }));
 }
 
+// Over when the list is there, or when the window closes: "Refresh", off meanwhile, serves the
+// next crypto opened too.
 function loadCoinHistory() {
   renderCoinHistoryTitle();
-  return renderHistory(coinHistoryCoin, document.getElementById("coin-history-list"), document.getElementById("coin-history-network"));
+  const list = renderHistory(coinHistoryCoin, document.getElementById("coin-history-list"), document.getElementById("coin-history-network"));
+  return Promise.race([list, new Promise((resolve) => { endCoinHistoryLoad = resolve; })]);
 }
 
 function openCoinHistory(coin) {
@@ -6664,6 +6668,7 @@ function openCoinHistory(coin) {
 function closeCoinHistory() {
   coinHistoryModal.classList.add("hidden");
   coinHistoryCoin = null;
+  endCoinHistoryLoad?.();
   // A read still in progress: its response is ignored (see `renderHistory`).
   const list = document.getElementById("coin-history-list");
   list.dataset.load = String((Number(list.dataset.load) || 0) + 1);
