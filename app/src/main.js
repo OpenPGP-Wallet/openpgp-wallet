@@ -5151,9 +5151,11 @@ async function refreshXmrStatus(card) {
   if (!statusEl) return;
   try {
     const status = await invoke("xmr_status", { profileIndex: currentProfileIndex });
+    const inDoubt = status.synced && status.to_check;
+    statusEl.classList.toggle("balance-in-doubt", inDoubt);
     statusEl.textContent = !status.synced
       ? t("wallet.xmrSyncing")
-      : status.to_check
+      : inDoubt
         ? t("wallet.xmrToCheck")
         : Number.parseFloat(status.locked) > 0
           ? t("wallet.xmrLocked", { amount: status.locked })

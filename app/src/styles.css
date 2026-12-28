@@ -5093,15 +5093,21 @@ textarea:focus {
 }
 
 /* Status line under the currency value (Monero: part still locked; shielded
-   Zcash: syncing, waiting, invitation to shield); hidden in list view. */
+   Zcash: syncing, waiting, invitation to shield); hidden in list view, except a
+   doubt about the balance itself, on a row of its own. */
 .coin-status {
   margin: 2px 0 0;
   font-size: 0.85rem;
 }
 
 .coin-status:empty,
-:root[data-wallet-list-view="true"] .coin-status {
+:root[data-wallet-list-view="true"] .coin-status:not(.balance-in-doubt) {
   display: none;
+}
+
+:root[data-wallet-list-view="true"] .coin-status {
+  grid-column: 1 / -1;
+  grid-row: 4;
 }
 
 /* FROST tab */
