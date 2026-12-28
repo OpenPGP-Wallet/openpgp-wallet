@@ -3550,13 +3550,14 @@ resetAutoLockTimer();
 // Adding: checks and the chain ID verified by Rust (the RPC must answer for that
 // chain). Adding or removing: the session is locked, then the UI reloads, which
 // rebuilds the cards with the new list.
-function reloadAfterNetworkChange() {
+function reloadAfterNetworkChange(delay = 1500) {
   setTimeout(async () => {
-    // A payment still leaving, its outcome or a new kit still on screen would be lost with the page.
-    if (actionsRunning || document.querySelector(".modal-overlay:not(.hidden)")) return reloadAfterNetworkChange();
+    // A payment still leaving, its outcome or a new kit still on screen would be lost with the page:
+    // the reload then comes as soon as the last window closes, before the user does something else.
+    if (actionsRunning || document.querySelector(".modal-overlay:not(.hidden)")) return reloadAfterNetworkChange(200);
     await invoke("lock_session").catch((e) => console.error(e));
     location.reload();
-  }, 1500);
+  }, delay);
 }
 
 function renderCustomNetworks() {
