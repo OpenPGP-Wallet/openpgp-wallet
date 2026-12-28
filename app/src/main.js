@@ -8460,13 +8460,20 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
     // recognize its arrival (and the amount received) afterwards.
     const routeAddress = pair.via ? addressForCoin(pair.via.coin, pair.via.network) : "";
     const routeBefore = pair.via ? await readAssetBalance(pair.via.coin, pair.via.network, routeAddress) : null;
+    // If the first step fails in the end, there is no second one to wait for.
+    const routeNote = document.createElement("span");
+    let route = null;
+    const firstStepFailed = () => {
+      routeNote.remove();
+      if (route && pendingRoute === route) savePendingRoute(null);
+    };
 
     if (step.protocol === "cow") {
       const order = await invoke("cow_swap_transaction", { password, network: fromNetwork, fromCoin, toCoin, amount, profileIndex });
-      trackCowOrder(successEl, fromNetwork, order);
+      trackCowOrder(successEl, fromNetwork, order, firstStepFailed);
     } else if (step.protocol === "lifi") {
       const transfer = await invoke("lifi_swap_transaction", { password, fromCoin, fromNetwork, toCoin, toNetwork, amount, destination, profileIndex });
-      trackLifiTransfer(successEl, transfer);
+      trackLifiTransfer(successEl, transfer, firstStepFailed);
     } else if (step.protocol === "moonpay") {
       const sent = await invoke("moonpay_swap_transaction", { password, fromCoin, fromNetwork, toCoin, toNetwork, amount, destination, profileIndex });
       successEl.textContent = sent.deposit
@@ -8475,7 +8482,7 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
       successEl.classList.remove("hidden");
     } else if (step.protocol === "swapkit") {
       const sent = await invoke("swapkit_swap_transaction", { password, fromCoin, fromNetwork, toCoin, toNetwork, amount, destination, profileIndex });
-      trackSwapkitSwap(successEl, sent);
+      trackSwapkitSwap(successEl, sent, firstStepFailed);
     } else {
       const txResult = step.protocol === "jupiter"
         ? await invoke("jupiter_swap_transaction", { password, fromCoin, toCoin, amount, profileIndex })
@@ -8485,10 +8492,10 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
     }
 
     if (pair.via) {
-      savePendingRoute({ from: pair.from, via: pair.via, to: pair.to, profileIndex, address: routeAddress, before: routeBefore, startedAt: Date.now() });
-      const note = document.createElement("span");
-      note.textContent = ` ${t("swap.routeStep1Sent", { via: swapShortLabel(pair.via) })}`;
-      successEl.append(note);
+      route = { from: pair.from, via: pair.via, to: pair.to, profileIndex, address: routeAddress, before: routeBefore, startedAt: Date.now() };
+      savePendingRoute(route);
+      routeNote.textContent = ` ${t("swap.routeStep1Sent", { via: swapShortLabel(pair.via) })}`;
+      successEl.append(routeNote);
     } else if (pendingRoute && sameSwapAsset(pendingRoute.via, pair.from) && sameSwapAsset(pendingRoute.to, pair.to)) {
       // Second step of a two-step swap: done.
       savePendingRoute(null);
@@ -8622,7 +8629,7 @@ const COW_ORDER_MAX_WAIT_MS = 35 * 60 * 1000;
 const LIFI_POLL_MS = 15000;
 const LIFI_MAX_WAIT_MS = 2 * 60 * 60 * 1000;
 
-function trackLifiTransfer(successEl, transfer) {
+function trackLifiTransfer(successEl, transfer, onFailed) {
   const text = document.createElement("span");
   const setText = (key, vars) => showSwapNews(text, key, vars);
   setText("swap.lifiSent", { minutes: Math.max(1, Math.ceil(transfer.duration_secs / 60)) });
@@ -8654,6 +8661,7 @@ function trackLifiTransfer(successEl, transfer) {
     }[status] ?? (status?.startsWith("DONE") ? "swap.lifiDone" : null);
     if (final) {
       setText(final);
+      if (final !== "swap.lifiDone") onFailed();
       removePendingSwap(pendingId);
       refreshAllBalances();
       return;
@@ -8672,7 +8680,7 @@ function trackLifiTransfer(successEl, transfer) {
 const SWAPKIT_POLL_MS = 20000;
 const SWAPKIT_MAX_WAIT_MS = 3 * 60 * 60 * 1000;
 
-function trackSwapkitSwap(successEl, sent) {
+function trackSwapkitSwap(successEl, sent, onFailed) {
   const text = document.createElement("span");
   const show = (state) => showSwapNews(text, `swap.swapkit.${state}`, { provider: sent.provider_name, tx: sent.tx_hash });
   show("sent");
@@ -8690,6 +8698,7 @@ function trackSwapkitSwap(successEl, sent) {
     }
     if (state === "completed" || state === "refunded" || state === "failed") {
       show(state);
+      if (state !== "completed") onFailed();
       removePendingSwap(pendingId);
       refreshAllBalances();
       return;
@@ -8704,7 +8713,7 @@ function trackSwapkitSwap(successEl, sent) {
   setTimeout(poll, SWAPKIT_POLL_MS);
 }
 
-function trackCowOrder(successEl, network, order) {
+function trackCowOrder(successEl, network, order, onFailed) {
   const text = document.createElement("span");
   const setText = (key, vars) => showSwapNews(text, key, vars);
   setText(order.uncertain ? "swap.cowOrderMaybe" : "swap.cowOrderSent", { minutes: 30 });
@@ -8736,6 +8745,7 @@ function trackCowOrder(successEl, network, order) {
     }
     if (status === "expired" || status === "cancelled") {
       setText(status === "expired" ? "swap.cowOrderExpired" : "swap.cowOrderCancelled");
+      onFailed();
       return;
     }
     if (Date.now() - started > COW_ORDER_MAX_WAIT_MS) {
