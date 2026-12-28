@@ -5564,12 +5564,17 @@ window.__TAURI__.event.listen("balance-changed", (event) => {
 // cards. Not a bug, a limit of the public network service used.
 async function checkPendingTx(card, address, network) {
   const badge = card.querySelector('[data-field="pending"]');
-  if (!badge || !address) return;
+  if (!badge) return;
+  // It said something of another address: nothing is said of this one before its answer.
+  const key = balanceKey(card);
+  if (card._pendingIncoming?.key !== key) badge.classList.remove("visible");
+  if (!address) return;
   try {
     const pending = await invoke("has_pending_tx", { network, address });
     // Bitcoin: an unconfirmed receipt is NOT counted in the balance (its sender can
     // still cancel it); its amount is shown here.
     const incoming = pending && network.startsWith("btc") ? await invoke("get_btc_pending_incoming", { network, address }) : null;
+    if (balanceKey(card) !== key) return; // network or profile changed in the meantime
     const text = incoming ? t("wallet.pendingIncoming", { amount: incoming }) : t("wallet.pendingBadge");
     if (badge.textContent !== text) badge.textContent = text;
     badge.classList.toggle("visible", pending);
@@ -5577,7 +5582,6 @@ async function checkPendingTx(card, address, network) {
     // as it appears, through an INCREASE of the pending total; a decrease (receipt
     // confirmed, moved into the balance) is not a new receipt. Nothing on first
     // display, nor after a profile or network change.
-    const key = balanceKey(card);
     const seen = card._pendingIncoming;
     const increase = incoming && seen && seen.key === key ? balanceIncrease(seen.amount || "0", incoming) : null;
     if (increase) showCopyToast(t("wallet.receivedPending", { amount: increase }), 5000);
@@ -7049,7 +7053,10 @@ function openSendModal(card) {
   renderQuickPercentages();
   loadBtcFeeOptions(card, network);
   sendModal.classList.remove("hidden");
-  loadAddressBook().then(() => refreshSendAddressBookPicker(card.dataset.coin, network, sendContext.profileIndex));
+  const context = sendContext;
+  loadAddressBook().then(() => {
+    if (sendContext === context) refreshSendAddressBookPicker(card.dataset.coin, network, context.profileIndex);
+  });
 }
 
 // Bitcoin fee for a tier (total in satoshis) stated in the display currency, or in
