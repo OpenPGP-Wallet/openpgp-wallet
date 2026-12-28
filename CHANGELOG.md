@@ -54,8 +54,9 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   in the windows of a send, a shielded payment, a site's request and a FROST transfer: they stopped nothing, and only
   hid what became of it. The window of a swap, of staking or of a payment by hardware wallet can still be closed, and a
   message then tells the outcome, with the link to follow a LI.FI swap or a CoW order. That outcome used to be lost, or
-  written in the same window opened again for another payment. When a site's transaction leaves, the window closes and
-  the site tells the outcome.
+  written in the same window opened again for another payment. Clicking once more, with no password typed, no longer
+  puts an error in place of the line that says that the payment left. When a site's transaction leaves, the window
+  closes and the site tells the outcome.
 - **A swap that fails after it has left is now told as such.** Through CoW, LI.FI, NEAR Intents or Chainflip, one that
   failed, expired or was refunded was announced in green, or not at all once its window was closed: a message then
   says so, also when the computer slept for hours in between, which could end the tracking. (A success is not
@@ -152,10 +153,10 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - Restore on a new computer: the window that asks for your agreement no longer says that a wallet will be replaced.
 - Deleting or replacing a wallet: when the app was not closed in between, the next one could still see the THORChain
   address and the last decrypted message of the old one, and for a time its transactions, its certificate, its
-  archived profiles, its value or an amount it was about to receive. They now go with the old wallet, also when the
-  restore ends with an error once it has replaced it.
-- Bitcoin: an amount that one profile is about to receive no longer stays on the card of another one that cannot be
-  read.
+  archived profiles or its amounts. They now go with the old wallet.
+- Wallet tab: when another profile is chosen, the amounts of the one before no longer stay on a card that was being
+  read, for as long as a slow server took to answer. In Bitcoin, an amount about to be received stayed until the other
+  profile could be read.
 - A wallet created by 2.20.2 or older in the same folder, next to one already converted by a newer version, is no longer
   deleted at the next unlock. Windows Hello no longer opens it in place of the one the password opens.
 - FROST tab: each account is synced and shown on its own. An account that cannot be read used to hide the others and
