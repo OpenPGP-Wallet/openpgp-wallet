@@ -2110,6 +2110,17 @@
       </div>
     </div>
 
+    <!-- A message or a question of the page (showNotice in main.js) -->
+    <div id="notice-modal" class="modal-overlay hidden" role="alertdialog" aria-modal="true" aria-describedby="notice-text">
+      <div class="modal">
+        <p id="notice-text" class="notice-text"></p>
+        <div class="row-buttons">
+          <button id="notice-accept" type="button" class="primary hidden"></button>
+          <button id="notice-close" type="button" class="secondary"></button>
+        </div>
+      </div>
+    </div>
+
     <!-- Placed at the very end of the document: on screens without a navbar
          (onboarding, unlock, backup, restore), this floating selector
          remains the only way to change the language. On the dashboard, it

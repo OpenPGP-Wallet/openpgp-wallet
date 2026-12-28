@@ -2623,6 +2623,50 @@ function hideError(el) {
   el.classList.add("hidden");
 }
 
+// --- Messages and questions of the page ----------------------------------------
+//
+// Drawn by the page: the browser's own alert() and confirm() never open here. The dialog
+// plugin replaces them with calls that this page is not allowed to make, and confirm()
+// then answers "yes" to everything (a promise). Audit round 36.
+const noticeModal = document.getElementById("notice-modal");
+const noticeAcceptBtn = document.getElementById("notice-accept");
+const noticeCloseBtn = document.getElementById("notice-close");
+let lastNotice = Promise.resolve();
+let answerNotice = null;
+
+// Shows `message`, after the ones still waiting to be read. A question is given `action`,
+// the label of the button that goes on: resolves to `true` if it was clicked, to `false`
+// for any other way out.
+function showNotice(message, action = null) {
+  lastNotice = lastNotice.then(() => new Promise((resolve) => {
+    const focused = document.activeElement;
+    answerNotice = (accepted) => {
+      answerNotice = null;
+      noticeModal.classList.add("hidden");
+      focused?.focus({ preventScroll: true });
+      resolve(accepted);
+    };
+    // textContent, never innerHTML: an error can carry text from the network.
+    document.getElementById("notice-text").textContent = String(message);
+    noticeAcceptBtn.textContent = action ?? "";
+    noticeAcceptBtn.classList.toggle("hidden", !action);
+    noticeCloseBtn.textContent = t(action ? "common.cancel" : "common.close");
+    noticeModal.classList.remove("hidden");
+    // An Enter key never accepts by accident.
+    noticeCloseBtn.focus();
+  }));
+  return lastNotice;
+}
+
+noticeAcceptBtn.addEventListener("click", () => answerNotice?.(true));
+noticeCloseBtn.addEventListener("click", () => answerNotice?.(false));
+// Heard before the windows behind, which stay open; the countdown of a send is in front.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !answerNotice || sendCountdown) return;
+  e.stopImmediatePropagation();
+  answerNotice(false);
+}, true);
+
 let copyToastHideTimeout = null;
 let copyToastCleanupTimeout = null;
 
@@ -2651,7 +2695,7 @@ async function copyText(text, successMessage) {
     await navigator.clipboard.writeText(text);
     showCopyToast(successMessage || t("common.copied"));
   } catch (e) {
-    alert(t("common.copyFailed", { err: e }));
+    showNotice(t("common.copyFailed", { err: e }));
   }
 }
 
@@ -2831,7 +2875,7 @@ function renderBackupList(backups, containerId = "backup-list") {
         // `false`: "Save as" dialog cancelled, nothing saved.
         if (await saveBackupFile(backup, "share")) markDownloaded(button, "share");
       } catch (err) {
-        alert(t("common.saveFailed", { err }));
+        showNotice(t("common.saveFailed", { err }));
       }
     });
     item.querySelector('[data-kind="privkey"]').addEventListener("click", async (e) => {
@@ -2839,7 +2883,7 @@ function renderBackupList(backups, containerId = "backup-list") {
       try {
         if (await saveBackupFile(backup, "privkey")) markDownloaded(button, "privkey");
       } catch (err) {
-        alert(t("common.saveFailed", { err }));
+        showNotice(t("common.saveFailed", { err }));
       }
     });
     container.appendChild(item);
@@ -2998,7 +3042,7 @@ resetWalletDashboardBtn.addEventListener("click", withBusyButton(resetWalletDash
     stopBalanceWatch();
     showView("onboarding");
   } catch (e) {
-    alert(t("common.error", { err: e }));
+    showNotice(t("common.error", { err: e }));
   }
 }));
 
@@ -4779,13 +4823,13 @@ addProfileConfirmBtn.addEventListener("click", withBusyButton(addProfileConfirmB
 const archiveProfileBtn = document.getElementById("archive-profile-btn");
 archiveProfileBtn.addEventListener("click", withBusyButton(archiveProfileBtn, async () => {
   if (profilesCache.length <= 1) {
-    alert(t("wallet.cannotArchiveLastProfile"));
+    showNotice(t("wallet.cannotArchiveLastProfile"));
     return;
   }
   const profile = currentProfile();
   if (!profile) return;
 
-  const sure = confirm(t("wallet.archiveConfirm", { label: profile.label }));
+  const sure = await showNotice(t("wallet.archiveConfirm", { label: profile.label }), t("wallet.archiveProfile"));
   if (!sure) return;
 
   try {
@@ -4796,7 +4840,7 @@ archiveProfileBtn.addEventListener("click", withBusyButton(archiveProfileBtn, as
     renderCardAddresses();
     refreshAllBalances();
   } catch (e) {
-    alert(t("common.error", { err: e }));
+    showNotice(t("common.error", { err: e }));
   }
 }));
 
@@ -4834,7 +4878,7 @@ async function loadArchivedProfiles() {
           renderCardAddresses();
           loadArchivedProfiles();
         } catch (e) {
-          alert(t("common.error", { err: e }));
+          showNotice(t("common.error", { err: e }));
         }
       });
 
@@ -5397,7 +5441,7 @@ document.querySelectorAll(".wallet-card").forEach((card) => {
     button.addEventListener("click", () => {
       const address = addressForCoin(card.dataset.coin, networkForCard(card));
       if (!address) {
-        alert(t("wallet.historyAddressUnavailable"));
+        showNotice(t("wallet.historyAddressUnavailable"));
         return;
       }
       copyText(address, t("wallet.addressCopied"));
@@ -5569,7 +5613,7 @@ function renderQrNetworkHint(network) {
 async function openQrModal(card) {
   const address = addressForCoin(card.dataset.coin, networkForCard(card));
   if (!address) {
-    alert(t("wallet.historyAddressUnavailable"));
+    showNotice(t("wallet.historyAddressUnavailable"));
     return;
   }
   qrCard = card;
@@ -5588,7 +5632,7 @@ async function openQrModal(card) {
     renderQrNetworkHint(networkForCard(card));
     qrModal.classList.remove("hidden");
   } catch (e) {
-    alert(t("wallet.qrError", { err: e }));
+    showNotice(t("wallet.qrError", { err: e }));
   }
 }
 
@@ -5786,7 +5830,7 @@ function buildHistoryRow(tx, symbol, decimals) {
   link.className = "history-link";
   link.textContent = t("wallet.historyViewLink");
   link.addEventListener("click", () => {
-    invoke("open_external_link", { url: tx.explorer_url }).catch((e) => alert(t("wallet.linkError", { err: e })));
+    invoke("open_external_link", { url: tx.explorer_url }).catch((e) => showNotice(t("wallet.linkError", { err: e })));
   });
   right.appendChild(amountBox);
   if (tx.explorer_url) right.appendChild(link);
@@ -5878,7 +5922,7 @@ function historyExplorerOnly(url, reason) {
   open.className = "secondary";
   open.textContent = t("wallet.historyOpenExplorer");
   open.addEventListener("click", () => {
-    invoke("open_external_link", { url }).catch((e) => alert(t("wallet.linkError", { err: e })));
+    invoke("open_external_link", { url }).catch((e) => showNotice(t("wallet.linkError", { err: e })));
   });
   box.append(mutedParagraph(t(reason === "limited" ? "wallet.historyLimited" : "wallet.historyExplorerOnly")));
   box.append(open);
@@ -7213,7 +7257,7 @@ async function showSentTransaction(successEl, network, tx) {
   link.type = "button";
   link.className = "link sent-tx-link";
   link.textContent = t("send.track");
-  link.addEventListener("click", () => invoke("open_external_link", { url }).catch((e) => alert(t("wallet.linkError", { err: e }))));
+  link.addEventListener("click", () => invoke("open_external_link", { url }).catch((e) => showNotice(t("wallet.linkError", { err: e }))));
   successEl.append(" ", link);
 }
 
@@ -8428,7 +8472,7 @@ function trackLifiTransfer(successEl, transfer) {
   link.className = "link";
   link.textContent = t("swap.lifiView");
   link.addEventListener("click", () => {
-    invoke("open_external_link", { url: transfer.explorer_url }).catch((e) => alert(t("wallet.linkError", { err: e })));
+    invoke("open_external_link", { url: transfer.explorer_url }).catch((e) => showNotice(t("wallet.linkError", { err: e })));
   });
   successEl.replaceChildren(text, " ", link);
   successEl.classList.remove("hidden");
@@ -8516,7 +8560,7 @@ function trackCowOrder(successEl, network, order) {
     link.className = "link";
     link.textContent = t("swap.cowViewOrder");
     link.addEventListener("click", () => {
-      invoke("open_external_link", { url: order.explorer_url }).catch((e) => alert(t("wallet.linkError", { err: e })));
+      invoke("open_external_link", { url: order.explorer_url }).catch((e) => showNotice(t("wallet.linkError", { err: e })));
     });
     successEl.append(" ", link);
   }
@@ -8876,7 +8920,7 @@ function renderExternalWalletRow(wallet) {
       await invoke("set_external_wallet_group", { id: wallet.id, groupId });
       loadExternalWallets();
     } catch (e) {
-      alert(t("common.error", { err: e }));
+      showNotice(t("common.error", { err: e }));
     }
   });
 
@@ -8895,7 +8939,7 @@ function renderExternalWalletRow(wallet) {
       await invoke("remove_external_wallet", { id: wallet.id });
       loadExternalWallets();
     } catch (e) {
-      alert(t("common.error", { err: e }));
+      showNotice(t("common.error", { err: e }));
     }
   });
 
@@ -8937,7 +8981,7 @@ function renderExternalGroupBlock(group, wallets) {
         await invoke("delete_external_wallet_group", { id: group.id });
         loadExternalWallets();
       } catch (e) {
-        alert(t("common.error", { err: e }));
+        showNotice(t("common.error", { err: e }));
       }
     });
     header.appendChild(deleteBtn);
@@ -9219,7 +9263,7 @@ function renderAddressBookRow(entry) {
       await invoke("remove_address_book_entry", { id: entry.id });
       loadAddressBook();
     } catch (e) {
-      alert(t("common.error", { err: e }));
+      showNotice(t("common.error", { err: e }));
     }
   });
   actions.appendChild(copyBtn);
@@ -9659,7 +9703,7 @@ async function loadWcSessions() {
       try {
         await invoke("wc_disconnect", { topic: session.topic });
       } catch (e) {
-        console.error(e);
+        showNotice(t("common.error", { err: e }));
       }
       loadWcSessions();
     });
@@ -9750,9 +9794,9 @@ function renderLedgerAccounts() {
         showCopyToast(t("ledger.waitDevice"));
         try {
           await invoke("hardware_verify_address", { id: account.id });
-          alert(t("ledger.verified"));
+          showNotice(t("ledger.verified"));
         } catch (e) {
-          alert(t("common.error", { err: e }));
+          showNotice(t("common.error", { err: e }));
         }
       })
     );
@@ -9761,7 +9805,7 @@ function renderLedgerAccounts() {
       try {
         await invoke("hardware_remove", { id: account.id });
       } catch (e) {
-        alert(t("common.error", { err: e }));
+        showNotice(t("common.error", { err: e }));
       }
       loadLedgerAccounts();
     });
@@ -10524,7 +10568,7 @@ function frostRemoveButton(label, command, account) {
       await syncFrostAccounts();
       if (await invoke(command, { network: account.network })) delete frostSyncErrors[frostKey(account)];
     } catch (e) {
-      alert(t("common.error", { err: e }));
+      showNotice(t("common.error", { err: e }));
     } finally {
       frostRemoving = false;
     }

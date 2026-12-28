@@ -14134,6 +14134,35 @@ mod tests {
         }
     }
 
+    /// The browser's own dialogs never open in the app: the dialog plugin replaces them with
+    /// calls that the page has no right to make, and must not get (a system dialog is only
+    /// ever opened by this file). Messages and questions go through `showNotice`.
+    #[test]
+    fn the_page_never_uses_the_browsers_dialogs() {
+        assert!(!include_str!("../capabilities/default.json").contains("dialog:"));
+        for (name, source) in [
+            ("main.js", include_str!("../../src/main.js")),
+            ("charts.js", include_str!("../../src/charts.js")),
+            ("confirm.js", include_str!("../../src/confirm.js")),
+            ("index.html", include_str!("../../src/index.html")),
+            ("confirm.html", include_str!("../../src/confirm.html")),
+        ] {
+            for (n, line) in source.lines().enumerate() {
+                let calls = ["alert(", "confirm(", "prompt("].iter().any(|dialog| {
+                    line.match_indices(dialog).any(|(at, _)| {
+                        !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    })
+                });
+                assert!(
+                    !calls || line.trim_start().starts_with("//"),
+                    "{name}:{}: {}",
+                    n + 1,
+                    line.trim()
+                );
+            }
+        }
+    }
+
     /// Token contracts and mints written in the UI (payment requests only: a send only
     /// passes the token identifier) identical to the Rust registry, both ways, networks
     /// included, so a QR code cannot designate a different contract from the one sends

@@ -3836,6 +3836,16 @@ h2 .coin-icon-inline,
   z-index: 60;
 }
 
+/* A message of the page: above the window it speaks of, the "USB drive" one included. */
+#notice-modal {
+  z-index: 65;
+}
+
+.notice-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 /* USB drive backup and restore: detected drives, one per row. */
 .usb-list {
   list-style: none;
