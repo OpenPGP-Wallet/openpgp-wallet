@@ -154,19 +154,20 @@ code that implements it.
 - **Swaps**:
   - THORChain/Maya: memo reread and checked (asset, destination address is the user's own, minimum output,
     affiliate name only if verified on the network) before signing (`thorchain_rpc::verify_memo`);
-  - LI.FI: from an EVM network, a simulation shows that only the token sold leaves the wallet, for the exact
-    amount, and that LI.FI's contract declares the recipient shown (on Avalanche, whose nodes do not simulate,
-    this is read from the call data). Declaring is not enough: with many bridges the contract hands the funds to
-    another field of the call and never compares the two. The app therefore asks first for the bridges whose
-    contract functions do force the recipient, and recognizes those functions in the transaction itself. It also
-    reads there what LI.FI's contract does not compare: the address paid back in case of failure, the token the
-    bridge's order takes (Across, Mayan), the destination network (Mayan) and the USDC account that receives
-    (Polymer to Solana) (`lifi::forces_receiver`). With any other bridge, and always
-    from Solana and Bitcoin, the app checks what leaves the wallet (Solana: the effects are simulated; Bitcoin:
-    the transaction is checked output by output: the user's funds only, a single deposit, change returned to the
-    user, bounded fees) but cannot check the arrival address: the confirmation dialog says so (`lifi.rs`).
-    Residual risk: LI.FI builds the transaction, so a dishonest answer could keep part of the amount in the fees
-    and swaps that come before the bridge; the amount received, minimum included, is LI.FI's word;
+  - LI.FI: from an EVM network, a simulation shows that only the token sold leaves the wallet, for the exact amount,
+    and that LI.FI's contract declares the recipient shown (on Avalanche, whose nodes do not simulate, this is read
+    from the call data). Declaring is not enough: with many bridges the contract hands the funds to another field of
+    the call and never compares the two. The app therefore asks first for the bridges whose contract functions do
+    force the recipient, and recognizes those functions in the transaction itself. It also reads there the fields that
+    decide where the funds go and that LI.FI's contract does not compare: the address paid back in case of failure,
+    the token the bridge's order takes (Across, Mayan), the destination network (Mayan) and the USDC account that
+    receives (Polymer to Solana) (`lifi::forces_receiver`). With any other bridge, and always from Solana and Bitcoin,
+    the app checks what leaves the wallet (Solana: the effects are simulated; Bitcoin: the transaction is checked
+    output by output: the user's funds only, a single deposit, change returned to the user, bounded fees) but cannot
+    check the arrival address: the confirmation dialog says so (`lifi.rs`). Residual risk: LI.FI builds the
+    transaction, so a dishonest answer could keep most of the amount, in the fees and swaps that come before the
+    bridge or in what the bridge's order asks for in return (token, minimum, relayer's fee); the amount received,
+    minimum included, is LI.FI's word;
   - CoW, Jupiter: order and transaction reread before signing (`cow.rs`, `jupiter_rpc.rs`);
   - SwapKit (NEAR Intents, Chainflip): the deposit opened by SwapKit is confirmed by the provider's official
     API, independent of SwapKit (deposit address, cryptos, amount, delivery and refund to the user's
