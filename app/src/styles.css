@@ -1053,6 +1053,10 @@ button.link:hover {
   word-break: break-all;
 }
 
+.success .bad-news {
+  color: var(--warning);
+}
+
 .checkbox-row {
   display: flex;
   align-items: center;

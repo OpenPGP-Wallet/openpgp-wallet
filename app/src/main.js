@@ -8600,6 +8600,18 @@ try {
 }
 scheduleRoutePoll();
 
+// What becomes of a swap once it left. Its line is green: only good news stays so.
+const SWAP_BAD_NEWS = new Set([
+  "swap.cowOrderMaybe", "swap.cowOrderExpired", "swap.cowOrderCancelled", "swap.cowOrderUnknown",
+  "swap.lifiPartial", "swap.lifiRefunded", "swap.lifiFailed", "swap.lifiUnknown",
+  "swap.swapkit.refunded", "swap.swapkit.failed", "swap.swapkit.unknown",
+]);
+
+function showSwapNews(text, key, vars) {
+  text.textContent = t(key, vars);
+  text.classList.toggle("bad-news", SWAP_BAD_NEWS.has(key));
+}
+
 // Tracking a CoW order after sending: its state is reread every 15 s until it is
 // executed, expires (30 min at most) or is cancelled; link to CoW Explorer.
 const COW_ORDER_POLL_MS = 15000;
@@ -8612,9 +8624,7 @@ const LIFI_MAX_WAIT_MS = 2 * 60 * 60 * 1000;
 
 function trackLifiTransfer(successEl, transfer) {
   const text = document.createElement("span");
-  const setText = (key, vars) => {
-    text.textContent = t(key, vars);
-  };
+  const setText = (key, vars) => showSwapNews(text, key, vars);
   setText("swap.lifiSent", { minutes: Math.max(1, Math.ceil(transfer.duration_secs / 60)) });
   const link = document.createElement("button");
   link.type = "button";
@@ -8664,9 +8674,7 @@ const SWAPKIT_MAX_WAIT_MS = 3 * 60 * 60 * 1000;
 
 function trackSwapkitSwap(successEl, sent) {
   const text = document.createElement("span");
-  const show = (state) => {
-    text.textContent = t(`swap.swapkit.${state}`, { provider: sent.provider_name, tx: sent.tx_hash });
-  };
+  const show = (state) => showSwapNews(text, `swap.swapkit.${state}`, { provider: sent.provider_name, tx: sent.tx_hash });
   show("sent");
   successEl.replaceChildren(text);
   successEl.classList.remove("hidden");
@@ -8698,9 +8706,7 @@ function trackSwapkitSwap(successEl, sent) {
 
 function trackCowOrder(successEl, network, order) {
   const text = document.createElement("span");
-  const setText = (key, vars) => {
-    text.textContent = t(key, vars);
-  };
+  const setText = (key, vars) => showSwapNews(text, key, vars);
   setText(order.uncertain ? "swap.cowOrderMaybe" : "swap.cowOrderSent", { minutes: 30 });
   successEl.replaceChildren(text);
   if (order.explorer_url) {

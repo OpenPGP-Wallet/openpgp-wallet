@@ -54,7 +54,7 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   windows of a send, a shielded payment, a site's request and a FROST transfer: they stopped nothing, and only hid what
   became of it. The window of a swap, of staking or of a payment by hardware wallet can still be closed, and a message
   then tells the outcome, with the link to follow a swap. It was lost, or written in the same window opened again for
-  another payment.
+  another payment. A swap that failed, expired or was refunded is no longer announced in green.
 - **Messages that the app never managed to show now appear.** Since the first version, the windows meant for them were
   blocked by the app itself. Among them were the result of checking an address on a Ledger or Trezor, also when it
   differs from the one saved, and a backup file that could not be saved. For the same reason, a profile was archived
