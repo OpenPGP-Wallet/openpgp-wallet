@@ -3994,7 +3994,8 @@ fn restore_wallet_blocking(
 }
 
 /// Reset/restore: the connected dApps were connected to the OLD wallet, so they are
-/// disconnected, and their requests and the remembered addresses forgotten.
+/// disconnected, with no way left to reach the next one, and their requests and the
+/// remembered addresses forgotten.
 fn forget_wallet_connections(app: &tauri::AppHandle) {
     if let Ok(client) = wc_client(app) {
         client.disconnect_all();
@@ -14170,8 +14171,6 @@ mod tests {
         }
     }
 
-    /// A site answered too late has not learned that its payment left: the user is told, whether
-    /// the answer went out or not. What was only signed has nothing to warn of.
     /// An order whose answer was lost is followed: CoW may have it.
     #[test]
     fn a_cow_order_whose_answer_was_lost_is_followed() {
@@ -14188,6 +14187,8 @@ mod tests {
         }
     }
 
+    /// A site answered too late has not learned that its payment left: the user is told, whether
+    /// the answer went out or not. What was only signed has nothing to warn of.
     #[test]
     fn a_payment_the_site_no_longer_waits_for_is_told() {
         let failed = || Err("demande introuvable ou expirée".to_string());

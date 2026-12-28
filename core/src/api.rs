@@ -1664,23 +1664,21 @@ fn restore_wallet_with(
 /// this device's wallet changes. Also the recipients already paid: otherwise the
 /// "new address" warning would disappear for a different wallet (at worst, a few
 /// extra warnings if the same wallet comes back). And the connections to sites, which the
-/// next wallet would inherit: the app disconnects them first, unless WalletConnect could
-/// not start. And what a write cut short, or a damaged file set aside, may have left of
-/// them (see `durable`).
+/// next wallet would inherit: the app also disconnects them, unless WalletConnect could not
+/// start. And what a write cut short, or a damaged file set aside, may have left of them (see
+/// `durable`).
 ///
 /// Background syncs are stopped first (see `seed_state`). A file that cannot be
 /// deleted is an error: the reset or restore stops BEFORE touching the vault,
 /// instead of leaving the old wallet's data to the next one. (A file still open is
 /// in any case set aside at the next unlock:
-/// `zcash_shielded::forget_other_wallets`, Monero profile binding.)
+/// `zcash_shielded::forget_other_wallets`, Monero profile binding.) The connections come
+/// last: nothing could rebuild them if the wallet stays.
 fn remove_seed_bound_state(data_dir: &Path) -> Result<()> {
     crate::seed_state::wipe(|| {
         zcash_shielded::forget_known();
         monero::forget_known();
         for file in [
-            "walletconnect.json",
-            "walletconnect.json.tmp",
-            "walletconnect.damaged",
             "zcash_shielded.sqlite",
             "zcash_shielded.sqlite-journal",
             "zcash_shielded.sqlite-wal",
@@ -1691,6 +1689,9 @@ fn remove_seed_bound_state(data_dir: &Path) -> Result<()> {
             "sent_recipients.json",
             "sent_recipients.json.tmp",
             "sent_recipients.damaged",
+            "walletconnect.json",
+            "walletconnect.json.tmp",
+            "walletconnect.damaged",
         ] {
             remove_with_retry(&data_dir.join(file)).map_err(|_| {
                 anyhow::anyhow!("effacement de {file} impossible : le fichier est encore ouvert (autre programme ?) — rien n'a été supprimé, fermez l'app puis recommencez")
@@ -9952,10 +9953,16 @@ mod tests {
         let db = rusqlite::Connection::open(dir.join("zcash_shielded.sqlite")).unwrap();
         db.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);")
             .unwrap();
+        let connections = dir.join("walletconnect.json");
+        std::fs::write(&connections, b"{}").unwrap();
         let err = reset_wallet_with(&dir, &FakeSealer { fail_enroll: false })
             .expect_err("base ouverte : refus attendu");
         assert!(err.to_string().contains("zcash_shielded.sqlite"), "{err}");
         assert!(device_vault_exists(&dir), "coffre supprimé malgré l'échec");
+        assert!(
+            connections.exists(),
+            "the wallet stays, and so do its sites"
+        );
         drop(db);
         reset_wallet_with(&dir, &FakeSealer { fail_enroll: false })
             .expect("base refermée : réinitialisation");

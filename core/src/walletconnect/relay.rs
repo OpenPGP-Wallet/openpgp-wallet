@@ -306,6 +306,108 @@ pub(super) fn run(inner: Arc<Inner>, commands: Receiver<Action>) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::walletconnect::{crypto, WalletConnect, PROJECT_ID};
+
+    /// The wallet and a site, both ours, through the real relay. Once the wallet has forgotten
+    /// every site, it has nothing left to listen to and closes its connection: the site is
+    /// told all the same. No signature is asked for.
+    /// `cargo test -- --ignored a_forgotten_site_is_told_through_the_real_relay --nocapture`
+    #[test]
+    #[ignore]
+    fn a_forgotten_site_is_told_through_the_real_relay() {
+        let keys = crypto::KeyPair::generate().unwrap();
+        let pairing_key = *crypto::KeyPair::generate().unwrap().private;
+        let pairing = crypto::topic_for_key(&pairing_key);
+        let mut socket = connect(PROJECT_ID, &keys.private).unwrap();
+        let mut site = Connection::default();
+        let mut listen = |socket: &mut Socket, topic: &str| {
+            site.execute(socket, &Action::Subscribe(topic.into()))
+                .unwrap()
+        };
+        // What the wallet says on a channel.
+        let hear = |socket: &mut Socket, topic: &str, key: &[u8; 32]| -> Value {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(30) {
+                let Ok(Message::Text(text)) = socket.read() else {
+                    continue;
+                };
+                let text: Value = serde_json::from_str(&text).unwrap();
+                let data = &text["params"]["data"];
+                if data["topic"] == topic {
+                    let opened = crypto::decrypt(key, data["message"].as_str().unwrap()).unwrap();
+                    return serde_json::from_str(&opened.plaintext).unwrap();
+                }
+            }
+            panic!("nothing heard on {topic}")
+        };
+        listen(&mut socket, &pairing);
+        let proposal = json!({"id": 1, "jsonrpc": "2.0", "method": "wc_sessionPropose", "params": {
+            "relays": [{"protocol": "irn"}], "requiredNamespaces": {},
+            "optionalNamespaces": {"eip155": {"chains": ["eip155:1"], "methods": ["personal_sign"], "events": []}},
+            "proposer": {"publicKey": hex::encode(keys.public), "metadata": {"name": "Test"}}}});
+        Connection::default()
+            .execute(
+                &mut socket,
+                &Action::Publish {
+                    topic: pairing.clone(),
+                    message: crypto::encrypt_type0(&pairing_key, &proposal.to_string()).unwrap(),
+                    ttl: 300,
+                    tag: 1100,
+                    prompt: true,
+                },
+            )
+            .unwrap();
+
+        let dir = std::env::temp_dir().join(format!("pgp_wallet_wc_relay_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tell, events) = std::sync::mpsc::channel();
+        let sink = Arc::new(move |event| drop(tell.send(event)));
+        let wallet = WalletConnect::start(&dir, sink).unwrap();
+        let until = |wanted: fn(&WcEvent) -> bool| {
+            while !wanted(&events.recv_timeout(Duration::from_secs(30)).unwrap()) {}
+        };
+        let key = hex::encode(pairing_key);
+        wallet
+            .pair(&format!("wc:{pairing}@2?relay-protocol=irn&symKey={key}"))
+            .unwrap();
+        until(|event| matches!(event, WcEvent::Proposal { id: 1, .. }));
+        let account = crate::dapp_requests::Account {
+            evm: "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23".into(),
+            solana: "9waCLiN9G99f1GXMVBQqifbPMwGMYvJZFUHywRCQPG5F".into(),
+        };
+        wallet.approve(1, 0, &account).unwrap();
+        let answer = hear(&mut socket, &pairing, &pairing_key);
+        let mut wallet_public = [0; 32];
+        let answered = answer["result"]["responderPublicKey"].as_str().unwrap();
+        hex::decode_to_slice(answered, &mut wallet_public).unwrap();
+        let session_key = crypto::derive_sym_key(&keys.private, &wallet_public).unwrap();
+        let session = crypto::topic_for_key(&session_key);
+        assert_eq!(wallet.sessions()[0].topic, session);
+        listen(&mut socket, &session);
+        std::thread::sleep(Duration::from_secs(2));
+
+        wallet.disconnect_all();
+        assert!(wallet.sessions().is_empty());
+        loop {
+            let said = hear(&mut socket, &session, &session_key);
+            println!("{}", said["method"]);
+            if said["method"] == "wc_sessionDelete" {
+                break;
+            }
+        }
+        until(|event| {
+            matches!(
+                event,
+                WcEvent::RelayStatus {
+                    connected: false,
+                    ..
+                }
+            )
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Real relay without a valid Project ID: the TLS connection and the WebSocket
     /// handshake (JWT included) must get as far as the HTTP refusal of the Project ID,
     /// and that refusal must be turned into a clear message.

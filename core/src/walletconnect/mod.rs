@@ -178,18 +178,10 @@ impl WalletConnect {
         Ok(())
     }
 
-    /// Disconnects every session (wallet reset).
+    /// Forgets every site (wallet erased or replaced).
     pub fn disconnect_all(&self) {
-        let topics: Vec<String> = self
-            .inner
-            .engine()
-            .sessions()
-            .iter()
-            .map(|s| s.topic.clone())
-            .collect();
-        for topic in topics {
-            let _ = self.disconnect(&topic);
-        }
+        let actions = self.inner.engine().disconnect_all();
+        self.dispatch(actions);
     }
 
     pub fn sessions(&self) -> Vec<SessionView> {
@@ -253,6 +245,34 @@ mod tests {
             .map(|file| file.unwrap().file_name())
             .collect();
         assert_eq!(left, [STATE_FILE]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After a reset the app still runs and still saves: it writes no key of a site again.
+    #[test]
+    fn no_key_is_saved_again_once_every_site_is_forgotten() {
+        let dir = std::env::temp_dir().join(format!("pgp_wallet_wc_forget_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // No relay thread, so no network: its commands stay here.
+        let (commands, relay) = mpsc::channel();
+        let client = WalletConnect {
+            inner: Arc::new(Inner {
+                engine: Mutex::new(Engine::new(PersistedState::default()).unwrap()),
+                data_dir: dir.clone(),
+                events: Arc::new(|_| {}),
+            }),
+            commands: Mutex::new(commands),
+        };
+        let (channel, key) = ("ab".repeat(32), "cd".repeat(32));
+        let saved = || std::fs::read_to_string(dir.join(STATE_FILE)).unwrap();
+        client
+            .pair(&format!("wc:{channel}@2?relay-protocol=irn&symKey={key}"))
+            .unwrap();
+        assert!(saved().contains(&key));
+        client.disconnect_all();
+        assert!(!saved().contains(&key) && !saved().contains(&channel));
+        assert_eq!(relay.try_iter().last(), Some(Action::Unsubscribe(channel)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
