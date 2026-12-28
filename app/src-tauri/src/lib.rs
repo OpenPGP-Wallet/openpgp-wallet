@@ -14260,19 +14260,27 @@ mod tests {
     /// one that fails can leave the wallet, and its sites, where they were.
     #[test]
     fn the_sites_stay_with_the_wallet_they_know() {
-        for (command, change) in [
-            ("\nasync fn reset_wallet(", "api::reset_wallet("),
+        let not_erased = "erased.is_err() && api::device_vault_exists(&dir)";
+        let not_replaced = "!api::wallet_was_replaced(&restored)";
+        for (command, change, stays) in [
+            ("\nasync fn reset_wallet(", "api::reset_wallet(", not_erased),
             (
                 "\nfn restore_wallet_from_usb_blocking(",
                 "api::restore_wallet(",
+                not_replaced,
             ),
-            ("\nfn restore_wallet_blocking(", "api::restore_wallet("),
+            (
+                "\nfn restore_wallet_blocking(",
+                "api::restore_wallet(",
+                not_replaced,
+            ),
         ] {
             let (before, after) = code_of(command).split_once(change).unwrap();
             assert!(before.contains("forget_session(&app);"), "{command}");
             assert!(!before.contains("_connections("), "{command}");
             let (at_once, _) = after.split_once("t_err()").unwrap();
-            assert!(at_once.contains("settle_wallet_connections(&app, "));
+            let settled = format!("settle_wallet_connections(&app, {stays});");
+            assert!(at_once.contains(&settled), "{command}");
         }
         let (_, gone) = code_of("\nfn settle_wallet_connections(")
             .split_once("if !wallet_stays {")
