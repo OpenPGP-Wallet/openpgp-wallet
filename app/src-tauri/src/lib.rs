@@ -3992,18 +3992,23 @@ fn restore_wallet_blocking(
 }
 
 /// Reset/restore: the connected dApps were connected to the OLD wallet, so they are
-/// disconnected and the remembered addresses forgotten.
+/// disconnected, and their requests and the remembered addresses forgotten.
 fn forget_wallet_connections(app: &tauri::AppHandle) {
     if let Ok(client) = wc_client(app) {
         client.disconnect_all();
     }
+    app.state::<WcState>()
+        .prepared
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
     forget_session(app);
 }
 
-/// Locking (button, or inactivity): shielded Zcash and Monero view keys, remembered
-/// addresses and prepared dApp requests are forgotten until the next unlock.
-/// Background sync stops for lack of keys, and no command answers for a profile any
-/// more. WalletConnect connections stay (resumed on unlock).
+/// Locking (button, or inactivity): shielded Zcash and Monero view keys and remembered
+/// addresses are forgotten until the next unlock. Background sync stops for lack of keys,
+/// and no command answers for a profile any more. WalletConnect connections stay (resumed
+/// on unlock), and so does a request on screen: signing it takes the password.
 #[tauri::command]
 fn lock_session(app: tauri::AppHandle) {
     forget_session(&app);
@@ -4022,11 +4027,6 @@ fn forget_session(app: &tauri::AppHandle) {
     {
         let _ = sender.send(false);
     }
-    app.state::<WcState>()
-        .prepared
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clear();
     app.state::<ProfileAddressCache>()
         .0
         .lock()
@@ -14162,6 +14162,18 @@ mod tests {
         assert_eq!(site_answered(false, false, Ok(())), Ok(true));
         let told = site_answered(false, true, failed());
         assert_eq!(told.unwrap_err(), failed().unwrap_err());
+    }
+
+    /// The request of a site that is on screen when the wallet locks itself can still be
+    /// signed, with the password. Another wallet never gets it.
+    #[test]
+    fn the_lock_keeps_the_request_of_a_site() {
+        let code_of = |name: &str| {
+            let (_, code) = include_str!("lib.rs").split_once(name).unwrap();
+            code.split_once("\n}").unwrap().0
+        };
+        assert!(!code_of("\nfn forget_session(").contains("WcState"));
+        assert!(code_of("\nfn forget_wallet_connections(").contains(".prepared"));
     }
 
     /// The browser's own dialogs never open in the app: the dialog plugin replaces them with
