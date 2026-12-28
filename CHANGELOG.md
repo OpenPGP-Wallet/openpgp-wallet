@@ -57,23 +57,38 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   written in the same window opened again for another payment. When a site's transaction leaves, the window closes and
   the site tells the outcome.
 - **A swap that fails after it has left is now told as such.** Through CoW, LI.FI, NEAR Intents or Chainflip, one that
-  failed, expired or was refunded was announced in green, or not at all once its window was closed: a message then says
-  so, also when the computer slept for hours in between, which could end the tracking. A deposit that Chainflip sends
-  back was even said to be completed, because Chainflip uses the same word for it.
+  failed, expired or was refunded was announced in green, or not at all once its window was closed: a message then
+  says so, also when the computer slept for hours in between, which could end the tracking. (A success is not
+  announced when you have closed the window yourself.) A deposit that Chainflip sends back was even said to be
+  completed, because Chainflip uses the same word for it.
 - Swaps in two steps: when the first one fails, the second is no longer announced. When the app was opened again more
   than three hours after the first step, it said that the funds had not arrived without looking, and never offered the
-  second step: it now looks first. A swap in two steps is also forgotten when its wallet is deleted or replaced: the
-  next wallet could be told that its funds had arrived.
+  second step: it now looks first. A swap in two steps is also forgotten when its wallet is deleted or replaced, or
+  after a week without the funds of its first step: the next wallet, or funds received since from somebody else, could
+  be told as its arrival.
+- Swaps: "Continue" now sends the amount and the address that the review shows. When the quote took its time, a field
+  changed meanwhile was what left, and the review of a swap whose window had been closed could come up over the lock
+  screen, or for another swap. Only the confirmation of the system then showed the real payment.
+- Swaps through NEAR Intents and Chainflip: the deadline of the deposit is looked at again once you have confirmed. A
+  confirmation left open for hours could send it too late.
 - **Messages that the app never managed to show now appear.** Since the first version, the windows meant for them were
   blocked by the app itself. Among them were the result of checking an address on a Ledger or Trezor, also when it
   differs from the one saved, and a backup file that could not be saved. For the same reason, a profile was archived
   without the question that comes first.
 - **The automatic lock also closes the windows left open**, and empties every password field. A send window could stay
   over the lock screen and still be used, with the password typed in it. Some windows stay on purpose: a message, a
-  site's request, and those where closing could lose something (the passwords of a new backup kit, a USB drive being
-  written, a FROST account, a payment that is leaving). When a payment ended while nobody was at the computer, its
-  outcome stays in a message. As before, a new kit that is not saved yet is forgotten at the lock: make another one. The
-  lock also counts the time when the computer slept: moving the mouse as it woke up could start the ten minutes again.
+  site's request, and those where closing could lose something (the passwords of a new backup kit, the check of your
+  backup drives, a USB drive being written, a FROST account, a payment that is leaving). A payment that ended while
+  nobody was at the computer, or a swap still on its way, goes on in a message, which says how it ended. What is not
+  saved yet of a new kit is still forgotten at the lock: make another kit. The lock also counts the time when the
+  computer slept: moving the mouse as it woke up could start the ten minutes again.
+- **A confirmation still open when the wallet locks now counts for no.** A payment, a new backup kit or a connection
+  to a site could still be confirmed on the lock screen, by whoever was there, and the passwords of the new kit were
+  then shown. The windows of the app close; a dialog of the system stays there, and its answer no longer counts.
+- Adding or removing a network: the app no longer reloads its page while a payment is leaving or a window is open.
+  What became of that payment was lost.
+- The app no longer freezes behind three of the system's dialogs: where to save a file of the backup kit, which file to
+  restore from, and whether to accept a contact's new key.
 - **XRP: a refused payment is no longer shown as sent.** When another payment had just taken the same number in the
   account, from the same wallet on a second computer for example, the node refused this one but still remembered it, and
   the wallet took that for "already received". It now looks in the validated ledgers for the payment that took that
@@ -136,8 +151,11 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   the restored wallet from that date only, and older funds would have seemed missing until "Rescan from the beginning".
 - Restore on a new computer: the window that asks for your agreement no longer says that a wallet will be replaced.
 - Deleting or replacing a wallet: when the app was not closed in between, the next one could still see the THORChain
-  address and the last decrypted message of the old one, or its transactions and its certificate when that tab was open.
-  They now go with the old wallet.
+  address and the last decrypted message of the old one, and for a time its transactions, its certificate, its
+  archived profiles, its value or an amount it was about to receive. They now go with the old wallet, also when the
+  restore ends with an error once it has replaced it.
+- Bitcoin: an amount that one profile is about to receive no longer stays on the card of another one that cannot be
+  read.
 - A wallet created by 2.20.2 or older in the same folder, next to one already converted by a newer version, is no longer
   deleted at the next unlock. Windows Hello no longer opens it in place of the one the password opens.
 - FROST tab: each account is synced and shown on its own. An account that cannot be read used to hide the others and
