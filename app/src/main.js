@@ -5754,9 +5754,9 @@ function normalizeTxId(id) {
   return String(id).toLowerCase().replace(/^0x/, "");
 }
 
-// `uncertain`: its answer was lost, so it may never have left (see `maybeSentId`).
-function rememberRecentSend(coin, network, id, amount, uncertain = false) {
-  const address = addressForCoin(coin, network);
+// `address`: the one it left from, read before (a wallet locked since then has none, and another
+// profile can be open). `uncertain`: it may never have left (see `maybeSentId`).
+function rememberRecentSend(coin, network, address, id, amount, uncertain = false) {
   if (!address || typeof id !== "string" || !id) return;
   const send = { coin, network, address, id, amount, uncertain, at: Date.now(), explorerUrl: null };
   recentSends.push(send);
@@ -7305,6 +7305,7 @@ sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfir
   // only accept a dot.
   const amount = document.getElementById("send-amount").value.trim().replace(",", ".");
   const password = document.getElementById("send-password").value;
+  const address = addressOfProfile(profilesCache.find((p) => p.index === context.profileIndex), context.coin, network);
 
   sendPreviewModal.classList.add("hidden");
 
@@ -7332,14 +7333,14 @@ sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfir
           memo: sendMemo(),
         });
     showSentTransaction(successEl, network, txResult);
-    rememberRecentSend(context.coin, network, txResult, amount);
+    rememberRecentSend(context.coin, network, address, txResult, amount);
     refreshBalance(context.card);
   } catch (e) {
     showError(errorEl, String(e));
     // It may have left: kept in view, so that it is not made again too soon.
     const maybeSent = maybeSentId(String(e));
     if (maybeSent) {
-      rememberRecentSend(context.coin, network, maybeSent, amount, true);
+      rememberRecentSend(context.coin, network, address, maybeSent, amount, true);
       refreshBalance(context.card);
     }
   } finally {
