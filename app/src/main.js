@@ -3081,7 +3081,7 @@ resetWalletBtn.addEventListener("click", withBusyButton(resetWalletBtn, async ()
     await invoke("reset_wallet");
     profilesCache = [];
     currentProfileIndex = 0;
-    writePendingSwaps([]);
+    forgetSwaps();
     showView("onboarding");
   } catch (e) {
     showError(document.getElementById("unlock-error"), String(e));
@@ -3094,7 +3094,7 @@ resetWalletDashboardBtn.addEventListener("click", withBusyButton(resetWalletDash
     await invoke("reset_wallet");
     profilesCache = [];
     currentProfileIndex = 0;
-    writePendingSwaps([]);
+    forgetSwaps();
     stopBalanceAutoRefresh();
     stopBalanceWatch();
     showView("onboarding");
@@ -3678,7 +3678,7 @@ restoreSubmitBtn.addEventListener("click", withBusyButton(restoreSubmitBtn, asyn
 
     stopUsbRestore(true);
     clearRestoreFiles();
-    writePendingSwaps([]);
+    forgetSwaps();
     renderDashboardAddresses(singleProfileList(addresses));
     showView("dashboard");
     refreshAllBalances();
@@ -4007,7 +4007,7 @@ restoreUsbSubmitBtn.addEventListener("click", withBusyButton(restoreUsbSubmitBtn
     const addresses = await invoke("restore_wallet_from_usb", { newPassword, kit: usbRestoreChoice });
     markBackupChecked();
     stopUsbRestore(true);
-    writePendingSwaps([]);
+    forgetSwaps();
     renderDashboardAddresses(singleProfileList(addresses));
     showView("dashboard");
     refreshAllBalances();
@@ -7917,6 +7917,12 @@ function addPendingSwap(entry) {
 
 function removePendingSwap(id) {
   writePendingSwaps(readPendingSwaps().filter((e) => e.id !== id));
+}
+
+// The wallet was deleted or replaced: the swaps it was waiting for go with it.
+function forgetSwaps() {
+  writePendingSwaps([]);
+  savePendingRoute(null);
 }
 
 // Swaps in progress for too long: state reread from the provider; finished ones
