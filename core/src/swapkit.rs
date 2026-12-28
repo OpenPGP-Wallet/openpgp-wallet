@@ -981,10 +981,14 @@ fn near_state(status: &str) -> SwapState {
     }
 }
 
-fn chainflip_state(state: &str) -> SwapState {
-    match state {
+/// Chainflip also says "COMPLETED" of a deposit that it sent back: only what left tells.
+fn chainflip_state(swap: &Value) -> SwapState {
+    match swap["state"].as_str().unwrap_or_default() {
         "WAITING" => SwapState::AwaitingDeposit,
         "RECEIVING" | "SWAPPING" | "SENDING" | "SENT" => SwapState::Processing,
+        "COMPLETED" if swap["swapEgress"].is_null() && !swap["refundEgress"].is_null() => {
+            SwapState::Refunded
+        }
         "COMPLETED" => SwapState::Completed,
         "FAILED" => SwapState::Failed,
         _ => SwapState::Unknown,
@@ -1022,7 +1026,7 @@ pub fn status(provider: Provider, channel_id: &str, deposit_address: &str) -> Re
                 .context("Chainflip injoignable")?
                 .json_limited()
                 .context("réponse Chainflip illisible")?;
-            chainflip_state(value["state"].as_str().unwrap_or_default())
+            chainflip_state(&value)
         }
     })
 }
@@ -1036,9 +1040,31 @@ mod tests {
         assert_eq!(near_state("PENDING_DEPOSIT"), SwapState::AwaitingDeposit);
         assert_eq!(near_state("SUCCESS"), SwapState::Completed);
         assert_eq!(near_state("REFUNDED"), SwapState::Refunded);
-        assert_eq!(chainflip_state("SWAPPING"), SwapState::Processing);
-        assert_eq!(chainflip_state("COMPLETED"), SwapState::Completed);
-        assert_eq!(chainflip_state("???"), SwapState::Unknown);
+        let chainflip = |swap: Value| chainflip_state(&swap);
+        assert_eq!(
+            chainflip(json!({ "state": "SWAPPING" })),
+            SwapState::Processing
+        );
+        // As in the answers kept by Chainflip's own tests.
+        let (paid, back) = (
+            json!({ "amount": "4192707216034" }),
+            json!({ "amount": "999844999999160000" }),
+        );
+        assert_eq!(
+            chainflip(json!({ "state": "COMPLETED", "swapEgress": paid })),
+            SwapState::Completed
+        );
+        assert_eq!(
+            chainflip(json!({ "state": "COMPLETED", "refundEgress": back })),
+            SwapState::Refunded,
+            "the price moved: nothing was swapped"
+        );
+        assert_eq!(
+            chainflip(json!({ "state": "COMPLETED", "swapEgress": paid, "refundEgress": back })),
+            SwapState::Completed,
+            "swapped in part"
+        );
+        assert_eq!(chainflip(json!({ "state": "???" })), SwapState::Unknown);
         assert!(status(Provider::Near, "x", "../admin").is_err());
         assert!(status(Provider::Chainflip, "1-Ethereum-2/../../x", "0xabc").is_err());
     }
