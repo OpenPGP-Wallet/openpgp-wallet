@@ -1575,8 +1575,13 @@ mod tests {
         find(9, now() + 1000);
         assert_eq!(told(), (true, false, String::new()));
 
-        // Asked to start again: the past is in doubt again.
-        change(&|p| p.outputs[1].time = now());
+        // Asked to start again: the past is in doubt again. (Times apart: this test takes less
+        // than a second.)
+        change(&|p| {
+            p.started = now() - 100;
+            p.outputs[1].time = now() - 50;
+        });
+        assert!(!told().1, "received since the scan started");
         rescan_from_birthday(&dir).unwrap();
         assert!(told().1);
 
