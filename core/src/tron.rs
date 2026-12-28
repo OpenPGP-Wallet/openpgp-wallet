@@ -973,21 +973,33 @@ mod tests {
                 "{busy:?}: {error}"
             );
         }
-        // The busy node leaves the transaction to the next one; both busy: its words are shown.
-        let nodes = |second| {
-            [
-                local_server("200 OK", BUSY).0,
-                local_server("200 OK", second).0,
-            ]
-        };
-        assert_eq!(
-            broadcast_to(&nodes(r#"{"result":true,"txid":"ab"}"#), &signed).unwrap(),
-            "ab"
-        );
-        assert_eq!(
-            broadcast_to(&nodes(BUSY), &signed).unwrap_err().to_string(),
-            "transaction Tron refusée : SERVER_BUSY Server busy."
-        );
+        // A node that speaks of itself leaves the transaction to the next one; if they all do,
+        // the last one's words are shown.
+        for state in [
+            "SERVER_BUSY",
+            "NO_CONNECTION",
+            "NOT_ENOUGH_EFFECTIVE_CONNECTION",
+            "BLOCK_UNSOLIDIFIED",
+        ] {
+            let body = format!(r#"{{"code":"{state}","txid":"ab","message":"Not now."}}"#);
+            let first: &'static str = Box::leak(body.into_boxed_str());
+            let nodes = |second| {
+                [
+                    local_server("200 OK", first).0,
+                    local_server("200 OK", second).0,
+                ]
+            };
+            assert_eq!(
+                broadcast_to(&nodes(r#"{"result":true,"txid":"ab"}"#), &signed).unwrap(),
+                "ab"
+            );
+            assert_eq!(
+                broadcast_to(&nodes(first), &signed)
+                    .unwrap_err()
+                    .to_string(),
+                format!("transaction Tron refusée : {state} Not now.")
+            );
+        }
     }
 
     /// Requests made at the same time go one after the other, and wait after a refusal.
@@ -1025,12 +1037,16 @@ mod tests {
         use std::sync::atomic::Ordering;
         const LIMITED: &str = r#"{"Error":"request credit rate exceeded the allowed_credit(300 credits/s), and the query server is suspended for 5 s."}"#;
         const ONE: &str = r#"{"data":[{}],"success":true}"#;
+        const PAUSE: Duration = Duration::from_millis(80);
         let read = |(base, hits): (&str, std::sync::Arc<std::sync::atomic::AtomicUsize>)| {
-            let turns = Turns::new(Duration::ZERO, Duration::ZERO);
+            let turns = Turns::new(Duration::ZERO, PAUSE);
+            let started = Instant::now();
             let list = listed(&turns, base, "/v1/accounts/T/transactions")
                 .map(|list| list.len())
                 .map_err(|e| e.to_string());
-            (list, hits.load(Ordering::SeqCst))
+            let hits = hits.load(Ordering::SeqCst);
+            assert!(hits == 1 || started.elapsed() >= PAUSE, "asked too soon");
+            (list, hits)
         };
         let ask = |status, body| read(local_server(status, body));
         assert_eq!(ask("200 OK", r#"{"data":[],"success":true}"#), (Ok(0), 1));

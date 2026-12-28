@@ -12607,6 +12607,27 @@ mod tests {
         assert_eq!(format_signed_amount(None, 9), None);
     }
 
+    /// A history whose service has reached its limit gives the explorer's page, which the app
+    /// can open; any other error is shown, and an empty list stays one.
+    #[test]
+    fn a_limited_history_gives_the_explorers_page() {
+        use openpgp_wallet_core::tron::{explorer_address_url, HISTORY_LIMITED};
+        let page = explorer_address_url(" TNXoiAJ3dct8Fjg4M9fkLFh9S2v9TXc32G ");
+        assert_eq!(
+            page,
+            "https://tronscan.org/#/address/TNXoiAJ3dct8Fjg4M9fkLFh9S2v9TXc32G"
+        );
+        assert!(external_link_allowed(&page));
+        let read = |entries| HistoryDto::read_unless(HISTORY_LIMITED, page.clone(), entries);
+        let limited = read(Err(translate_error(HISTORY_LIMITED))).unwrap();
+        assert_eq!(limited.explorer_url.as_deref(), Some(page.as_str()));
+        assert_eq!(limited.reason, Some("limited"));
+        let other = translate_error("nœud Tron injoignable");
+        assert_eq!(read(Err(other.clone())).err(), Some(other));
+        let empty = read(Ok(Vec::new())).unwrap();
+        assert!(empty.entries.is_empty() && empty.explorer_url.is_none());
+    }
+
     /// Links opened in the browser: the explorers of each EVM network (transactions,
     /// addresses, tokens), Solana, Bitcoin; nothing else, even disguised (misleading
     /// subdomain, http, explorer quoted as a parameter).
