@@ -608,6 +608,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("réponse de MoonPay Trade illisible", "unreadable MoonPay Trade response"),
     ("la transaction MoonPay Trade ne garantit pas le minimum affiché — refus de signer", "the MoonPay Trade transaction does not guarantee the displayed minimum — refusing to sign"),
     ("le devis MoonPay Trade a expiré pendant la confirmation — rien n'a été envoyé, relancez l'échange", "the MoonPay Trade quote expired during the confirmation — nothing was sent, start the swap again"),
+    ("le devis SwapKit a expiré pendant la confirmation — rien n'a été envoyé, relancez l'échange", "the SwapKit quote expired during the confirmation — nothing was sent, start the swap again"),
     ("crypto non échangeable via MoonPay Trade", "crypto not swappable via MoonPay Trade"),
     ("échange MoonPay Trade par le routeur : même réseau seulement", "MoonPay Trade swap through the router: same network only"),
     ("transaction MoonPay Trade incohérente — échange refusé", "inconsistent MoonPay Trade transaction — swap refused"),
@@ -8874,6 +8875,11 @@ async fn swapkit_swap_transaction(
             )
             .on(from.network),
         )?;
+        // The confirmation waits for as long as the user takes: a deposit sent past its deadline
+        // would reach an address that no longer swaps it (same rule as MoonPay Trade's).
+        if !verified.in_time() {
+            return Err(translate_error("le devis SwapKit a expiré pendant la confirmation — rien n'a été envoyé, relancez l'échange"));
+        }
 
         let sent = send_deposit(
             prepared,

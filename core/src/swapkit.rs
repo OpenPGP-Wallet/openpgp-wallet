@@ -667,6 +667,17 @@ pub struct Verified {
     pub fees_bps: u64,
 }
 
+impl Verified {
+    /// The deposit can still leave: as much time left as `verify` requires.
+    pub fn in_time(&self) -> bool {
+        self.leaves_time(now())
+    }
+
+    fn leaves_time(&self, now: i64) -> bool {
+        self.deadline >= now + MIN_VALIDITY_SECS
+    }
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1140,6 +1151,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!((ok.min_out, ok.fees_bps), (2_173_430_234, 15));
+        // Looked at again just before the payment, under the same rule.
+        let last = ok.deadline - MIN_VALIDITY_SECS;
+        assert!(ok.leaves_time(last) && !ok.leaves_time(last + 1));
         let tampered = |path: &[&str], value: Value| {
             let mut s = near_status();
             let mut target = &mut s;

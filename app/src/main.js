@@ -8152,7 +8152,7 @@ async function fillSwapMax() {
     renderSwapBalance();
     swapMaxActive = true;
   } catch (e) {
-    showError(errorEl, String(e));
+    if (swapContext === context) showError(errorEl, String(e));
   } finally {
     swapMaxBtn.classList.remove("busy");
   }
@@ -8324,9 +8324,12 @@ document.getElementById("swap-preview-close-x").addEventListener("click", () => 
   swapContext = null;
 });
 
+// The quote can take its time: it belongs to the window that asked for it, and `context.quoted`
+// keeps what was asked. "Continue" sends that, not what the form has become meanwhile.
 const swapQuoteBtn = document.getElementById("swap-quote-btn");
 swapQuoteBtn.addEventListener("click", withBusyButton(swapQuoteBtn, async () => {
   if (!swapContext) return;
+  const context = swapContext;
   const errorEl = document.getElementById("swap-error");
   hideError(errorEl);
 
@@ -8434,6 +8437,9 @@ swapQuoteBtn.addEventListener("click", withBusyButton(swapQuoteBtn, async () => 
       destRow.classList.remove("hidden");
       feeRow.classList.remove("hidden");
     }
+    // Closed meanwhile, by the user or by the lock.
+    if (swapContext !== context) return;
+    context.quoted = { pair, step, amount, destination };
 
     const routeNote = document.getElementById("swap-preview-route");
     routeNote.classList.toggle("hidden", !pair.via);
@@ -8467,7 +8473,7 @@ swapQuoteBtn.addEventListener("click", withBusyButton(swapQuoteBtn, async () => 
     swapModal.classList.add("hidden");
     openPaymentWindow(swapPreviewModal, "swap-preview-error", "swap-success");
   } catch (e) {
-    showError(errorEl, String(e));
+    if (swapContext === context) showError(errorEl, String(e));
   }
 }));
 
@@ -8482,22 +8488,15 @@ document.getElementById("swap-preview-back").addEventListener("click", () => {
 // address changes regularly, so a quote a few seconds old may already be stale.
 const swapPreviewConfirmBtn = document.getElementById("swap-preview-confirm");
 swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfirmBtn, async () => {
-  if (!swapContext) return;
+  if (!swapContext?.quoted) return;
   const errorEl = document.getElementById("swap-preview-error");
   const successEl = document.getElementById("swap-success");
   hideError(errorEl);
   successEl.classList.add("hidden");
 
-  const pair = selectedSwapPair();
-  if (!pair) {
-    showError(errorEl, t("swap.unavailable"));
-    return;
-  }
-  const step = currentSwapStep(pair);
+  const { pair, step, amount, destination } = swapContext.quoted;
   const { coin: fromCoin, network: fromNetwork } = step.from;
   const { coin: toCoin, network: toNetwork } = step.to;
-  const amount = document.getElementById("swap-amount").value.trim().replace(",", ".");
-  const destination = swapStepDestination(pair, step);
   const password = document.getElementById("swap-preview-password").value;
   const profileIndex = swapContext.profileIndex;
   const fromAddress = addressOfProfile(profilesCache.find((p) => p.index === profileIndex), fromCoin, fromNetwork);
