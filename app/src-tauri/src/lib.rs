@@ -2508,43 +2508,47 @@ struct CreateWalletDto {
 /// e.g. the Windows startup folder), and the next one still took the content in
 /// base64 from JS, which meant the kit had gone through the webview first.
 #[tauri::command]
-fn save_backup_file(
+async fn save_backup_file(
     kit_id: String,
     part: u8,
     kind: String,
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
-    // Copied out of the state so the lock isn't held while the dialog is open.
-    let (suggested_name, bytes) = with_pending_kit(&app, &kit_id, |kit| {
-        let share = kit.share(part)?;
-        match kind.as_str() {
-            "share" => Ok((
-                format!("{}_share.asc", share.label),
-                Zeroizing::new(share.encrypted_share.clone()),
-            )),
-            "privkey" => Ok((
-                format!("{}_privkey.asc", share.label),
-                Zeroizing::new(share.privkey_armored.clone()),
-            )),
-            _ => Err(translate_error("type de fichier de sauvegarde inconnu")),
-        }
-    })?;
+    run_blocking(move || {
+        // Copied out of the state so the lock isn't held while the dialog is open.
+        let (suggested_name, bytes) = with_pending_kit(&app, &kit_id, |kit| {
+            let share = kit.share(part)?;
+            match kind.as_str() {
+                "share" => Ok((
+                    format!("{}_share.asc", share.label),
+                    Zeroizing::new(share.encrypted_share.clone()),
+                )),
+                "privkey" => Ok((
+                    format!("{}_privkey.asc", share.label),
+                    Zeroizing::new(share.privkey_armored.clone()),
+                )),
+                _ => Err(translate_error("type de fichier de sauvegarde inconnu")),
+            }
+        })?;
 
-    let chosen = app
-        .dialog()
-        .file()
-        .set_file_name(&suggested_name)
-        .blocking_save_file();
+        let chosen = app
+            .dialog()
+            .file()
+            .set_file_name(&suggested_name)
+            .blocking_save_file();
 
-    match chosen {
-        Some(file_path) => {
-            let path = file_path.into_path().t_err()?;
-            std::fs::write(path, &*bytes)
-                .map_err(|e| translate_error(&format!("écriture du fichier impossible : {e}")))?;
-            Ok(true)
+        match chosen {
+            Some(file_path) => {
+                let path = file_path.into_path().t_err()?;
+                std::fs::write(path, &*bytes).map_err(|e| {
+                    translate_error(&format!("écriture du fichier impossible : {e}"))
+                })?;
+                Ok(true)
+            }
+            None => Ok(false), // the user cancelled the dialog
         }
-        None => Ok(false), // the user cancelled the dialog
-    }
+    })
+    .await
 }
 
 /// Allowlist of the block explorer domains the app actually uses (see
@@ -2708,10 +2712,45 @@ struct SecureConfirmState(std::sync::Mutex<std::collections::HashMap<String, Pen
 
 static NEXT_CONFIRM: AtomicU64 = AtomicU64::new(1);
 static OPEN_CONFIRMS: AtomicU64 = AtomicU64::new(0);
+/// Times the wallet locked since the app started.
+static LOCKS: AtomicU64 = AtomicU64::new(0);
+
+/// The wallet locks: what still waits for a confirmation is refused. Whoever answers after that may
+/// not be the person who typed the password, and a new backup kit would be shown to them.
+fn refuse_open_confirmations(app: &tauri::AppHandle) {
+    LOCKS.fetch_add(1, Ordering::SeqCst);
+    let state = app.state::<SecureConfirmState>();
+    let mut open = state.0.lock().unwrap_or_else(|p| p.into_inner());
+    for (_, pending) in open.drain() {
+        let _ = pending.answer.send(false);
+    }
+}
+
+/// Dialog of the operating system, for what moves funds or lets someone in: `true` if confirmed.
+/// The lock cannot close it, unlike the secure window: confirmed after a lock, it counts for no.
+fn ask_native(
+    app: &tauri::AppHandle,
+    kind: MessageDialogKind,
+    title: &str,
+    message: impl Into<String>,
+) -> bool {
+    let locks = LOCKS.load(Ordering::SeqCst);
+    let confirmed = app
+        .dialog()
+        .message(message)
+        .title(title)
+        .kind(kind)
+        .buttons(MessageDialogButtons::OkCancel)
+        .blocking_show();
+    confirmed && LOCKS.load(Ordering::SeqCst) == locks
+}
 
 /// The main window is disabled while a confirmation is open (as under an OS
 /// dialog), then re-enabled and brought back to the front.
-struct MainWindowDisabled(Option<tauri::WebviewWindow>);
+struct MainWindowDisabled {
+    main: Option<tauri::WebviewWindow>,
+    to_front: bool,
+}
 
 impl MainWindowDisabled {
     fn new(app: &tauri::AppHandle) -> Self {
@@ -2721,16 +2760,21 @@ impl MainWindowDisabled {
                 let _ = main.set_enabled(false);
             }
         }
-        Self(main)
+        Self {
+            main,
+            to_front: true,
+        }
     }
 }
 
 impl Drop for MainWindowDisabled {
     fn drop(&mut self) {
         if OPEN_CONFIRMS.fetch_sub(1, Ordering::SeqCst) == 1 {
-            if let Some(main) = &self.0 {
+            if let Some(main) = &self.main {
                 let _ = main.set_enabled(true);
-                let _ = main.set_focus();
+                if self.to_front {
+                    let _ = main.set_focus();
+                }
             }
         }
     }
@@ -2753,6 +2797,7 @@ fn finish_confirm(app: &tauri::AppHandle, label: &str, accepted: bool) {
 /// block there, and the window needs that thread). Closed with its X button, or
 /// impossible to open: refusal.
 fn secure_confirm(app: &tauri::AppHandle, details: SecureConfirmDetails) -> bool {
+    let locks = LOCKS.load(Ordering::SeqCst);
     let label = format!("confirm-{}", NEXT_CONFIRM.fetch_add(1, Ordering::SeqCst));
     let title = details.title.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -2800,7 +2845,7 @@ fn secure_confirm(app: &tauri::AppHandle, details: SecureConfirmDetails) -> bool
             return false;
         }
     };
-    let disabled = MainWindowDisabled::new(app);
+    let mut disabled = MainWindowDisabled::new(app);
     {
         let app = app.clone();
         let label = label.clone();
@@ -2825,11 +2870,16 @@ fn secure_confirm(app: &tauri::AppHandle, details: SecureConfirmDetails) -> bool
         });
     }
     let accepted = receiver.recv().unwrap_or(false);
+    let locked = LOCKS.load(Ordering::SeqCst) != locks;
+    // Refused by the lock: a user busy in another program keeps the keyboard there.
+    if locked {
+        disabled.to_front = window.is_focused().unwrap_or(false);
+    }
     // Main window re-enabled BEFORE closing: otherwise Windows brings another
     // application to the front.
     drop(disabled);
     let _ = window.destroy();
-    accepted
+    accepted && !locked
 }
 
 /// Comparison of the typed phrase: case and repeated spaces ignored.
@@ -3213,13 +3263,7 @@ async fn register_affiliate_name(
                 "Nom d'affiliation « {name} » sur {network}\n\n{action_fr} : {deposit}\nFrais réseau : {fee}\nPayé par, appartenant à, et frais versés à : {address}\n\nUne fois inscrit, les échanges depuis Bitcoin (et Zcash sur Maya) incluent les 0,80 % d'affiliation de l'app. Ce dépôt est irréversible.\n\nConfirmer ?"
             )
         };
-        let confirmed = app
-            .dialog()
-            .message(message)
-            .title(lang("Confirmer l'inscription du nom", "Confirm the name registration"))
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel)
-            .blocking_show();
+        let confirmed = ask_native(&app, MessageDialogKind::Warning, lang("Confirmer l'inscription du nom", "Confirm the name registration"), message);
         if !confirmed {
             return Err(translate_error("Inscription annulée (confirmation refusée)."));
         }
@@ -3869,59 +3913,62 @@ fn restore_file_slot(part: u8, kind: &str) -> Result<usize, String> {
 /// user cancelled. Until this version the UI read the files itself and sent them in
 /// base64, so the two shares and their private keys went through the webview.
 #[tauri::command]
-fn restore_pick_file(
+async fn restore_pick_file(
     part: u8,
     kind: String,
     app: tauri::AppHandle,
 ) -> Result<Option<String>, String> {
-    let slot = restore_file_slot(part, &kind)?;
-    let english = UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
-    let Some(file_path) = app
-        .dialog()
-        .file()
-        .add_filter(
-            if english {
-                "Backup file"
-            } else {
-                "Fichier de sauvegarde"
-            },
-            &["asc"],
-        )
-        .add_filter(
-            if english {
-                "All files"
-            } else {
-                "Tous les fichiers"
-            },
-            &["*"],
-        )
-        .blocking_pick_file()
-    else {
-        return Ok(None); // the user cancelled the dialog
-    };
-    let path = file_path.into_path().t_err()?;
-    let too_big = std::fs::metadata(&path)
-        .map_err(|e| translate_error(&format!("lecture du fichier impossible : {e}")))?
-        .len()
-        > BACKUP_FILE_MAX_BYTES;
-    if too_big {
-        return Err(translate_error(
-            "fichier anormalement gros pour une sauvegarde",
-        ));
-    }
-    let bytes = Zeroizing::new(
-        std::fs::read(&path)
-            .map_err(|e| translate_error(&format!("lecture du fichier impossible : {e}")))?,
-    );
-    app.state::<FileRestoreState>()
-        .0
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())[slot] = Some(bytes);
-    Ok(Some(
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-    ))
+    run_blocking(move || {
+        let slot = restore_file_slot(part, &kind)?;
+        let english = UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
+        let Some(file_path) = app
+            .dialog()
+            .file()
+            .add_filter(
+                if english {
+                    "Backup file"
+                } else {
+                    "Fichier de sauvegarde"
+                },
+                &["asc"],
+            )
+            .add_filter(
+                if english {
+                    "All files"
+                } else {
+                    "Tous les fichiers"
+                },
+                &["*"],
+            )
+            .blocking_pick_file()
+        else {
+            return Ok(None); // the user cancelled the dialog
+        };
+        let path = file_path.into_path().t_err()?;
+        let too_big = std::fs::metadata(&path)
+            .map_err(|e| translate_error(&format!("lecture du fichier impossible : {e}")))?
+            .len()
+            > BACKUP_FILE_MAX_BYTES;
+        if too_big {
+            return Err(translate_error(
+                "fichier anormalement gros pour une sauvegarde",
+            ));
+        }
+        let bytes = Zeroizing::new(
+            std::fs::read(&path)
+                .map_err(|e| translate_error(&format!("lecture du fichier impossible : {e}")))?,
+        );
+        app.state::<FileRestoreState>()
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())[slot] = Some(bytes);
+        Ok(Some(
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        ))
+    })
+    .await
 }
 
 /// Forgets the backup files chosen (restore abandoned).
@@ -4042,6 +4089,7 @@ fn lock_session(app: tauri::AppHandle) {
 }
 
 fn forget_session(app: &tauri::AppHandle) {
+    refuse_open_confirmations(app);
     // A kit not saved yet is not kept past a lock: it can be regenerated.
     forget_pending_kit(app.clone());
     // Sends still within their cancellation delay: cancelled.
@@ -5139,14 +5187,14 @@ fn confirm_transaction_native(
     warning: Option<&str>,
     token_line: Option<&str>,
 ) -> bool {
-    app.dialog()
-        .message(transaction_confirmation_text(
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer le virement", "Confirm the transfer"),
+        transaction_confirmation_text(
             network, to, amount, from_label, fee_line, warning, token_line,
-        ))
-        .title(lang("Confirmer le virement", "Confirm the transfer"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+        ),
+    )
 }
 
 /// Text of `confirm_transaction_native`, kept separate so it can be tested without
@@ -7588,12 +7636,7 @@ Network fee: {fee} ADA
 Confirm?", format_ada(plan.withdrawal), format_ada(plan.refund)),
         ),
     };
-    app.dialog()
-        .message(body)
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(app, MessageDialogKind::Warning, title, body)
 }
 
 /// Cardano staking operation: prepared, confirmed (native dialog), cancellation
@@ -7894,12 +7937,7 @@ Confirm?"
             ),
         ),
     };
-    app.dialog()
-        .message(body)
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(app, MessageDialogKind::Warning, title, body)
 }
 
 /// Native Solana staking operation: prepared and simulated, confirmed (native
@@ -8188,12 +8226,12 @@ fn confirm_swap_native(
             "Échange via {protocol} (protocole externe, non audité par cette app)\n\nDepuis le profil : {from_label}\nEnvoi : {amount}\nRéception attendue : ~{expected_out} {to_symbol}\n{vault_line}{arrival_line}{approval_line}{network_fee_line}\nInclut les frais propres à {protocol} (réseau/liquidité){affiliate_fr}.\nC'est irréversible, et une fois envoyé cette app ne peut plus ni suivre ni annuler l'opération.\n\nConfirmer cet échange ?"
         )
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 #[tauri::command]
@@ -8753,12 +8791,12 @@ fn confirm_swapkit_native(
             "Échange via {provider} (par SwapKit — protocoles externes, non audités par cette app)\n\nDepuis le profil : {from_label}\nEnvoi : {amount_line}\nRéception attendue : ~{expected_line}\nMinimum garanti : {min_line} (confirmé par {provider} lui-même)\nDépôt vers : {deposit} (adresse de dépôt de {provider}, valable ~{minutes_left} min)\n{arrival}\nRemboursement si l'échange échoue : {refund}\n{fee_line}\nFrais de SwapKit {fee_percent} % ; frais propres à {provider} déjà déduits de la réception.\nC'est irréversible.\n\nConfirmer cet échange ?"
         )
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 /// Deposit sent: what is needed to track the swap with the provider.
@@ -9317,12 +9355,12 @@ fn confirm_moonpay_native(
             }
         }
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 #[derive(Serialize)]
@@ -9524,12 +9562,12 @@ fn confirm_jupiter_swap_native(
             "Échange via Jupiter (protocole externe, non audité par cette app)\n\nDepuis le profil : {from_label}\nEnvoi : {amount}\nRéception attendue : ~{expected_out} {to_symbol}\n{fee_line}\n\nLa transaction de swap elle-même est construite par Jupiter, pas par cette app. Avant signature, elle est simulée et refusée si elle prenait plus que le montant envoyé et les frais réseau, ou livrait moins que le montant affiché (glissement de 0,5 %).\nC'est irréversible.\n\nConfirmer cet échange ?"
         )
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 #[tauri::command]
@@ -9777,12 +9815,12 @@ fn confirm_cow_swap_native(
             "Échange via CoW Protocol (protocole externe, non audité par cette app)\n\nDepuis le profil : {from_label}\nRéseau : {network_name}\nVente : {sell_line} (dont ≈ {network_fee} de frais réseau de CoW)\nRéception attendue : ~{expected_out}\nMinimum garanti : {min_out} (sinon l'ordre n'est pas exécuté)\nLes fonds arriveront sur : {receiver}\n(vérifiez qu'il s'agit bien de votre propre adresse)\nInclut {fee_percent} % de frais d'intégration (≈ {partner_fee}).\nOrdre valable environ {minutes} minutes ; {expiry}\n{transaction_lines}\n{closing}\n\nConfirmer cet échange ?"
         )
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 /// Native dialog lines for the transaction that accompanies the order: EthFlow
@@ -10119,12 +10157,12 @@ fn confirm_lifi_swap_native(
             "Échange via LI.FI (agrégateur externe, non audité par cette app)\n\nDepuis le profil : {from_label}\nTrajet : {route}\nEnvoi : {sell_line}\nPont choisi par LI.FI : {bridge} (durée estimée {duration})\nRéception attendue : ~{expected_out}\nMinimum annoncé par LI.FI : {min_out} (garanti par le pont, non vérifiable par cette app)\nLes fonds arriveront sur : {destination}\n{receiver_line}\n{fee_lines}\nInclut 0,80 % de frais d'affiliation, plus les frais de LI.FI et du pont.\nC'est irréversible.\n\nConfirmer cet échange ?"
         )
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 #[derive(Serialize)]
@@ -10655,11 +10693,12 @@ fn list_recipients(app: tauri::AppHandle) -> Result<Vec<RecipientDto>, String> {
 }
 
 #[tauri::command]
-fn add_recipient(
+async fn add_recipient(
     label: String,
     pubkey_armored: String,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    run_blocking(move || {
     let dir = data_dir(&app)?;
 
     if let Some((old_fingerprint, new_fingerprint)) =
@@ -10688,22 +10727,20 @@ fn add_recipient(
                  ceci pourrait être une tentative de substitution. Remplacer quand même ?"
             )
         };
-        let confirmed = app
-            .dialog()
-            .message(message)
-            .title(lang(
-                "Clé du destinataire modifiée",
-                "Recipient key changed",
-            ))
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel)
-            .blocking_show();
+        let confirmed = ask_native(
+            &app,
+            MessageDialogKind::Warning,
+            lang("Clé du destinataire modifiée", "Recipient key changed"),
+            message,
+        );
         if !confirmed {
             return Err(translate_error("Ajout annulé (clé différente refusée)."));
         }
     }
 
     messaging::add_recipient(&dir, &label, &pubkey_armored).t_err()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -11452,12 +11489,12 @@ struct ShieldedBalanceDto {
 }
 
 fn shielded_dialog(app: &tauri::AppHandle, title: (&str, &str), message: String) -> bool {
-    app.dialog()
-        .message(message)
-        .title(lang(title.0, title.1))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang(title.0, title.1),
+        message,
+    )
 }
 
 /// Shields the profile's transparent ZEC (t1 → the same profile's shielded address)
@@ -12015,19 +12052,19 @@ fn confirm_dapp_request_native(app: &tauri::AppHandle, text: &str, danger: bool)
         "Confirmer ? C'est irréversible.",
         "Confirm? This is irreversible.",
     );
-    app.dialog()
-        .message(format!("{text}\n\n{footer}"))
-        .title(lang(
-            "Demande d'une application (WalletConnect)",
-            "Application request (WalletConnect)",
-        ))
-        .kind(if danger {
+    ask_native(
+        app,
+        if danger {
             MessageDialogKind::Warning
         } else {
             MessageDialogKind::Info
-        })
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+        },
+        lang(
+            "Demande d'une application (WalletConnect)",
+            "Application request (WalletConnect)",
+        ),
+        format!("{text}\n\n{footer}"),
+    )
 }
 
 #[tauri::command]
@@ -12078,13 +12115,7 @@ async fn wc_approve_session(
                 "Connecter « {site} » à votre portefeuille ?\nSite (déclaré par la dApp, NON vérifié) : {url}\n\nProfil « {label} » — le site verra ces adresses :\n{evm}\n{solana}\n\nIl pourra ensuite DEMANDER des signatures : chacune exigera votre mot de passe et une confirmation comme celle-ci. Ne connectez que des sites de confiance, ouverts depuis leur vraie adresse."
             )
         };
-        let confirmed = app
-            .dialog()
-            .message(message)
-            .title(lang("Connexion d'une application (WalletConnect)", "Application connection (WalletConnect)"))
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel)
-            .blocking_show();
+        let confirmed = ask_native(&app, MessageDialogKind::Warning, lang("Connexion d'une application (WalletConnect)", "Application connection (WalletConnect)"), message);
         if !confirmed {
             let _ = client.reject(proposal_id);
             return Ok(false);
@@ -14252,6 +14283,56 @@ mod tests {
     fn code_of(name: &str) -> &'static str {
         let (_, code) = include_str!("lib.rs").split_once(name).unwrap();
         code.split_once("\n}").unwrap().0
+    }
+
+    /// What waits for a confirmation when the wallet locks is refused: the secure window closes,
+    /// and every dialog of the operating system goes through the function that looks at the lock.
+    #[test]
+    fn the_lock_refuses_what_waits_for_a_confirmation() {
+        assert!(code_of("\nfn forget_session(").contains("refuse_open_confirmations(app);"));
+        let refuse = code_of("\nfn refuse_open_confirmations(");
+        assert!(refuse.contains("LOCKS.fetch_add(1") && refuse.contains("answer.send(false)"));
+        let ask = code_of("\nfn ask_native(");
+        let (_, answered) = ask.split_once(".blocking_show();").unwrap();
+        assert!(answered.contains("confirmed && LOCKS.load(Ordering::SeqCst) == locks"));
+        let (code, _) = include_str!("lib.rs").split_once("\nmod tests {").unwrap();
+        assert_eq!(code.matches(".blocking_show()").count(), 1);
+        assert!(code_of("\nfn secure_confirm(").ends_with("\n    accepted && !locked"));
+    }
+
+    /// A command that is not `async` runs on the main thread: a dialog opened from there freezes the
+    /// window, and the lock waits behind it.
+    #[test]
+    fn no_dialog_is_opened_from_the_main_thread() {
+        let (code, _) = include_str!("lib.rs").split_once("\nmod tests {").unwrap();
+        let mut looked_at = 0;
+        for command in code.split("\n#[tauri::command]\n").skip(1) {
+            let (body, _) = command.split_once("\n}").unwrap();
+            let line = body.lines().find(|l| l.contains("fn ")).unwrap();
+            if line.starts_with("async fn ") {
+                continue;
+            }
+            looked_at += 1;
+            for dialog in [
+                "blocking_",
+                "_native(",
+                "secure_confirm(",
+                "shielded_dialog(",
+            ] {
+                assert!(!body.contains(dialog), "{line} {dialog}");
+            }
+        }
+        assert!(looked_at > 40);
+    }
+
+    /// A SwapKit deposit is dated by its provider: looked at again between the user's answer, which
+    /// can take hours, and the payment.
+    #[test]
+    fn a_deposit_never_leaves_past_its_deadline() {
+        let code = code_of("\nasync fn swapkit_swap_transaction(");
+        let (_, answered) = code.split_once("swap_grace_period(").unwrap();
+        let (checked, _) = answered.split_once("send_deposit(").unwrap();
+        assert!(checked.contains("if !verified.in_time() {"));
     }
 
     /// The request of a site that is on screen when the wallet locks itself can still be

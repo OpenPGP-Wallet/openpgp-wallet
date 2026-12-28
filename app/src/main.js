@@ -3245,6 +3245,11 @@ regenerateBackupConfirmBtn.addEventListener("click", withBusyButton(regenerateBa
 
   try {
     const backups = await invoke("regenerate_backup_kit", { password });
+    // Locked while the kit was being made: not shown to whoever is there now.
+    if (!dashboardShown()) {
+      await invoke("forget_pending_kit");
+      return;
+    }
     markBackupChecked();
     document.getElementById("regenerate-backup-password-modal").classList.add("hidden");
     renderBackupList(backups, "regenerate-backup-list");
