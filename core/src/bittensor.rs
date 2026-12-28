@@ -175,14 +175,26 @@ impl std::fmt::Display for NodeError {
 impl std::error::Error for NodeError {}
 
 fn rpc(method: &str, params: Value) -> Result<Value> {
-    let reply: Value = client()
+    let response = client()
         .post(RPC)
         .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
         .send()
-        .map_err(|e| anyhow!("nœud Bittensor injoignable : {}", e.without_url()))?
+        .map_err(|e| anyhow!("nœud Bittensor injoignable : {}", e.without_url()))?;
+    let status = response.status();
+    let reply: Value = response
         .json_limited()
         .context("réponse du nœud Bittensor illisible")?;
+    result_of(status, &reply)
+}
+
+/// The result, or the node's refusal, which comes with HTTP 200 (seen on 2026-12-28). With a
+/// server error, the words are a gateway's, which may have handed the request on.
+fn result_of(status: reqwest::StatusCode, reply: &Value) -> Result<Value> {
     if let Some(error) = reply.get("error") {
+        ensure!(
+            !crate::wallet_flow::server_error_may_have_sent(status),
+            "réponse du nœud Bittensor illisible"
+        );
         let message = match (error["message"].as_str(), error["data"].as_str()) {
             (Some(m), Some(d)) => format!("{m} ({d})"),
             (Some(m), None) => m.to_string(),
@@ -1031,6 +1043,28 @@ mod tests {
     fn eras_match_substrate() {
         assert_eq!(mortal_era(64, 42), [0xa5, 0x02]);
         assert_eq!(mortal_era(32768, 20_000), [78, 156]);
+    }
+
+    /// Only the node's refusal is told as a refusal, not a gateway's error worded like one.
+    #[test]
+    fn a_gateway_s_error_is_no_refusal() {
+        use reqwest::StatusCode as Http;
+        let error =
+            json!({"error": {"code": 1010, "message": "Invalid Transaction", "data": "Payment"}});
+        let refusal = |status| {
+            let error = result_of(status, &error).unwrap_err();
+            error.downcast_ref::<NodeError>().map(|node| node.code)
+        };
+        assert_eq!(refusal(Http::OK), Some(1010));
+        for status in [
+            Http::BAD_GATEWAY,
+            Http::SERVICE_UNAVAILABLE,
+            Http::REQUEST_TIMEOUT,
+        ] {
+            assert_eq!(refusal(status), None, "{status}");
+        }
+        let done = result_of(Http::OK, &json!({"result": 5}));
+        assert_eq!(done.unwrap(), json!(5));
     }
 
     #[test]
