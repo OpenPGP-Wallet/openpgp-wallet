@@ -2537,6 +2537,20 @@ function withBusyButton(button, action) {
   };
 }
 
+// The way out of a window (`exit`: its Cancel or Reject button) stays closed while a payment
+// leaves: it would stop nothing, and would hide that the payment left. Cancelling is for the
+// native dialog and the countdown.
+function withoutExit(exit, action) {
+  return async (...args) => {
+    exit.disabled = true;
+    try {
+      await action(...args);
+    } finally {
+      exit.disabled = false;
+    }
+  };
+}
+
 // Like `withBusyButton`, but the button stays disabled for at least `cooldownMs`
 // after the click, even if the request itself finished sooner. Without this,
 // clicking again as soon as the button becomes active is enough to spam the API
@@ -2656,6 +2670,22 @@ function showNotice(message, action = null) {
     noticeCloseBtn.focus();
   }));
   return lastNotice;
+}
+
+// The outcome of a payment that can take minutes (a swap, a stake, a hardware wallet), whose
+// window can be closed meanwhile: a message then tells it. A payment believed lost would be
+// made again.
+function showPaymentDone(modal, el) {
+  if (!modal.classList.contains("hidden")) return;
+  // Its words only: the label of a link would read as one more sentence.
+  const words = el.cloneNode(true);
+  words.querySelectorAll("button").forEach((button) => button.remove());
+  showNotice(words.textContent.trim());
+}
+
+function showPaymentError(modal, el, message) {
+  showError(el, message);
+  if (modal.classList.contains("hidden")) showNotice(friendlyError(message) ?? message);
 }
 
 noticeAcceptBtn.addEventListener("click", () => answerNotice?.(true));
@@ -5214,7 +5244,7 @@ shieldedMaxBtn.addEventListener("click", withBusyButton(shieldedMaxBtn, async ()
 }));
 
 const shieldedConfirmBtn = document.getElementById("shielded-confirm");
-shieldedConfirmBtn.addEventListener("click", withBusyButton(shieldedConfirmBtn, async () => {
+shieldedConfirmBtn.addEventListener("click", withBusyButton(shieldedConfirmBtn, withoutExit(document.getElementById("shielded-cancel"), async () => {
   const errorEl = document.getElementById("shielded-error");
   const successEl = document.getElementById("shielded-success");
   hideError(errorEl);
@@ -5241,7 +5271,7 @@ shieldedConfirmBtn.addEventListener("click", withBusyButton(shieldedConfirmBtn, 
   } finally {
     passwordEl.value = "";
   }
-}));
+})));
 
 window.__TAURI__.event.listen("zec-shielded-synced", () => {
   const card = document.querySelector('.wallet-card[data-coin="zecs"]');
@@ -7190,13 +7220,16 @@ document.getElementById("send-preview-back").addEventListener("click", () => {
 // opens during this call and remains the only real protection against a
 // compromised frontend. The preview above is only a pleasant summary to read
 // beforehand, never a replacement.
+//
+// Until the outcome is known, the form behind says "Please wait…" and stays open.
 const sendPreviewConfirmBtn = document.getElementById("send-preview-confirm");
-sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfirmBtn, async () => {
-  if (!sendContext) return;
+sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfirmBtn, withBusyButton(sendConfirmBtn, withoutExit(document.getElementById("send-cancel"), async () => {
+  const context = sendContext;
+  if (!context) return;
   const errorEl = document.getElementById("send-error");
   const successEl = document.getElementById("send-success");
 
-  const network = networkForCard(sendContext.card);
+  const network = networkForCard(context.card);
   const to = document.getElementById("send-to").value.trim();
   // The comma is accepted as input (see the filter on #send-amount further down),
   // but the Rust parsers
@@ -7215,30 +7248,30 @@ sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfir
     //
     // Registry tokens: identifier and network only (contract, decimals and
     // confirmation dialog on the Rust side).
-    const txResult = usesTokenRegistry(sendContext.coin, network)
-      ? await invoke("send_token_transaction", { token: sendContext.coin, network, password, to, amount, profileIndex: sendContext.profileIndex, max: sendContext.max })
-      : sendContext.coin === "usdc"
-      ? await invoke("send_usdc_transaction", { password, to, amount, profileIndex: sendContext.profileIndex, max: sendContext.max })
+    const txResult = usesTokenRegistry(context.coin, network)
+      ? await invoke("send_token_transaction", { token: context.coin, network, password, to, amount, profileIndex: context.profileIndex, max: context.max })
+      : context.coin === "usdc"
+      ? await invoke("send_usdc_transaction", { password, to, amount, profileIndex: context.profileIndex, max: context.max })
       : await invoke("send_transaction", {
           network,
           password,
           to,
           amount,
-          feeSat: sendContext.coin === "btc" ? sendContext.feeSat : null,
-          profileIndex: sendContext.profileIndex,
-          max: sendContext.max,
+          feeSat: context.coin === "btc" ? context.feeSat : null,
+          profileIndex: context.profileIndex,
+          max: context.max,
           destinationTag: sendDestinationTag(),
           memo: sendMemo(),
         });
     showSentTransaction(successEl, network, txResult);
-    rememberRecentSend(sendContext.coin, network, txResult, amount);
-    refreshBalance(sendContext.card);
+    rememberRecentSend(context.coin, network, txResult, amount);
+    refreshBalance(context.card);
   } catch (e) {
     showError(errorEl, String(e));
   } finally {
     document.getElementById("send-password").value = "";
   }
-}));
+}))));
 
 // Send gone out: what will happen next (confirmation by the network, balance
 // updated on its own), the identifier, and a button to the network's explorer,
@@ -7446,8 +7479,9 @@ async function runAdaStake(action) {
     const tx = await invoke("cardano_stake", { password, action, pool: document.getElementById("ada-stake-pool").value || null, profileIndex: adaStakeContext.profileIndex });
     successEl.textContent = t("staking.adaSent", { tx: `${tx.slice(0, 10)}…` });
     successEl.classList.remove("hidden");
+    showPaymentDone(adaStakeModal, successEl);
   } catch (e) {
-    showError(errorEl, String(e));
+    showPaymentError(adaStakeModal, errorEl, String(e));
   } finally {
     document.getElementById("ada-stake-password").value = "";
   }
@@ -7632,6 +7666,7 @@ async function runSolStake(action, target) {
     const tx = await invoke("sol_stake", { password, action, amount, target, profileIndex: context.profileIndex });
     successEl.textContent = t("staking.adaSent", { tx: `${tx.slice(0, 10)}…` });
     successEl.classList.remove("hidden");
+    showPaymentDone(solStakeModal, successEl);
     if (action === "delegate") document.getElementById("sol-stake-amount").value = "";
     // Reread once the transaction is confirmed (a few seconds).
     setTimeout(() => {
@@ -7640,7 +7675,7 @@ async function runSolStake(action, target) {
       refreshBalance(context.card);
     }, 5000);
   } catch (e) {
-    showError(errorEl, String(e));
+    showPaymentError(solStakeModal, errorEl, String(e));
   } finally {
     document.getElementById("sol-stake-password").value = "";
   }
@@ -8355,9 +8390,10 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
     // A swap can affect the balance of SEVERAL cards (source AND destination if it is
     // also managed by this wallet, e.g. SOL<->USDC): all of them are refreshed rather
     // than just the one the swap was opened from.
+    showPaymentDone(swapPreviewModal, successEl);
     refreshAllBalances();
   } catch (e) {
-    showError(errorEl, String(e));
+    showPaymentError(swapPreviewModal, errorEl, String(e));
   } finally {
     document.getElementById("swap-preview-password").value = "";
   }
@@ -9602,9 +9638,10 @@ async function showWcRequest(request) {
 }
 
 const wcRequestApproveBtn = document.getElementById("wc-request-approve");
+const wcRequestRejectBtn = document.getElementById("wc-request-reject");
 wcRequestApproveBtn.addEventListener(
   "click",
-  withBusyButton(wcRequestApproveBtn, async () => {
+  withBusyButton(wcRequestApproveBtn, withoutExit(wcRequestRejectBtn, async () => {
     const request = wcCurrent;
     if (!request || request.kind !== "Request") return;
     const passwordEl = document.getElementById("wc-request-password");
@@ -9622,10 +9659,10 @@ wcRequestApproveBtn.addEventListener(
       // Wrong password, insufficient funds…: the request stays open.
       showError(errorEl, String(e));
     }
-  }),
+  })),
 );
 
-document.getElementById("wc-request-reject").addEventListener("click", async () => {
+wcRequestRejectBtn.addEventListener("click", async () => {
   const request = wcCurrent;
   if (request && request.kind === "Request") {
     try {
@@ -9924,6 +9961,7 @@ ledgerSendConfirmBtn.addEventListener(
   withBusyButton(ledgerSendConfirmBtn, async () => {
     const account = ledgerSendAccount;
     if (!account) return;
+    const modal = document.getElementById("ledger-send-modal");
     const errorEl = document.getElementById("ledger-send-error");
     const statusEl = document.getElementById("ledger-send-status");
     hideError(errorEl);
@@ -9946,10 +9984,11 @@ ledgerSendConfirmBtn.addEventListener(
     try {
       const txid = await invoke("hardware_send", { id: account.id, to, amount, feeSat });
       statusEl.textContent = t("ledger.sent", { txid });
+      showPaymentDone(modal, statusEl);
       refreshLedgerBalances();
     } catch (e) {
       statusEl.textContent = "";
-      showError(errorEl, String(e));
+      showPaymentError(modal, errorEl, String(e));
     }
   })
 );
@@ -10974,7 +11013,7 @@ function frostSigning(step2, remaining) {
       };
       showRequest();
       const flow = frostFlow;
-      flow.onScanned = async (reply) => {
+      flow.onScanned = withoutExit(frostEl("frost-close"), async (reply) => {
         stopFrostQr();
         frostShow([]);
         frostStep(t("frost.sendProving"));
@@ -10987,8 +11026,6 @@ function frostSigning(step2, remaining) {
           showRequest();
           throw e;
         }
-        // The window was closed meanwhile: the card shows what is left.
-        if (frostFlow !== flow) return loadFrostAccounts();
         // The answer was used: this request is over, sent or not.
         flow.onScanned = null;
         frostStep("");
@@ -11007,7 +11044,7 @@ function frostSigning(step2, remaining) {
         frostShow(["frost-next"]);
         frostSayRemaining("left", remaining);
         frostNext(t("frost.done"), frostClose);
-      };
+      });
     });
   }
 }
