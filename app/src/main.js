@@ -568,6 +568,7 @@ const I18N = {
       "Ce mot de passe est trop faible ou trop prévisible — essayez un mélange de lettres, chiffres et symboles.",
     "common.passwordsMismatch": "Les deux mots de passe ne correspondent pas.",
     "common.passwordRequired": "Mot de passe requis.",
+    "common.togglePassword": "Afficher ou masquer le mot de passe",
     "errors.network": "Connexion au réseau impossible pour l'instant : vérifiez votre connexion Internet, puis réessayez dans un moment.",
     "errors.rejected": "Le réseau a refusé la demande. Vérifiez le montant et votre solde, puis réessayez ; si cela persiste, réessayez plus tard.",
     "errors.details": "Détail technique : {detail}",
@@ -777,6 +778,7 @@ const I18N = {
     "wallet.receiveBtc": "Recevoir BTC",
     "wallet.receiveSol": "Recevoir SOL",
     "wallet.newProfile": "+ Nouveau profil",
+    "wallet.profileLocked": "{label} (déverrouillez pour voir l'adresse)",
     "wallet.archiveProfile": "Archiver ce profil",
     "wallet.cannotArchiveLastProfile": "Impossible d'archiver le dernier profil actif restant.",
     "wallet.archiveConfirm":
@@ -1407,6 +1409,7 @@ const I18N = {
     "common.passwordTooWeak": "This password is too weak or too predictable — try mixing letters, digits and symbols.",
     "common.passwordsMismatch": "The two passwords don't match.",
     "common.passwordRequired": "Password required.",
+    "common.togglePassword": "Show or hide the password",
     "errors.network": "Can't reach the network right now: check your Internet connection, then try again in a moment.",
     "errors.rejected": "The network refused the request. Check the amount and your balance, then try again; if it persists, try again later.",
     "errors.details": "Technical detail: {detail}",
@@ -1616,6 +1619,7 @@ const I18N = {
     "wallet.receiveBtc": "Receive BTC",
     "wallet.receiveSol": "Receive SOL",
     "wallet.newProfile": "+ New profile",
+    "wallet.profileLocked": "{label} (unlock to see the address)",
     "wallet.archiveProfile": "Archive this profile",
     "wallet.cannotArchiveLastProfile": "Cannot archive the last remaining active profile.",
     "wallet.archiveConfirm":
@@ -2284,6 +2288,7 @@ document.querySelectorAll(".lang-btn").forEach((btn) => {
     // call the backend again): redrawn straight away in the new language. The other
     // dynamic lists (history, fees, backup kit...) will switch language the next time
     // they are shown.
+    renderProfileSelect();
     renderRecipientList();
     renderAffiliateNames();
     renderStakeChips();
@@ -2504,7 +2509,8 @@ function enhancePasswordField(input) {
   eye.type = "button";
   eye.className = "pw-eye";
   eye.tabIndex = -1;
-  eye.setAttribute("aria-label", "Afficher ou masquer le mot de passe");
+  eye.dataset.i18nAriaLabel = "common.togglePassword";
+  eye.setAttribute("aria-label", t("common.togglePassword"));
   eye.innerHTML = ICON_EYE;
   wrap.appendChild(eye);
 
@@ -4740,7 +4746,7 @@ function renderProfileSelect() {
   profilesCache.forEach((p) => {
     const option = document.createElement("option");
     option.value = String(p.index);
-    option.textContent = p.addresses ? p.label : `${p.label} (déverrouillez pour voir l'adresse)`;
+    option.textContent = p.addresses ? p.label : t("wallet.profileLocked", { label: p.label });
     select.appendChild(option);
   });
   select.value = String(currentProfileIndex);
