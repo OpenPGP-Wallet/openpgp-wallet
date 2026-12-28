@@ -10,8 +10,8 @@
 //! balance is unknown: the chart then starts at that point (`since`) instead of
 //! inventing a value.
 //!
-//! Network with no usable history source (BNB Chain without a NodeReal key): the
-//! current balance is counted over the whole period, and the crypto is flagged
+//! History that cannot be used (BNB Chain without a NodeReal key, a shared free tier used
+//! up): the current balance is counted over the whole period, and the crypto is flagged
 //! (`constant`) so the UI can say so.
 
 use crate::history::{self, EvmCursor, TxEntry, TxStatus};
@@ -48,7 +48,7 @@ pub struct PortfolioHistory {
     pub loading: bool,
     /// Transactions read so far, across all addresses.
     pub transactions_read: usize,
-    /// Cryptos held on a network with no history, counted at their current balance over
+    /// Cryptos held whose history could not be used, counted at their current balance over
     /// the whole period (symbols, deduplicated).
     pub constant: Vec<String>,
     /// Cryptos for which an address could not be read at all (service overloaded or
@@ -216,16 +216,9 @@ enum Source {
 
 impl Spec {
     /// History read from NodeReal or Alchemy (shared free tiers, see `nodereal` and
-    /// `alchemy`), or from TronGrid, which limits the requests made without a key.
+    /// `alchemy`).
     fn uses_shared_quota(&self) -> bool {
-        match self.source {
-            Source::Evm(net) | Source::Erc20(net, _) => matches!(
-                net.history,
-                Some(wallet_flow::EvmHistory::NodeReal | wallet_flow::EvmHistory::Alchemy)
-            ),
-            Source::Tron | Source::Trc20(_) => true,
-            _ => false,
-        }
+        matches!(self.source, Source::Evm(net) | Source::Erc20(net, _) if matches!(net.history, Some(wallet_flow::EvmHistory::NodeReal | wallet_flow::EvmHistory::Alchemy)))
     }
 
     /// A history source exists for this holding (see `EvmNetwork::history`).
@@ -618,7 +611,7 @@ fn fetch_first(spec: &Spec, address: &str) -> Result<HoldingData> {
     data.balance = balance?;
     match first {
         Ok(page) => data.absorb(page, price_history::unix_now()),
-        // NodeReal, Alchemy or TronGrid temporarily unavailable (limit reached…), or
+        // NodeReal or Alchemy temporarily unavailable (free-tier limit reached…), or
         // Blockscout history unavailable (public site behind the bot check with no
         // official API key, which is the case for Arbitrum, Base and Polygon since
         // 2026-10-10, or daily credits used up): the balance is counted as constant rather
