@@ -3416,7 +3416,7 @@ thorAddressConfirmBtn.addEventListener("click", withBusyButton(thorAddressConfir
 
 // Locked: the windows close too, as their own button would do it. They show addresses and
 // amounts, and a password typed there would still send. Left open: what closing could lose
-// (a new backup kit, a drive being written, a shared account being set up) and what waits for
+// (the passwords of a new kit, a drive being written, a shared account being set up) and what waits for
 // an answer, or to be read. A question of the page is answered by no (see `showNotice`). A
 // payment that is leaving keeps its window open (see `withoutExit`).
 const OPEN_WHEN_LOCKED = ["regenerate-backup-result-modal", "usb-modal", "backup-check-modal", "frost-modal", "wc-proposal-modal", "wc-request-modal", "send-countdown-modal", "notice-modal"];
@@ -7576,7 +7576,8 @@ async function runAdaStake(action) {
   } catch (e) {
     showPaymentError(adaStakeModal, errorEl, String(e));
   } finally {
-    document.getElementById("ada-stake-password").value = "";
+    // Unless the window was opened again meanwhile: what is typed there is for another one.
+    if (errorEl.isConnected) document.getElementById("ada-stake-password").value = "";
   }
 }
 
@@ -7760,7 +7761,7 @@ async function runSolStake(action, target) {
     successEl.textContent = t("staking.adaSent", { tx: `${tx.slice(0, 10)}…` });
     successEl.classList.remove("hidden");
     showPaymentDone(solStakeModal, successEl);
-    if (action === "delegate") document.getElementById("sol-stake-amount").value = "";
+    if (action === "delegate" && successEl.isConnected) document.getElementById("sol-stake-amount").value = "";
     // Reread once the transaction is confirmed (a few seconds).
     setTimeout(() => {
       if (solStakeContext === context) loadSolStakeStatus(context);
@@ -7770,7 +7771,8 @@ async function runSolStake(action, target) {
   } catch (e) {
     showPaymentError(solStakeModal, errorEl, String(e));
   } finally {
-    document.getElementById("sol-stake-password").value = "";
+    // Unless the window was opened again meanwhile: what is typed there is for another one.
+    if (errorEl.isConnected) document.getElementById("sol-stake-password").value = "";
   }
 }
 
@@ -8495,7 +8497,8 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
       refreshAllBalances();
     }
   } finally {
-    document.getElementById("swap-preview-password").value = "";
+    // Unless the window was opened again meanwhile: what is typed there is for another one.
+    if (errorEl.isConnected) document.getElementById("swap-preview-password").value = "";
   }
 }));
 
