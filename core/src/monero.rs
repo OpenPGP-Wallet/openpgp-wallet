@@ -209,7 +209,7 @@ struct ProfileState {
     next_block: usize,
     /// When the scan started from nothing (a restore, a file set aside) or was asked to start
     /// again: what was received before may be spent already (see `to_check`). 0: a state from
-    /// before this field, whose key images are computed by the unlock that follows the update.
+    /// before this field (see `load_to_change`).
     #[serde(default)]
     started: u64,
     #[serde(default)]
@@ -227,6 +227,11 @@ impl ProfileState {
             outputs: Vec::new(),
             sends: Vec::new(),
         }
+    }
+
+    /// Scanned up to `tip`, the latest known block.
+    fn synced(&self, tip: usize) -> bool {
+        tip > 0 && self.next_block > tip
     }
 
     /// Funds of the past are counted without knowing whether they are spent: only their key
@@ -308,9 +313,15 @@ fn load(data_dir: &Path) -> Result<State> {
 
 /// The state, to change it. One damaged by a power cut is set aside and the scan starts again:
 /// everything it holds is on the chain, except the sends still waiting for a block. What was
-/// spent is only known after the next unlock (see `ProfileState::to_check`).
+/// spent is only known after the next unlock (see `ProfileState::to_check`), and so it is for
+/// what the unfinished scan of an earlier version, which kept no date, has still to find.
 fn load_to_change(data_dir: &Path) -> Result<State> {
-    durable::json_to_change(&data_dir.join(STATE_FILE))
+    let mut state: State = durable::json_to_change(&data_dir.join(STATE_FILE))?;
+    let tip = state.tip;
+    for p in state.profiles.values_mut().filter(|p| p.started == 0) {
+        p.started = if p.synced(tip) { 1 } else { now() };
+    }
+    Ok(state)
 }
 
 fn save(data_dir: &Path, state: &State) -> Result<()> {
@@ -829,7 +840,7 @@ pub fn balance(data_dir: &Path, profile: u32) -> Result<Balance> {
     Ok(Balance {
         unlocked,
         locked,
-        synced: state.tip > 0 && p.next_block > state.tip,
+        synced: p.synced(state.tip),
         to_check: p.to_check(),
     })
 }
@@ -978,8 +989,7 @@ fn spendable(data_dir: &Path, keys: &ViewKeys) -> Result<(Vec<Received>, u64, u6
             .filter(|o| available(o, now) && !unlocked_at(o, state.tip))
             .map(|o| o.amount)
             .sum();
-        let synced = state.tip > 0 && p.next_block > state.tip;
-        (outputs, synced, p.to_check(), locked)
+        (outputs, p.synced(state.tip), p.to_check(), locked)
     };
     ensure!(
         synced,
@@ -1570,12 +1580,24 @@ mod tests {
         rescan_from_birthday(&dir).unwrap();
         assert!(told().1);
 
-        // A state written by an earlier version: the unlock has just computed its key images.
-        let mut old = serde_json::to_value(load(&dir).unwrap()).unwrap();
-        let profile = old["profiles"]["0"].as_object_mut().unwrap();
-        assert!(profile.remove("started").is_some());
-        std::fs::write(dir.join(STATE_FILE), old.to_string()).unwrap();
-        assert!(!told().1);
+        // A state written by an earlier version, first read by an unlock: what it still had to
+        // find is in doubt, nothing is if it had read everything.
+        for (next_block, in_doubt) in [(10, false), (8, true)] {
+            change(&|p| {
+                p.next_block = next_block;
+                p.outputs.truncate(1);
+                p.outputs[0].key_image = None;
+            });
+            let mut old = serde_json::to_value(load(&dir).unwrap()).unwrap();
+            let profile = old["profiles"]["0"].as_object_mut().unwrap();
+            assert!(profile.remove("started").is_some());
+            std::fs::write(dir.join(STATE_FILE), old.to_string()).unwrap();
+            update_key_images(&dir, &seed(), 0).unwrap();
+            change(&|p| p.next_block = 10);
+            assert!(!told().1, "what it had found is known since the unlock");
+            find(9, now() - 1000);
+            assert_eq!(told().1, in_doubt, "next block: {next_block}");
+        }
     }
 
     /// An output as the scan keeps it (see `WalletOutput::write`): identifiers, key (Ed25519's
