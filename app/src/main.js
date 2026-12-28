@@ -4908,16 +4908,27 @@ function forgetOldWallet() {
   thorAddress.classList.add("hidden");
   document.getElementById("clear-encrypted").click();
   document.getElementById("clear-decrypted").click();
+  for (const id of ["cert-userid", "cert-fingerprint", "cert-keyid"]) document.getElementById(id).textContent = "";
+  document.getElementById("cert-armored").value = "";
+  document.getElementById("archived-profiles-list").replaceChildren();
+  portfolioView.summaryEl.replaceChildren();
+  portfolioView.chartEl.replaceChildren();
   document.querySelector('.nav-tab[data-tab="wallet"]').click();
 }
+
+// First address of each profile of the wallet that was open last.
+let lastWallet = new Map();
 
 function renderDashboardAddresses(profiles) {
   profilesCache = profiles;
   currentProfileIndex = profiles[0] ? profiles[0].index : 0;
-  // A swap in two steps awaited by another wallet: its deletion or its replacement ended with an
-  // error, once it was gone.
-  const owner = pendingRoute && profiles.find((p) => p.index === pendingRoute.profileIndex);
-  if (owner?.addresses && !Object.values(owner.addresses).includes(pendingRoute.address)) forgetOldWallet();
+  // Another wallet than the last one, or than the one whose swap in two steps is awaited: its
+  // deletion or its replacement ended with an error, once it was gone.
+  const known = profiles.filter((p) => p.addresses);
+  const other = known.some((p) => lastWallet.has(p.index) && lastWallet.get(p.index) !== p.addresses.evm);
+  const owner = pendingRoute && known.find((p) => p.index === pendingRoute.profileIndex);
+  if (other || (owner && !hasAddress(owner, pendingRoute.address))) forgetOldWallet();
+  lastWallet = new Map(known.map((p) => [p.index, p.addresses.evm]));
   renderProfileSelect();
   renderCardAddresses();
 }
@@ -5116,6 +5127,8 @@ function balanceKey(card) {
   const network = networkForCard(card);
   return `${network}|${addressForCoin(card.dataset.coin, network)}`;
 }
+
+const hasAddress = (profile, address) => Object.values(profile.addresses ?? {}).includes(address);
 
 // Quantity shown without needless zeros after the point ("0.24000000" → "0.24",
 // "5000.000000" → "5000"). Nothing is rounded: Rust has already truncated to the
@@ -8605,6 +8618,8 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
 const PENDING_ROUTE_STORAGE_KEY = "pendingSwapRoute";
 const ROUTE_POLL_MS = 20000;
 const ROUTE_MAX_WAIT_MS = 3 * 60 * 60 * 1000;
+// Forgotten after a week without the funds: what comes in later may have nothing to do with it.
+const ROUTE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // Late: a look made after that time still found nothing. An app that was closed, or a computer
 // that slept, has not looked yet.
 const routeIsLate = (route) => route.readAt - route.startedAt > ROUTE_MAX_WAIT_MS;
@@ -8652,6 +8667,8 @@ function scheduleRoutePoll() {
 async function pollPendingRoute() {
   const route = pendingRoute;
   if (!route || route.received) return;
+  // Locked, or of a wallet that is gone: this address is not looked at.
+  if (!profilesCache.some((p) => hasAddress(p, route.address))) return scheduleRoutePoll();
   try {
     const balance = await readAssetBalance(route.via.coin, route.via.network, route.address);
     if (pendingRoute !== route) return;
@@ -8683,6 +8700,7 @@ try {
 } catch {
   pendingRoute = null;
 }
+if (pendingRoute && !pendingRoute.received && Date.now() - pendingRoute.startedAt > ROUTE_MAX_AGE_MS) savePendingRoute(null);
 scheduleRoutePoll();
 
 // What becomes of a swap once it left. Its line is green: only good news stays so.
