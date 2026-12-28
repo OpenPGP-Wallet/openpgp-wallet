@@ -14279,10 +14279,10 @@ mod tests {
         assert_eq!(told.unwrap_err(), failed().unwrap_err());
     }
 
-    /// The code of a function of this file.
+    /// The code of a function of this file, whatever the line ends that Git gave it.
     fn code_of(name: &str) -> &'static str {
         let (_, code) = include_str!("lib.rs").split_once(name).unwrap();
-        code.split_once("\n}").unwrap().0
+        code.split_once("\n}").unwrap().0.trim_end()
     }
 
     /// What waits for a confirmation when the wallet locks is refused: the secure window closes,
@@ -14306,7 +14306,7 @@ mod tests {
     fn no_dialog_is_opened_from_the_main_thread() {
         let (code, _) = include_str!("lib.rs").split_once("\nmod tests {").unwrap();
         let mut looked_at = 0;
-        for command in code.split("\n#[tauri::command]\n").skip(1) {
+        for command in code.split("\n#[tauri::command]").skip(1) {
             let (body, _) = command.split_once("\n}").unwrap();
             let line = body.lines().find(|l| l.contains("fn ")).unwrap();
             if line.starts_with("async fn ") {
