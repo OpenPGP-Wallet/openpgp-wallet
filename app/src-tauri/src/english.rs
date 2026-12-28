@@ -377,7 +377,6 @@ const MESSAGES: &[(&str, &str)] = &[
     ("« {} » : valeur hors limites", "“{}”: value out of range"),
     ("« {} » : valeur négative", "“{}”: negative value"),
     // Hardware wallets
-    ("sérialisation des comptes matériels", "cannot encode the hardware accounts"),
     ("écriture des comptes matériels", "cannot write the hardware accounts"),
     ("appareil inconnu : {}", "unknown device: {}"),
     ("compte non Bitcoin", "not a Bitcoin account"),
@@ -654,6 +653,8 @@ const MESSAGES: &[(&str, &str)] = &[
     ("commande Ledger trop longue ({} octets)", "Ledger command too long ({} bytes)"),
     ("ce n'est pas une PSBT (en-tête attendu « psbt\\xff »)", "this is not a PSBT (expected header \"psbt\\xff\")"),
     // Files and keys
+    ("fichier {} illisible pour l'instant, rien n'a été changé — réessayez", "file {} cannot be read for now, nothing was changed — try again"),
+    ("fichier {} abîmé et impossible à mettre de côté", "file {} is damaged and could not be set aside"),
     ("lecture de {}", "reading {}"),
     ("suppression de {} impossible", "could not remove {}"),
     ("lecture de la clé publique {}", "reading the public key {}"),

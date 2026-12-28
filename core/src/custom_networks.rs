@@ -15,6 +15,7 @@
 //! startup into a registry that `wallet_flow::evm_network` consults after the app's
 //! own networks.
 
+use crate::durable;
 use crate::wallet_flow::{EvmNetwork, EVM_NETWORKS};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -54,25 +55,26 @@ struct Data {
     networks: Vec<CustomNetwork>,
 }
 
-fn load_file(data_dir: &Path) -> Data {
-    std::fs::read_to_string(data_dir.join(FILE))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
-}
-
 fn save_file(data_dir: &Path, data: &Data) -> Result<()> {
-    let content =
-        serde_json::to_string_pretty(data).context("enregistrement des réseaux ajoutés")?;
-    std::fs::write(data_dir.join(FILE), content).context("enregistrement des réseaux ajoutés")
+    durable::write_json(&data_dir.join(FILE), data).context("enregistrement des réseaux ajoutés")
 }
 
-/// Added networks, valid ones only (a file edited by hand cannot bring in anything
-/// that would not have been accepted when adding, apart from the online check).
+/// Added networks, to show and use them.
 pub fn list(data_dir: &Path) -> Vec<CustomNetwork> {
+    valid(durable::json(&data_dir.join(FILE)))
+}
+
+fn load_to_change(data_dir: &Path) -> Result<Data> {
+    Ok(Data {
+        networks: valid(durable::json_to_change(&data_dir.join(FILE))?),
+    })
+}
+
+/// Valid ones only (a file edited by hand cannot bring in anything that would not have been
+/// accepted when adding, apart from the online check).
+fn valid(data: Data) -> Vec<CustomNetwork> {
     let mut seen = std::collections::HashSet::new();
-    load_file(data_dir)
-        .networks
+    data.networks
         .into_iter()
         .filter_map(|n| {
             validate(
@@ -214,9 +216,7 @@ pub fn add(
     confirm: impl FnOnce(&CustomNetwork) -> bool,
 ) -> Result<CustomNetwork> {
     let network = validate(chain_id, name, rpc, symbol, explorer)?;
-    let mut data = Data {
-        networks: list(data_dir),
-    };
+    let mut data = load_to_change(data_dir)?;
     ensure!(
         !data.networks.iter().any(|n| n.chain_id == chain_id),
         "réseau déjà ajouté (identifiant de chaîne {chain_id})"
@@ -237,9 +237,7 @@ pub fn add(
 }
 
 pub fn remove(data_dir: &Path, chain_id: u64) -> Result<()> {
-    let mut data = Data {
-        networks: list(data_dir),
-    };
+    let mut data = load_to_change(data_dir)?;
     let before = data.networks.len();
     data.networks.retain(|n| n.chain_id != chain_id);
     ensure!(

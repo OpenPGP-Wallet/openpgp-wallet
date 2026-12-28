@@ -297,7 +297,6 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
         "the public Solana node is limiting requests: try again in a moment",
     ),
     // core/src/api.rs
-    ("sérialisation des profils", "profile serialization"),
     ("écriture des profils", "writing profiles"),
     ("lecture de la clé publique de l'appareil", "reading the device's public key"),
     ("le message déchiffré n'est pas du texte UTF-8 valide", "the decrypted message is not valid UTF-8 text"),
@@ -767,7 +766,6 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("au moins un destinataire est requis", "at least one recipient is required"),
     ("lecture du carnet de destinataires", "reading the recipient book"),
     ("carnet de destinataires corrompu", "recipient book corrupted"),
-    ("sérialisation du carnet de destinataires", "recipient book serialization"),
     ("écriture du carnet de destinataires", "writing the recipient book"),
     ("initialisation de l'armure PGP", "PGP armor initialization"),
     ("initialisation du chiffreur PGP", "PGP encryptor initialization"),
@@ -1048,10 +1046,8 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("trop de décimales (6 maximum pour l'USDC)", "too many decimals (6 maximum for USDC)"),
     ("montant USDC trop grand (dépassement arithmétique)", "USDC amount too large (arithmetic overflow)"),
     // core/src/external_wallets.rs
-    ("sérialisation des wallets externes", "external wallet serialization"),
     ("écriture des wallets externes", "writing external wallets"),
     // core/src/address_book.rs
-    ("sérialisation du carnet d'adresses", "address book serialization"),
     ("écriture du carnet d'adresses", "writing the address book"),
     // core/src/hardware.rs, core/src/ledger/, core/src/trezor/
     ("compte matériel introuvable", "hardware wallet account not found"),

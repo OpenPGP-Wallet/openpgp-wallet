@@ -6,7 +6,7 @@
 //! command (the same read-only RPC calls as for the wallet's profiles): nothing new
 //! to build on the network side.
 
-use crate::{derivation, wallet_flow};
+use crate::{derivation, durable, wallet_flow};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -42,16 +42,15 @@ fn path(data_dir: &Path) -> std::path::PathBuf {
 }
 
 fn load(data_dir: &Path) -> ExternalWalletsData {
-    std::fs::read_to_string(path(data_dir))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    durable::json(&path(data_dir))
+}
+
+fn load_to_change(data_dir: &Path) -> Result<ExternalWalletsData> {
+    durable::json_to_change(&path(data_dir))
 }
 
 fn save(data_dir: &Path, data: &ExternalWalletsData) -> Result<()> {
-    let content =
-        serde_json::to_string_pretty(data).context("sérialisation des wallets externes")?;
-    std::fs::write(path(data_dir), content).context("écriture des wallets externes")
+    durable::write_json(&path(data_dir), data).context("écriture des wallets externes")
 }
 
 /// Validates the address format for the given network before saving it: better to
@@ -159,7 +158,7 @@ pub fn add_wallet(
     group_id: Option<u32>,
 ) -> Result<ExternalWallet> {
     validate_address(network, address)?;
-    let mut data = load(data_dir);
+    let mut data = load_to_change(data_dir)?;
     if let Some(gid) = group_id {
         anyhow::ensure!(
             data.groups.iter().any(|g| g.id == gid),
@@ -180,7 +179,7 @@ pub fn add_wallet(
 }
 
 pub fn remove_wallet(data_dir: &Path, id: u32) -> Result<()> {
-    let mut data = load(data_dir);
+    let mut data = load_to_change(data_dir)?;
     let before = data.wallets.len();
     data.wallets.retain(|w| w.id != id);
     anyhow::ensure!(
@@ -193,7 +192,7 @@ pub fn remove_wallet(data_dir: &Path, id: u32) -> Result<()> {
 /// Moves a wallet to another group (or out of any group with `group_id: None`).
 /// Only affects the grouping, never the address or the label.
 pub fn set_wallet_group(data_dir: &Path, id: u32, group_id: Option<u32>) -> Result<()> {
-    let mut data = load(data_dir);
+    let mut data = load_to_change(data_dir)?;
     if let Some(gid) = group_id {
         anyhow::ensure!(
             data.groups.iter().any(|g| g.id == gid),
@@ -210,7 +209,7 @@ pub fn set_wallet_group(data_dir: &Path, id: u32, group_id: Option<u32>) -> Resu
 }
 
 pub fn create_group(data_dir: &Path, name: &str) -> Result<ExternalWalletGroup> {
-    let mut data = load(data_dir);
+    let mut data = load_to_change(data_dir)?;
     let next_id = data.groups.iter().map(|g| g.id).max().map_or(0, |m| m + 1);
     let group = ExternalWalletGroup {
         id: next_id,
@@ -222,7 +221,7 @@ pub fn create_group(data_dir: &Path, name: &str) -> Result<ExternalWalletGroup> 
 }
 
 pub fn rename_group(data_dir: &Path, id: u32, name: &str) -> Result<()> {
-    let mut data = load(data_dir);
+    let mut data = load_to_change(data_dir)?;
     let group = data
         .groups
         .iter_mut()
@@ -236,7 +235,7 @@ pub fn rename_group(data_dir: &Path, id: u32, name: &str) -> Result<()> {
 /// Consistent with the rest of the app, which always prefers a reversible state
 /// with no data loss over a cascading deletion (see profile archiving).
 pub fn delete_group(data_dir: &Path, id: u32) -> Result<()> {
-    let mut data = load(data_dir);
+    let mut data = load_to_change(data_dir)?;
     let before = data.groups.len();
     data.groups.retain(|g| g.id != id);
     anyhow::ensure!(data.groups.len() < before, "groupe introuvable (id {id})");

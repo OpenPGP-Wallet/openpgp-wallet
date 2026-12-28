@@ -15,11 +15,11 @@
 //!   device if this one is lost; never used for everyday unlocking.
 
 use crate::{
-    bittensor, btc_rpc, cardano, cow, dapp_requests, derivation, doge, entropy, eth_rpc, eth_tx,
-    evm_sign, history, jupiter_rpc, lifi, memory_guard, monero, moonpay_trade, native_deposit,
-    near, pgp_engine, secure_storage, shamir, sol_rpc, sol_spl, sol_stake, sol_tx, stacks, stellar,
-    tezos, thorchain_rpc, tokens, tron, vault, wallet_birthday, wallet_flow, xrp, zcash,
-    zcash_frost, zcash_shielded,
+    bittensor, btc_rpc, cardano, cow, dapp_requests, derivation, doge, durable, entropy, eth_rpc,
+    eth_tx, evm_sign, history, jupiter_rpc, lifi, memory_guard, monero, moonpay_trade,
+    native_deposit, near, pgp_engine, secure_storage, shamir, sol_rpc, sol_spl, sol_stake, sol_tx,
+    stacks, stellar, tezos, thorchain_rpc, tokens, tron, vault, wallet_birthday, wallet_flow, xrp,
+    zcash, zcash_frost, zcash_shielded,
 };
 use anyhow::{Context, Result};
 use openpgp::armor;
@@ -307,23 +307,31 @@ fn profiles_path(data_dir: &Path) -> std::path::PathBuf {
 /// Backward compatibility: a vault created before profiles existed has no
 /// `profiles.json`, so it is assumed to have a single default profile at index 0
 /// (the one used everywhere until then), so no access is lost.
+fn or_default_profile(profiles: Vec<Profile>) -> Vec<Profile> {
+    if !profiles.is_empty() {
+        return profiles;
+    }
+    vec![Profile {
+        index: 0,
+        label: DEFAULT_PROFILE_LABEL.to_string(),
+        archived: false,
+    }]
+}
+
+/// The profiles to show and use: a file that cannot be read never locks the wallet.
 fn load_profiles(data_dir: &Path) -> Vec<Profile> {
-    std::fs::read_to_string(profiles_path(data_dir))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<Profile>>(&s).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| {
-            vec![Profile {
-                index: 0,
-                label: DEFAULT_PROFILE_LABEL.to_string(),
-                archived: false,
-            }]
-        })
+    or_default_profile(durable::json(&profiles_path(data_dir)))
+}
+
+/// The same before a change, where a file that cannot be read is an error: started again
+/// from the default profile, the list would lose the others, and the next profile created
+/// would take the index of one of them.
+fn profiles_to_change(data_dir: &Path) -> Result<Vec<Profile>> {
+    durable::json_to_change(&profiles_path(data_dir)).map(or_default_profile)
 }
 
 fn save_profiles(data_dir: &Path, profiles: &[Profile]) -> Result<()> {
-    let content = serde_json::to_string_pretty(profiles).context("sérialisation des profils")?;
-    std::fs::write(profiles_path(data_dir), content).context("écriture des profils")
+    durable::write_json(&profiles_path(data_dir), profiles).context("écriture des profils")
 }
 
 /// A Shamir backup share, encrypted with its own throwaway PGP identity. To be
@@ -447,7 +455,7 @@ pub fn list_archived_profiles(data_dir: &Path) -> Vec<Profile> {
 /// Nothing is irreversible, so nothing here calls for a heavy confirmation (unlike
 /// `delete_profile`).
 pub fn archive_profile(data_dir: &Path, index: u32) -> Result<()> {
-    let mut profiles = load_profiles(data_dir);
+    let mut profiles = profiles_to_change(data_dir)?;
     anyhow::ensure!(
         profiles.iter().filter(|p| !p.archived).count() > 1,
         "impossible d'archiver le dernier profil actif restant"
@@ -463,7 +471,7 @@ pub fn archive_profile(data_dir: &Path, index: u32) -> Result<()> {
 /// Undoes an archive (see `archive_profile`): the profile becomes active again and
 /// reappears in the main selector and in the derived addresses at the next unlock.
 pub fn unarchive_profile(data_dir: &Path, index: u32) -> Result<()> {
-    let mut profiles = load_profiles(data_dir);
+    let mut profiles = profiles_to_change(data_dir)?;
     let profile = profiles
         .iter_mut()
         .find(|p| p.index == index && p.archived)
@@ -513,7 +521,7 @@ pub fn delete_profile(data_dir: &Path, device_password: &str, index: u32) -> Res
     // needed (see earlier audit rounds on this).
     let _ = unlock_seed(data_dir, device_password)?;
 
-    let mut profiles = load_profiles(data_dir);
+    let mut profiles = profiles_to_change(data_dir)?;
     let before = profiles.len();
     profiles.retain(|p| p.index != index);
     anyhow::ensure!(
@@ -613,7 +621,7 @@ pub fn create_profile(
     device_password: Option<&str>,
     label: &str,
 ) -> Result<ProfileAddresses> {
-    let mut profiles = load_profiles(data_dir);
+    let mut profiles = profiles_to_change(data_dir)?;
     anyhow::ensure!(
         profiles.len() < MAX_PROFILES,
         "nombre maximal de profils atteint ({MAX_PROFILES}) sur cet appareil"
@@ -9329,6 +9337,62 @@ mod tests {
             "le profil actif ne doit pas avoir été supprimé"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The lists the user fills in, when their file is there but cannot be read (here a
+    /// folder has its name): shown as empty, never started again over the old one.
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_started_again() {
+        let dir = fresh_dir("unreadable_lists");
+        for file in [
+            PROFILES_FILE,
+            "address_book.json",
+            "external_wallets.json",
+            "hardware_accounts.json",
+            "custom_networks.json",
+        ] {
+            std::fs::create_dir_all(dir.join(file)).unwrap();
+        }
+        assert_eq!(profile_indexes(&dir), [0]);
+        assert!(crate::address_book::list_entries(&dir).is_empty());
+        assert!(crate::external_wallets::list_wallets(&dir).is_empty());
+        assert!(crate::hardware::list_accounts(&dir).is_empty());
+        assert!(crate::custom_networks::list(&dir).is_empty());
+
+        let address = "0xDad77910DbDFdE764fC21FCD4E74D71bBACA6D8D";
+        let (network, label) = ("evm_mainnet", "Alice");
+        let changes: [(&str, Result<()>); 12] = [
+            ("profile", create_profile(&dir, None, label).map(|_| ())),
+            ("archive", archive_profile(&dir, 0)),
+            ("unarchive", unarchive_profile(&dir, 0)),
+            (
+                "contact",
+                crate::address_book::add_entry(&dir, label, network, address).map(|_| ()),
+            ),
+            ("no contact", crate::address_book::remove_entry(&dir, 0)),
+            (
+                "wallet",
+                crate::external_wallets::add_wallet(&dir, label, network, address, None)
+                    .map(|_| ()),
+            ),
+            ("no wallet", crate::external_wallets::remove_wallet(&dir, 0)),
+            (
+                "group",
+                crate::external_wallets::create_group(&dir, label).map(|_| ()),
+            ),
+            (
+                "group renamed",
+                crate::external_wallets::rename_group(&dir, 0, label),
+            ),
+            ("no group", crate::external_wallets::delete_group(&dir, 0)),
+            ("no account", crate::hardware::remove_account(&dir, 0)),
+            ("no network", crate::custom_networks::remove(&dir, 777_001)),
+        ];
+        for (what, change) in changes {
+            let error = change.expect_err(what).to_string();
+            assert!(error.contains("rien n'a été changé"), "{what}: {error}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

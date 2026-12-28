@@ -33,10 +33,8 @@ fn load_recipients(data_dir: &Path) -> Result<Vec<Recipient>> {
 }
 
 fn save_recipients(data_dir: &Path, recipients: &[Recipient]) -> Result<()> {
-    let path = data_dir.join(RECIPIENTS_FILE);
-    let content = serde_json::to_string_pretty(recipients)
-        .context("sérialisation du carnet de destinataires")?;
-    std::fs::write(path, content).context("écriture du carnet de destinataires")
+    crate::durable::write_json(&data_dir.join(RECIPIENTS_FILE), recipients)
+        .context("écriture du carnet de destinataires")
 }
 
 /// Checks that the given text really is a usable PGP public key before adding it to

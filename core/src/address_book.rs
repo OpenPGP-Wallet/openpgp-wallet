@@ -5,6 +5,7 @@
 //! validation (`external_wallets::validate_address`) rather than duplicating that
 //! logic.
 
+use crate::durable;
 use crate::external_wallets::validate_address;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -31,16 +32,15 @@ fn path(data_dir: &Path) -> std::path::PathBuf {
 }
 
 fn load(data_dir: &Path) -> AddressBookData {
-    std::fs::read_to_string(path(data_dir))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    durable::json(&path(data_dir))
+}
+
+fn load_to_change(data_dir: &Path) -> Result<AddressBookData> {
+    durable::json_to_change(&path(data_dir))
 }
 
 fn save(data_dir: &Path, data: &AddressBookData) -> Result<()> {
-    let content =
-        serde_json::to_string_pretty(data).context("sérialisation du carnet d'adresses")?;
-    std::fs::write(path(data_dir), content).context("écriture du carnet d'adresses")
+    durable::write_json(&path(data_dir), data).context("écriture du carnet d'adresses")
 }
 
 /// Contacts on the app's networks; those on a removed network (HyperEVM, on
@@ -121,7 +121,7 @@ pub fn add_entry(
         networks_for(address).contains(&network),
         "cette adresse n'est pas une adresse de ce réseau"
     );
-    let mut data = load(data_dir);
+    let mut data = load_to_change(data_dir)?;
     let next_id = data.entries.iter().map(|e| e.id).max().map_or(0, |m| m + 1);
     let entry = AddressBookEntry {
         id: next_id,
@@ -135,7 +135,7 @@ pub fn add_entry(
 }
 
 pub fn remove_entry(data_dir: &Path, id: u32) -> Result<()> {
-    let mut data = load(data_dir);
+    let mut data = load_to_change(data_dir)?;
     let before = data.entries.len();
     data.entries.retain(|e| e.id != id);
     anyhow::ensure!(
