@@ -12106,6 +12106,17 @@ async fn wc_prepare_request(
 /// was being sent.
 const WC_SENT_TOO_LATE: &str = "la transaction est partie, mais la demande du site a expiré — vérifiez l'historique avant de recommencer depuis le site";
 
+/// What the user learns once the site was given its answer. `sent`: a transaction left.
+/// `waiting`: the site still waited for it; one that did not may ask for the same payment
+/// again.
+fn site_answered(sent: bool, waiting: bool, answered: Result<(), String>) -> Result<bool, String> {
+    match answered {
+        Ok(()) if waiting || !sent => Ok(true),
+        Err(e) if !sent => Err(e),
+        _ => Err(translate_error(WC_SENT_TOO_LATE)),
+    }
+}
+
 /// Signs a prepared request, after the password AND the native dialog. Declining in
 /// the dialog = refusal sent to the dApp. A signing failure (wrong password…): the
 /// request stays pending and the user can try again. Never a refusal, nor a second try, for
@@ -12215,10 +12226,14 @@ async fn wc_approve_request(
             &session.account(),
             &prepared,
         ) {
-            Ok(result) => match client.respond(request_id, Ok(result)) {
-                Err(_) if prepared.sent("").is_some() => Err(translate_error(WC_SENT_TOO_LATE)),
-                told => told.t_err().map(|_| true),
-            },
+            Ok(result) => {
+                let waiting = client.pending_request(request_id).is_some();
+                site_answered(
+                    prepared.sent("").is_some(),
+                    waiting,
+                    client.respond(request_id, Ok(result)).t_err(),
+                )
+            }
             Err(e) => {
                 let message = e.to_string();
                 if let Some(sent) =
@@ -14128,6 +14143,21 @@ mod tests {
             assert!(sources.iter().any(|s| s.contains(message)), "message absent du code : {message}");
             assert!(EXACT_ERROR_TRANSLATIONS.iter().any(|(fr, _)| *fr == message), "sans traduction : {message}");
         }
+    }
+
+    /// A site answered too late has not learned that its payment left: the user is told, whether
+    /// the answer went out or not. What was only signed has nothing to warn of.
+    #[test]
+    fn a_payment_the_site_no_longer_waits_for_is_told() {
+        let failed = || Err("demande introuvable ou expirée".to_string());
+        assert_eq!(site_answered(true, true, Ok(())), Ok(true));
+        for (waiting, answered) in [(false, Ok(())), (false, failed()), (true, failed())] {
+            let told = site_answered(true, waiting, answered).unwrap_err();
+            assert_eq!(told, translate_error(WC_SENT_TOO_LATE));
+        }
+        assert_eq!(site_answered(false, false, Ok(())), Ok(true));
+        let told = site_answered(false, true, failed());
+        assert_eq!(told.unwrap_err(), failed().unwrap_err());
     }
 
     /// The browser's own dialogs never open in the app: the dialog plugin replaces them with

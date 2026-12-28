@@ -430,8 +430,10 @@ impl Engine {
         &self.state.sessions
     }
 
+    /// A request the site still waits for. Its time is compared with the clock here:
+    /// `drop_expired` only runs now and then, and not at all while the relay is out of reach.
     pub fn pending_request(&self, id: u64) -> Option<&PendingRequest> {
-        self.requests.get(&id)
+        self.requests.get(&id).filter(|r| r.expiry > now())
     }
 
     pub fn session(&self, topic: &str) -> Option<&Session> {
@@ -439,7 +441,7 @@ impl Engine {
     }
 
     pub fn proposal(&self, id: u64) -> Option<&PendingProposal> {
-        self.proposals.get(&id)
+        self.proposals.get(&id).filter(|p| p.expiry > now())
     }
 
     /// Removes expired pairings, sessions, proposals and requests.
@@ -890,6 +892,7 @@ impl Engine {
         let proposal = self
             .proposals
             .remove(&proposal_id)
+            .filter(|p| p.expiry > now())
             .ok_or_else(|| anyhow!("proposition de connexion introuvable ou expirée"))?;
         let params = proposal
             .namespaces
@@ -1386,6 +1389,44 @@ mod tests {
         assert!(restarted
             .handle_incoming(&other.pairing_topic.clone(), &proposal)
             .is_empty());
+    }
+
+    /// The site no longer waits: nothing to sign for it, nor to connect, even before the
+    /// clean-up. It is still told what became of its request.
+    #[test]
+    fn a_request_out_of_time_is_no_longer_pending() {
+        let mut engine = Engine::new(PersistedState::default()).unwrap();
+        let (_, topic, key) = connect(&mut engine, [0x43; 32], 1);
+        engine.handle_incoming(&topic, &sign_request(&key, 7, None));
+        assert!(engine.pending_request(7).is_some());
+        engine.requests.get_mut(&7).unwrap().expiry = now();
+        assert!(engine.pending_request(7).is_none());
+        assert_eq!(
+            published(&engine.respond(7, Ok(json!("0x"))).unwrap()).len(),
+            1
+        );
+
+        let site = FakeDapp::new();
+        engine.pair(&site.uri()).unwrap();
+        let propose = |engine: &mut Engine, id| {
+            engine.handle_incoming(
+                &site.pairing_topic,
+                &site.propose(
+                    id,
+                    json!({}),
+                    json!({"eip155": {"chains": ["eip155:1"], "methods": [], "events": []}}),
+                ),
+            );
+            assert!(engine.proposal(id).is_some());
+        };
+        propose(&mut engine, 8);
+        engine.proposals.get_mut(&8).unwrap().expiry = now();
+        assert!(engine.proposal(8).is_none());
+        let connected = engine.sessions().len();
+        assert!(engine.approve(8, 0, &account()).is_err());
+        assert_eq!(engine.sessions().len(), connected);
+        propose(&mut engine, 9);
+        assert!(engine.approve(9, 0, &account()).is_ok());
     }
 
     /// Audit round 23: a request's identifier is chosen by the dApp. ANOTHER dApp
