@@ -8646,6 +8646,7 @@ const ROUTE_POLL_MS = 20000;
 const ROUTE_MAX_WAIT_MS = 3 * 60 * 60 * 1000;
 // Forgotten after a week without the funds: what comes in later may have nothing to do with it.
 const ROUTE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const routeIsOver = (route) => !route.received && Date.now() - route.startedAt > ROUTE_MAX_AGE_MS;
 // Late: a look made after that time still found nothing. An app that was closed, or a computer
 // that slept, has not looked yet.
 const routeIsLate = (route) => route.readAt - route.startedAt > ROUTE_MAX_WAIT_MS;
@@ -8676,7 +8677,7 @@ function savePendingRoute(route) {
 function renderRouteBanner() {
   const banner = document.getElementById("swap-route-banner");
   const route = pendingRoute;
-  const active = Boolean(route) && route.profileIndex === currentProfileIndex && route.address === addressForCoin(route.via.coin, route.via.network);
+  const active = Boolean(route) && !routeIsOver(route) && route.profileIndex === currentProfileIndex && route.address === addressForCoin(route.via.coin, route.via.network);
   banner.classList.toggle("hidden", !active);
   if (!active) return;
   const vars = { via: swapShortLabel(route.via), to: swapShortLabel(route.to), amount: route.received };
@@ -8693,6 +8694,7 @@ function scheduleRoutePoll() {
 async function pollPendingRoute() {
   const route = pendingRoute;
   if (!route || route.received) return;
+  if (routeIsOver(route)) return savePendingRoute(null);
   // Locked, or of a wallet that is gone: this address is not looked at.
   if (!profilesCache.some((p) => hasAddress(p, route.address))) return scheduleRoutePoll();
   try {
@@ -8726,7 +8728,7 @@ try {
 } catch {
   pendingRoute = null;
 }
-if (pendingRoute && !pendingRoute.received && Date.now() - pendingRoute.startedAt > ROUTE_MAX_AGE_MS) savePendingRoute(null);
+if (pendingRoute && routeIsOver(pendingRoute)) savePendingRoute(null);
 scheduleRoutePoll();
 
 // What becomes of a swap once it left. Its line is green: only good news stays so.
