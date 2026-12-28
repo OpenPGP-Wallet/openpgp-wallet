@@ -683,6 +683,7 @@ const I18N = {
     "coinHistory.title": "Historique {name}",
     "wallet.history": "Historique",
     "wallet.xmrSyncing": "Synchronisation Monero en cours…",
+    "wallet.xmrToCheck": "Ce solde compte peut-être des fonds déjà dépensés : verrouillez le portefeuille, puis déverrouillez-le pour finir l'analyse.",
     "wallet.xmrLocked": "dont {amount} XMR en attente (10 confirmations, ≈ 20 min)",
     "coin.zecsName": "Zcash protégé",
     "shielded.shieldAction": "Protéger",
@@ -1525,6 +1526,7 @@ const I18N = {
     "coinHistory.title": "{name} history",
     "wallet.history": "History",
     "wallet.xmrSyncing": "Monero sync in progress…",
+    "wallet.xmrToCheck": "This balance may include funds already spent: lock the wallet, then unlock it to finish the scan.",
     "wallet.xmrLocked": "incl. {amount} XMR pending (10 confirmations, ≈ 20 min)",
     "coin.zecsName": "Shielded Zcash",
     "shielded.shieldAction": "Shield",
@@ -5141,7 +5143,8 @@ async function refreshBalance(card) {
 //
 // Balance kept by the background sync on the Rust side (blocks scanned with the
 // view key, see core/src/monero.rs): the card rereads the local state after each
-// pass, and shows the part still locked (10 confirmations).
+// pass, and shows the part still locked (10 confirmations). After a restore, only
+// an unlock can tell what was spent.
 
 async function refreshXmrStatus(card) {
   const statusEl = card.querySelector('[data-field="coin-status"]');
@@ -5150,9 +5153,11 @@ async function refreshXmrStatus(card) {
     const status = await invoke("xmr_status", { profileIndex: currentProfileIndex });
     statusEl.textContent = !status.synced
       ? t("wallet.xmrSyncing")
-      : Number.parseFloat(status.locked) > 0
-        ? t("wallet.xmrLocked", { amount: status.locked })
-        : "";
+      : status.to_check
+        ? t("wallet.xmrToCheck")
+        : Number.parseFloat(status.locked) > 0
+          ? t("wallet.xmrLocked", { amount: status.locked })
+          : "";
   } catch (e) {
     console.error(e);
     statusEl.textContent = "";

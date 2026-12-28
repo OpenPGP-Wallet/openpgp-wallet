@@ -207,6 +207,11 @@ struct ProfileState {
     spend_public: Option<String>,
     /// Next block to scan for this profile.
     next_block: usize,
+    /// When the scan started from nothing (a restore, a file set aside) or was asked to start
+    /// again: what was received before may be spent already (see `to_check`). 0: a state from
+    /// before this field, whose key images are computed by the unlock that follows the update.
+    #[serde(default)]
+    started: u64,
     #[serde(default)]
     outputs: Vec<Received>,
     #[serde(default)]
@@ -218,9 +223,19 @@ impl ProfileState {
         Self {
             spend_public: Some(hex::encode(spend_public)),
             next_block: start,
+            started: now(),
             outputs: Vec::new(),
             sends: Vec::new(),
         }
+    }
+
+    /// Funds of the past are counted without knowing whether they are spent: only their key
+    /// image tells, so the next unlock (see `update_key_images`). Not what was received since:
+    /// this wallet would know that it spent it.
+    fn to_check(&self) -> bool {
+        self.outputs
+            .iter()
+            .any(|o| o.key_image.is_none() && o.time <= self.started)
     }
 }
 
@@ -292,7 +307,8 @@ fn load(data_dir: &Path) -> Result<State> {
 }
 
 /// The state, to change it. One damaged by a power cut is set aside and the scan starts again:
-/// everything it holds is on the chain, except the sends still waiting for a block.
+/// everything it holds is on the chain, except the sends still waiting for a block. What was
+/// spent is only known after the next unlock (see `ProfileState::to_check`).
 fn load_to_change(data_dir: &Path) -> Result<State> {
     durable::json_to_change(&data_dir.join(STATE_FILE))
 }
@@ -771,6 +787,9 @@ pub struct Balance {
     pub locked: u64,
     /// Chain fully scanned for this profile.
     pub synced: bool,
+    /// Some of it may be spent already, and past sends are missing from the history, until the
+    /// next unlock (see `ProfileState::to_check`).
+    pub to_check: bool,
 }
 
 fn unlocked_at(output: &Received, tip: usize) -> bool {
@@ -788,6 +807,7 @@ pub fn balance(data_dir: &Path, profile: u32) -> Result<Balance> {
             unlocked: 0,
             locked: 0,
             synced: false,
+            to_check: false,
         });
     };
     let now = now();
@@ -810,6 +830,7 @@ pub fn balance(data_dir: &Path, profile: u32) -> Result<Balance> {
         unlocked,
         locked,
         synced: state.tip > 0 && p.next_block > state.tip,
+        to_check: p.to_check(),
     })
 }
 
@@ -906,6 +927,7 @@ pub fn rescan_from_birthday(data_dir: &Path) -> Result<()> {
     let mut state = load_to_change(data_dir)?;
     for p in state.profiles.values_mut() {
         p.next_block = BIRTHDAY_HEIGHT;
+        p.started = now();
     }
     save(data_dir, &state)
 }
@@ -935,9 +957,9 @@ pub struct SendPlan {
 }
 
 /// The profile's spendable outputs (largest first), their total and the amount
-/// still locked; refused until the sync is up to date.
+/// still locked; refused until the sync is up to date, spends included.
 fn spendable(data_dir: &Path, keys: &ViewKeys) -> Result<(Vec<Received>, u64, u64)> {
-    let (outputs, synced, locked) = {
+    let (outputs, synced, to_check, locked) = {
         let state = load(data_dir)?;
         let p = state.profiles.get(&keys.profile).ok_or_else(|| {
             anyhow!("Monero : synchronisation pas encore faite, réessayez dans un instant")
@@ -956,11 +978,16 @@ fn spendable(data_dir: &Path, keys: &ViewKeys) -> Result<(Vec<Received>, u64, u6
             .filter(|o| available(o, now) && !unlocked_at(o, state.tip))
             .map(|o| o.amount)
             .sum();
-        (outputs, state.tip > 0 && p.next_block > state.tip, locked)
+        let synced = state.tip > 0 && p.next_block > state.tip;
+        (outputs, synced, p.to_check(), locked)
     };
     ensure!(
         synced,
         "Monero : synchronisation en cours, réessayez dans un instant"
+    );
+    ensure!(
+        !to_check,
+        "Monero : ce solde compte peut-être des fonds déjà dépensés — verrouillez le portefeuille, puis déverrouillez-le pour finir l'analyse"
     );
     let total: u64 = outputs.iter().map(|o| o.amount).sum();
     Ok((outputs, total, locked))
@@ -1463,17 +1490,7 @@ mod tests {
             ("unlock", &|| {
                 update_key_images(&dir, &seed(), 0).unwrap();
             }),
-            ("sync", &|| {
-                // A reset made by another test stops the pass: a few tries.
-                for _ in 0..50 {
-                    let generation = crate::seed_state::generation();
-                    let _ = sync(&dir, std::slice::from_ref(&keys), generation);
-                    if set_aside.exists() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }),
+            ("sync", &|| sync_until(&dir, &keys, || set_aside.exists())),
             ("rescan", &|| rescan_from_birthday(&dir).unwrap()),
         ];
         for (name, start_again) in start_again {
@@ -1495,6 +1512,92 @@ mod tests {
             "{refused:#}"
         );
         assert!(path.exists());
+    }
+
+    /// Started from nothing (a restore, a state set aside), the scan finds everything that was
+    /// received, spent or not: the wallet says so and sends none of it until the next unlock.
+    /// What arrives afterwards raises no doubt.
+    #[test]
+    fn a_rebuilt_state_is_not_shown_as_up_to_date() {
+        let dir = temp_dir("rebuilt");
+        // A chain of 10 blocks (0 to 9): nothing to scan.
+        set_custom_node(&dir, &local_node(10), |_| true).unwrap();
+        let keys = view_keys(&seed(), 0).unwrap();
+        let change = |change: &dyn Fn(&mut ProfileState)| {
+            let mut state = load(&dir).unwrap();
+            change(state.profiles.get_mut(&0).unwrap());
+            save(&dir, &state).unwrap();
+        };
+        let find = |block: usize, time: u64| {
+            change(&|p| {
+                p.outputs.push(Received {
+                    output: scanned_output(),
+                    key_image: None,
+                    time,
+                    ..received(&format!("t{block}"), block, 7, None)
+                })
+            });
+        };
+        // (up to date, to check), and what a send answers.
+        let told = || {
+            let b = balance(&dir, 0).unwrap();
+            let send = spendable(&dir, &keys)
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            (b.synced, b.to_check, send.err().unwrap_or_default())
+        };
+
+        sync_until(&dir, &keys, || balance(&dir, 0).is_ok_and(|b| b.synced));
+        assert_eq!(told(), (true, false, String::new()), "nothing received");
+        find(5, now() - 1000);
+        let (synced, to_check, send) = told();
+        assert!(
+            synced && to_check && send.contains("déjà dépensés"),
+            "{send}"
+        );
+        update_key_images(&dir, &seed(), 0).unwrap();
+        let (synced, to_check, send) = told();
+        assert!(!synced && !to_check, "blocks 6 to 9 are read again");
+        assert!(send.contains("synchronisation en cours"), "{send}");
+
+        // What must not change: a receipt while the wallet is open.
+        change(&|p| p.next_block = 10);
+        find(9, now() + 1000);
+        assert_eq!(told(), (true, false, String::new()));
+
+        // Asked to start again: the past is in doubt again.
+        change(&|p| p.outputs[1].time = now());
+        rescan_from_birthday(&dir).unwrap();
+        assert!(told().1);
+
+        // A state written by an earlier version: the unlock has just computed its key images.
+        let mut old = serde_json::to_value(load(&dir).unwrap()).unwrap();
+        let profile = old["profiles"]["0"].as_object_mut().unwrap();
+        assert!(profile.remove("started").is_some());
+        std::fs::write(dir.join(STATE_FILE), old.to_string()).unwrap();
+        assert!(!told().1);
+    }
+
+    /// An output as the scan keeps it (see `WalletOutput::write`): identifiers, key (Ed25519's
+    /// base point), offset, commitment, then no lock, subaddress, payment ID or data.
+    fn scanned_output() -> String {
+        let mut output = vec![0; 32 + 8 + 8];
+        output.push(0x58);
+        output.extend([0x66; 31]);
+        output.extend([0; 32 + 32 + 8 + 4]);
+        hex::encode(output)
+    }
+
+    /// Sync passes until `done`: a reset made by another test stops one.
+    fn sync_until(dir: &Path, keys: &ViewKeys, done: impl Fn() -> bool) {
+        for _ in 0..50 {
+            let generation = crate::seed_state::generation();
+            let _ = sync(dir, std::slice::from_ref(keys), generation);
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Only the node's refusal is told as a refusal. A payment that has left, or may have, is
@@ -1647,6 +1750,7 @@ mod tests {
             ProfileState {
                 spend_public: None,
                 next_block: 121,
+                started: 0,
                 outputs: vec![
                     received("a", 90, 5, Some(spent_late)),
                     received("b", 112, 7, None),
@@ -1689,6 +1793,7 @@ mod tests {
             ProfileState {
                 spend_public: None,
                 next_block: 201,
+                started: 0,
                 outputs: vec![
                     received("old", 150, 10, None),
                     received("new", 195, 4, None),

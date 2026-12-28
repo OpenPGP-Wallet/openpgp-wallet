@@ -857,6 +857,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     // Monero (core/src/monero.rs)
     ("envoi vers votre propre adresse Monero", "transfer to your own Monero address"),
     ("Monero : synchronisation en cours, réessayez dans un instant", "Monero: sync in progress, try again in a moment"),
+    ("Monero : ce solde compte peut-être des fonds déjà dépensés — verrouillez le portefeuille, puis déverrouillez-le pour finir l'analyse", "Monero: this balance may include funds already spent — lock the wallet, then unlock it to finish the scan"),
     ("Monero : synchronisation pas encore faite, réessayez dans un instant", "Monero: not synced yet, try again in a moment"),
     ("Monero : synchronisation pas encore lancée", "Monero: sync not started yet"),
     ("adresse Monero d'un réseau de test (stagenet/testnet) : refusée", "Monero address from a test network (stagenet/testnet): refused"),
@@ -11108,6 +11109,8 @@ struct MoneroStatusDto {
     locked: String,
     /// Chain fully scanned (the balance is up to date).
     synced: bool,
+    /// Funds of the past, perhaps spent already, until the next unlock.
+    to_check: bool,
 }
 
 /// The profile's detailed Monero balance (local state, no network call): the card
@@ -11120,6 +11123,7 @@ async fn xmr_status(profile_index: u32, app: tauri::AppHandle) -> Result<MoneroS
             unlocked: openpgp_wallet_core::monero::format_xmr(balance.unlocked),
             locked: openpgp_wallet_core::monero::format_xmr(balance.locked),
             synced: balance.synced,
+            to_check: balance.to_check,
         })
     })
     .await
