@@ -3420,7 +3420,15 @@ fn send_approvals(
             chain_id,
             data,
         };
-        let hash = rpc.send_raw_transaction(&tx.sign(signing_key)?)?;
+        // The answer was lost: waited for like any other, rather than told as if it were the
+        // swap itself that may have left.
+        let hash = rpc
+            .send_raw_transaction(&tx.sign(signing_key)?)
+            .or_else(|e| {
+                wallet_flow::maybe_sent_id(&e.to_string())
+                    .map(String::from)
+                    .ok_or(e)
+            })?;
         wait_for_success(rpc, &hash)?;
         nonce += 1;
     }
@@ -10857,6 +10865,47 @@ mod tests {
     }
 
     /// `approve(spender, amount)`: selector 0x095ea7b3, address then amount.
+    /// An approval whose answer was lost is waited for like any other, never told as if it
+    /// were the swap; one that is refused stops everything.
+    #[test]
+    fn an_approval_whose_answer_was_lost_is_waited_for() {
+        use std::sync::atomic::Ordering;
+        const GAS: &str = r#"{"jsonrpc":"2.0","id":1,"result":"0xb000"}"#;
+        const MINED: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"status":"0x1"}}"#;
+        const REVERTED: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"status":"0x0"}}"#;
+        const REFUSED: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"insufficient funds for gas"}}"#;
+        let key = k256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
+        let approve = |then: Vec<(&'static str, &'static str)>| {
+            let mut answers = vec![("200 OK", GAS)];
+            answers.extend(then);
+            let (node, asked) = crate::btc_rpc::tests::local_answers(answers);
+            let next = send_approvals(
+                &eth_rpc::EthRpc::new(node),
+                &wallet_flow::ETHEREUM_MAINNET,
+                &key,
+                "0x0000000000000000000000000000000000000001",
+                1,
+                4,
+                &[1; 20],
+                &[2; 20],
+                &[10],
+                1,
+            )
+            .map_err(|e| e.to_string());
+            (next, asked.load(Ordering::SeqCst))
+        };
+        let lost = ("502 Bad Gateway", "upstream");
+        assert_eq!(approve(vec![lost, ("200 OK", MINED)]), (Ok(5), 3));
+        let (error, asked) = approve(vec![lost, ("200 OK", REVERTED)]);
+        let error = error.unwrap_err();
+        assert!(error.contains("a échoué on-chain"), "{error}");
+        assert_eq!(asked, 3);
+        let (error, asked) = approve(vec![("200 OK", REFUSED)]);
+        let error = error.unwrap_err();
+        assert!(error.starts_with("erreur RPC eth_sendRaw"), "{error}");
+        assert_eq!(asked, 2);
+    }
+
     #[test]
     fn erc20_approve_data_is_abi_encoded() {
         let spender = [0x22u8; 20];

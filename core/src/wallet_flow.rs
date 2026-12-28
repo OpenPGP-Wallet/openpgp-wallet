@@ -18,12 +18,18 @@ use std::io::{self, Write};
 /// transaction may have gone out. Never shown as refused or as a plain outage:
 /// sending again could pay a second time (next nonce or sequence, other UTXOs).
 /// Audit round 31.
-pub const MAYBE_SENT_PREFIX: &str = "connexion perdue pendant l'envoi : la transaction ";
-pub const MAYBE_SENT_SUFFIX: &str =
-    " est peut-être partie — vérifiez l'historique avant de renvoyer";
+const MAYBE_SENT_PREFIX: &str = "connexion perdue pendant l'envoi : la transaction ";
+const MAYBE_SENT_SUFFIX: &str = " est peut-être partie — vérifiez l'historique avant de renvoyer";
 
 pub fn maybe_sent(id: &str) -> anyhow::Error {
     anyhow!("{MAYBE_SENT_PREFIX}{id}{MAYBE_SENT_SUFFIX}")
+}
+
+/// The transaction that a [`maybe_sent`] message speaks of; `None` for any other message.
+pub fn maybe_sent_id(message: &str) -> Option<&str> {
+    message
+        .strip_prefix(MAYBE_SENT_PREFIX)?
+        .strip_suffix(MAYBE_SENT_SUFFIX)
 }
 
 /// Why a service refused, in its own words (a code, a message): those it gave, if any.

@@ -1254,11 +1254,7 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             "amount too small for the Bitcoin network: at least {amount} BTC to this address"
         ));
     }
-    use openpgp_wallet_core::wallet_flow::{MAYBE_SENT_PREFIX, MAYBE_SENT_SUFFIX};
-    if let Some(id) = msg
-        .strip_prefix(MAYBE_SENT_PREFIX)
-        .and_then(|rest| rest.strip_suffix(MAYBE_SENT_SUFFIX))
-    {
+    if let Some(id) = wallet_flow::maybe_sent_id(msg) {
         return Some(format!("connection lost while sending: transaction {id} may have gone through — check the history before sending again"));
     }
     if let Some(n) = msg
