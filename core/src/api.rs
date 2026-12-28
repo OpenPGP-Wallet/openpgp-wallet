@@ -1714,11 +1714,11 @@ fn remove_seed_bound_state(data_dir: &Path) -> Result<()> {
     })
 }
 
-/// Deletes a file that goes with the wallet. One that stays is an error, never ignored:
-/// the wallet is still there.
+/// Deletes a file that goes with the wallet, before the wallet itself. One that stays is an
+/// error, never ignored.
 fn erase(data_dir: &Path, file: &str) -> Result<()> {
     remove_with_retry(&data_dir.join(file)).map_err(|_| {
-        anyhow::anyhow!("effacement de {file} impossible : le fichier est encore ouvert (autre programme ?) — votre portefeuille est toujours là, fermez l'app puis recommencez")
+        anyhow::anyhow!("effacement de {file} impossible : le fichier est encore ouvert (autre programme ?) — aucun portefeuille n'a été effacé ni remplacé, fermez l'app puis recommencez")
     })
 }
 
