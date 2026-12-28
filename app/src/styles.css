@@ -773,7 +773,8 @@ button.link:hover {
 }
 
 /* Reworded technical error: the raw detail in small print, underneath. */
-.error .error-detail {
+.error .error-detail,
+.notice-text .error-detail {
   display: block;
   margin-top: 4px;
   font-size: 0.75rem;

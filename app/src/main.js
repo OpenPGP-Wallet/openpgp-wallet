@@ -2701,18 +2701,29 @@ function openPaymentWindow(modal, ...lines) {
 
 const outcomeIsSeen = (modal, el) => el.isConnected && !modal.classList.contains("hidden");
 
-function showPaymentDone(modal, el) {
-  if (outcomeIsSeen(modal, el)) return;
-  // The line itself: its link still opens the order or the transfer, and what becomes of it
-  // still changes the words.
+// The line itself goes in a message: its link still opens the order or the transfer, and what
+// becomes of it still changes the words.
+function moveToNotice(el) {
   const line = document.createDocumentFragment();
   line.append(...el.childNodes);
   showNotice(line);
 }
 
+// On screen, but perhaps nobody is there to read it: the lock looks at the date (see
+// `closeWindows`).
+const dateOutcome = (el) => {
+  el.dataset.toldAt = Date.now();
+};
+
+function showPaymentDone(modal, el) {
+  if (outcomeIsSeen(modal, el)) dateOutcome(el);
+  else moveToNotice(el);
+}
+
 function showPaymentError(modal, el, message) {
   showError(el, message);
-  if (!outcomeIsSeen(modal, el)) showNotice(friendlyError(message) ?? message);
+  if (outcomeIsSeen(modal, el)) dateOutcome(el);
+  else showNotice(friendlyError(message) ?? message);
 }
 
 // What happens to a payment long after its window was closed: `line` (the nodes just written)
@@ -3433,14 +3444,17 @@ thorAddressConfirmBtn.addEventListener("click", withBusyButton(thorAddressConfir
 // amounts, and a password typed there would still send. Left open: what closing could lose
 // (the passwords of a new kit, a drive being written, a shared account being set up) and what waits for
 // an answer, or to be read. A question of the page is answered by no (see `showNotice`). A
-// payment that is leaving keeps its window open (see `withoutExit`).
+// payment that is leaving keeps its window open (see `withoutExit`). What became of a payment
+// since the last move of the user has not been read: it stays, in a message.
 const OPEN_WHEN_LOCKED = ["regenerate-backup-result-modal", "usb-modal", "backup-check-modal", "frost-modal", "wc-proposal-modal", "wc-request-modal", "send-countdown-modal", "notice-modal"];
 
 function closeWindows() {
   for (const modal of document.querySelectorAll(".modal-overlay:not(.hidden)")) {
     const question = modal === noticeModal && !noticeAcceptBtn.classList.contains("hidden");
     if (OPEN_WHEN_LOCKED.includes(modal.id) && !question) continue;
+    const unread = [...modal.querySelectorAll("[data-told-at]:not(.hidden)")].filter((line) => line.dataset.toldAt > lastActivityReset);
     modal.querySelector('[id$="-cancel"], [id$="-close"], [id$="-close-x"], [id$="-back"]')?.click();
+    if (modal.classList.contains("hidden")) unread.forEach(moveToNotice);
   }
   // Every password field, shown in clear or not (see `enhancePasswordField`).
   document.querySelectorAll("[data-pw-enhanced]").forEach((input) => {
@@ -5340,7 +5354,7 @@ shieldedConfirmBtn.addEventListener("click", withBusyButton(shieldedConfirmBtn, 
     showSentTransaction(successEl, "zec_shielded", txid);
     refreshZcashCards();
   } catch (e) {
-    showError(errorEl, String(e));
+    showPaymentError(document.getElementById("shielded-modal"), errorEl, String(e));
   } finally {
     passwordEl.value = "";
   }
@@ -7379,7 +7393,7 @@ sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfir
     rememberRecentSend(context.coin, network, address, txResult, amount);
     refreshBalance(context.card);
   } catch (e) {
-    showError(errorEl, String(e));
+    showPaymentError(sendModal, errorEl, String(e));
     // It may have left: kept in view, so that it is not made again too soon.
     const maybeSent = maybeSentId(String(e));
     if (maybeSent) {
@@ -7402,6 +7416,7 @@ async function showSentTransaction(successEl, network, tx) {
   id.textContent = tx;
   successEl.replaceChildren(text, id);
   successEl.classList.remove("hidden");
+  dateOutcome(successEl);
   const url = await invoke("tx_explorer_url", { network, tx }).catch(() => null);
   if (!url) return;
   const link = document.createElement("button");
@@ -8640,7 +8655,9 @@ const SWAP_BAD_NEWS = new Set([
 ]);
 
 function showSwapNews(text, key, vars) {
-  text.textContent = t(key, vars);
+  const words = t(key, vars);
+  if (text.parentElement && text.textContent !== words) dateOutcome(text.parentElement);
+  text.textContent = words;
   text.classList.toggle("bad-news", SWAP_BAD_NEWS.has(key));
 }
 
