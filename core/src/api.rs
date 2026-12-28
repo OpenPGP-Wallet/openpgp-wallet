@@ -1663,8 +1663,10 @@ fn restore_wallet_with(
 /// Local state tied to a seed (shielded Zcash database, Monero state), deleted when
 /// this device's wallet changes. Also the recipients already paid: otherwise the
 /// "new address" warning would disappear for a different wallet (at worst, a few
-/// extra warnings if the same wallet comes back). And what a write cut short, or a
-/// damaged file set aside, may have left of them (see `durable`).
+/// extra warnings if the same wallet comes back). And the connections to sites, which the
+/// next wallet would inherit: the app disconnects them first, unless WalletConnect could
+/// not start. And what a write cut short, or a damaged file set aside, may have left of
+/// them (see `durable`).
 ///
 /// Background syncs are stopped first (see `seed_state`). A file that cannot be
 /// deleted is an error: the reset or restore stops BEFORE touching the vault,
@@ -1676,6 +1678,9 @@ fn remove_seed_bound_state(data_dir: &Path) -> Result<()> {
         zcash_shielded::forget_known();
         monero::forget_known();
         for file in [
+            "walletconnect.json",
+            "walletconnect.json.tmp",
+            "walletconnect.damaged",
             "zcash_shielded.sqlite",
             "zcash_shielded.sqlite-journal",
             "zcash_shielded.sqlite-wal",
@@ -9958,8 +9963,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// State tied to a seed (shielded Zcash, Monero, paid recipients) survives neither
-    /// a reset nor a restore.
+    /// State tied to a seed (connections to sites, shielded Zcash, Monero, paid recipients)
+    /// survives neither a reset nor a restore.
     #[test]
     fn wallet_change_removes_seed_bound_state() {
         let dir =
@@ -9967,6 +9972,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let files = [
+            "walletconnect.json",
+            "walletconnect.json.tmp",
+            "walletconnect.damaged",
             "zcash_shielded.sqlite",
             "monero_wallet.json",
             "monero_wallet.tmp",

@@ -12239,7 +12239,7 @@ async fn wc_approve_request(
                 return Ok(false);
             }
         }
-        // The dialog and the countdown can outlast the request (five minutes by default):
+        // The dialog and the countdown can outlast the request (15 minutes at most):
         // nothing is signed for a site that no longer waits.
         if client.pending_request(request_id).is_none() {
             return Err(translate_error("demande introuvable ou expirée"));
