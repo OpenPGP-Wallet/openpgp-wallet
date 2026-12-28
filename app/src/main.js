@@ -2674,8 +2674,9 @@ function showNotice(message, action = null) {
     noticeAcceptBtn.classList.toggle("hidden", !action);
     noticeCloseBtn.textContent = t(action ? "common.cancel" : "common.close");
     noticeModal.classList.remove("hidden");
-    // An Enter key never accepts by accident.
-    noticeCloseBtn.focus();
+    // An Enter key never accepts by accident. A message can come up at any time: the keys stay
+    // with the countdown in front, or with the field being filled in.
+    if (!sendCountdown && !focused?.matches("input, textarea")) noticeCloseBtn.focus();
   }));
   return lastNotice;
 }
