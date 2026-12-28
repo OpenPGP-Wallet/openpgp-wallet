@@ -2698,7 +2698,9 @@ function showNotice(message, action = null) {
 // payment believed lost would be made again.
 //
 // Each opening has its own `lines` (identifiers) for the outcome: a payment still leaving keeps
-// the ones it had, which are no longer in the page.
+// the ones it had, which are no longer in the page. In the same window, the outcome of a payment
+// goes when the next one really starts, not at the click: "password required" in its place would
+// look like a payment that did not leave.
 function openPaymentWindow(modal, ...lines) {
   for (const id of lines) {
     const line = document.getElementById(id);
@@ -3345,12 +3347,12 @@ async function registerAffiliateName(chain) {
   const errorEl = document.getElementById("affiliate-names-error");
   const successEl = document.getElementById("affiliate-names-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
   const passwordEl = document.getElementById("affiliate-password");
   if (!passwordEl.value) {
     showError(errorEl, t("common.passwordRequired"));
     return;
   }
+  successEl.classList.add("hidden");
   try {
     const tx = await invoke("register_affiliate_name", { password: passwordEl.value, chain });
     successEl.textContent = t("settings.affiliateDone", { tx });
@@ -5399,12 +5401,12 @@ shieldedConfirmBtn.addEventListener("click", withBusyButton(shieldedConfirmBtn, 
   const errorEl = document.getElementById("shielded-error");
   const successEl = document.getElementById("shielded-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
   const passwordEl = document.getElementById("shielded-password");
   if (!passwordEl.value) {
     showError(errorEl, t("common.passwordRequired"));
     return;
   }
+  successEl.classList.add("hidden");
   try {
     const txid = shieldedMode === "shield"
       ? await invoke("zec_shield", { password: passwordEl.value, profileIndex: currentProfileIndex })
@@ -7281,7 +7283,6 @@ sendConfirmBtn.addEventListener("click", withBusyButton(sendConfirmBtn, async ()
   const errorEl = document.getElementById("send-error");
   const successEl = document.getElementById("send-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
 
   const to = document.getElementById("send-to").value.trim();
   const amount = document.getElementById("send-amount").value.trim().replace(",", ".");
@@ -7312,6 +7313,7 @@ sendConfirmBtn.addEventListener("click", withBusyButton(sendConfirmBtn, async ()
     showError(errorEl, wrongNetwork);
     return;
   }
+  successEl.classList.add("hidden");
 
   document.getElementById("send-preview-network").textContent = networkLabelForCard(sendContext.card);
   document.getElementById("send-preview-from").textContent = document.getElementById("send-from-profile").textContent;
@@ -7673,12 +7675,12 @@ async function runAdaStake(action) {
   const errorEl = document.getElementById("ada-stake-error");
   const successEl = document.getElementById("ada-stake-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
   const password = document.getElementById("ada-stake-password").value;
   if (!password) {
     showError(errorEl, t("wallet.allFieldsRequired"));
     return;
   }
+  successEl.classList.add("hidden");
   try {
     const tx = await invoke("cardano_stake", { password, action, pool: document.getElementById("ada-stake-pool").value || null, profileIndex: adaStakeContext.profileIndex });
     successEl.textContent = t("staking.adaSent", { tx: `${tx.slice(0, 10)}…` });
@@ -7860,13 +7862,13 @@ async function runSolStake(action, target) {
   const errorEl = document.getElementById("sol-stake-error");
   const successEl = document.getElementById("sol-stake-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
   const password = document.getElementById("sol-stake-password").value;
   const amount = action === "delegate" ? document.getElementById("sol-stake-amount").value.trim() : null;
   if (!password || !target || (action === "delegate" && !amount)) {
     showError(errorEl, t("wallet.allFieldsRequired"));
     return;
   }
+  successEl.classList.add("hidden");
   try {
     const tx = await invoke("sol_stake", { password, action, amount, target, profileIndex: context.profileIndex });
     successEl.textContent = t("staking.adaSent", { tx: `${tx.slice(0, 10)}…` });
@@ -8541,7 +8543,6 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
   const errorEl = document.getElementById("swap-preview-error");
   const successEl = document.getElementById("swap-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
 
   const { pair, step, amount, destination } = swapContext.quoted;
   const { coin: fromCoin, network: fromNetwork } = step.from;
@@ -8554,6 +8555,9 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
     showError(errorEl, t("common.passwordRequired"));
     return;
   }
+  // The swap made just before is still on its way: how it ends will be written in a message.
+  if (successEl.querySelector("[data-on-its-way]")) moveToNotice(successEl);
+  successEl.classList.add("hidden");
 
   try {
     // Two steps: the intermediate crypto's balance recorded BEFORE sending, to
@@ -10224,7 +10228,6 @@ ledgerSendConfirmBtn.addEventListener(
     const errorEl = document.getElementById("ledger-send-error");
     const statusEl = document.getElementById("ledger-send-status");
     hideError(errorEl);
-    statusEl.textContent = "";
     const to = document.getElementById("ledger-send-to").value;
     const amount = document.getElementById("ledger-send-amount").value;
     if (!to.trim() || !amount.trim()) {
