@@ -5642,19 +5642,22 @@ function rememberRecentSend(coin, network, id, amount) {
 }
 
 // Sends for `network`/`address` still missing from `entries`, newest first. Listed
-// = same identifier; otherwise (TAO: the history designates a transaction by block
-// and position, not by its hash) each send newer than the oldest one expected,
-// with an unknown identifier, stands in for it, oldest to newest.
+// = same identifier. TAO's history designates a transaction by block and position, not
+// by its hash: there, each send newer than the oldest one expected stands in for one of
+// them, once, oldest to newest. Not on the other networks: a payment that failed, or an
+// earlier one, would hide the one just made.
+const taoStandIns = new Set();
+
 function recentSendsAwaiting(network, address, entries) {
   const now = Date.now();
   const ids = new Set(entries.map((tx) => normalizeTxId(tx.id)));
   const mine = recentSends.filter((send) => send.network === network && send.address === address && now - send.at < RECENT_SEND_MAX_AGE_MS);
-  const known = new Set(mine.map((send) => normalizeTxId(send.id)));
   let waiting = mine.filter((send) => !ids.has(normalizeTxId(send.id))).sort((a, b) => a.at - b.at);
-  if (waiting.length) {
+  if (waiting.length && network === "tao_mainnet") {
     const since = waiting[0].at / 1000 - 120;
-    const newer = entries.filter((tx) => tx.kind === "sent" && !known.has(normalizeTxId(tx.id)) && tx.timestamp_unix != null && tx.timestamp_unix >= since).length;
-    waiting = waiting.slice(newer);
+    const newer = entries.filter((tx) => tx.kind === "sent" && !taoStandIns.has(tx.id) && tx.timestamp_unix != null && tx.timestamp_unix >= since).slice(-waiting.length);
+    newer.forEach((tx) => taoStandIns.add(tx.id));
+    waiting = waiting.slice(newer.length);
   }
   for (let i = recentSends.length - 1; i >= 0; i--) {
     const send = recentSends[i];
@@ -5817,6 +5820,14 @@ async function renderHistory(coin, container, networkEl) {
     container.innerHTML = `<p class="muted">${t("wallet.historyAddressUnavailable")}</p>`;
     return;
   }
+  const { symbol, decimals, custom } = ASSET_BY_COIN[coin] ?? {};
+  // Sends of this session that `entries` does not list (yet), looked for again a little later.
+  const showWaiting = (entries) => {
+    const waiting = recentSendsAwaiting(network, address, entries);
+    // Amount as entered, never cut.
+    waiting.forEach((send) => container.appendChild(buildHistoryRow(recentSendEntry(send), symbol)));
+    if (waiting.length) recheckHistoryLater(container, () => renderHistory(coin, container, networkEl));
+  };
   try {
     // Tokens (Rust registry): a dedicated command; the UI only sends the token
     // identifier and the network (contract or mint read on the Rust side).
@@ -5829,22 +5840,17 @@ async function renderHistory(coin, container, networkEl) {
     // network's explorer.
     if (result.explorer_url) {
       container.replaceChildren(historyExplorerOnly(result.explorer_url, result.reason));
+      // Only a limit passes: with no source at all, they would stay "Pending" for an hour.
+      if (result.reason) showWaiting([]);
       return;
     }
     const entries = result.entries;
-    const waiting = recentSendsAwaiting(network, address, entries);
     container.innerHTML = "";
     // Said first: a list with transactions left out must not pass for complete.
     if (result.unreadable) container.append(mutedParagraph(t("wallet.historyUnreadable", { count: result.unreadable })));
-    if (entries.length === 0 && waiting.length === 0) {
-      if (!result.unreadable) container.append(mutedParagraph(t("wallet.historyEmpty")));
-      return;
-    }
-    // Amount of a pending send: as entered, never cut.
-    const { symbol, decimals } = ASSET_BY_COIN[coin] ?? {};
-    waiting.forEach((send) => container.appendChild(buildHistoryRow(recentSendEntry(send), symbol)));
+    showWaiting(entries);
     entries.forEach((tx) => container.appendChild(buildHistoryRow(tx, symbol, decimals)));
-    if (waiting.length) recheckHistoryLater(container, () => renderHistory(coin, container, networkEl));
+    if (!container.childElementCount) container.append(mutedParagraph(t("wallet.historyEmpty")));
   } catch (e) {
     if (!current()) return;
     // textContent, never innerHTML: the error message comes from Rust, which copies
@@ -5852,6 +5858,8 @@ async function renderHistory(coin, container, networkEl) {
     // slipped HTML into it (fake form, phishing link) straight into the wallet's
     // interface.
     container.replaceChildren(mutedParagraph(String(e)));
+    // A network added by the user may have no history at all.
+    if (!custom) showWaiting([]);
   }
 }
 
