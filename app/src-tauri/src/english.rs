@@ -193,6 +193,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("{} (base reconstruite ; refus initial : {})", "{} (database rebuilt; first refusal: {})"),
     ("compte Zcash protégé d'un autre portefeuille : suppression impossible ({})", "shielded Zcash account of another wallet: cannot delete it ({})"),
     ("synchronisation Zcash protégée : {}", "shielded Zcash sync: {}"),
+    ("envoi Zcash protégé impossible ({} transactions)", "shielded Zcash transfer impossible ({} transactions)"),
     ("envoi Zcash protégé impossible ({})", "shielded Zcash transfer impossible ({})"),
     ("transaction Zcash protégée introuvable après sa construction", "shielded Zcash transaction not found after it was built"),
     ("{}. Les {} ZEC encore dans l'ancien pool Orchard ne peuvent pas aller vers un compte FROST de ce portefeuille (règle ZIP 326)", "{}. The {} ZEC still in the old Orchard pool cannot go to a FROST account of this wallet (ZIP 326)"),

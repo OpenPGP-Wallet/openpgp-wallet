@@ -848,6 +848,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("Protection annulée (confirmation refusée).", "Shielding cancelled (confirmation declined)."),
     ("fonds protégés pas encore prêts (synchronisation en cours)", "shielded funds not ready yet (sync in progress)"),
     ("adresse Zcash Sapling seule (zs…) pas prise en charge — demandez une adresse u1… ou t1…", "Sapling-only Zcash address (zs…) not supported — ask for a u1… or t1… address"),
+    ("une adresse tex1… ne prend que des ZEC transparents : payez-la depuis la carte Zcash (au besoin, envoyez-y d'abord ces fonds, à votre adresse t1…)", "a tex1… address only takes transparent ZEC: pay it from the Zcash card (if needed, first send these funds there, to your own t1… address)"),
     ("adresse Zcash protégée invalide (u1… attendue)", "invalid shielded Zcash address (u1… expected)"),
     ("adresse Zcash protégée inconnue de ce portefeuille", "shielded Zcash address unknown to this wallet"),
     ("compte Zcash protégé introuvable", "shielded Zcash account not found"),
