@@ -72,7 +72,8 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   over the lock screen and still be used, with the password typed in it. Some windows stay on purpose: a message, a
   site's request, and those where closing could lose something (the passwords of a new backup kit, a USB drive being
   written, a FROST account, a payment that is leaving). As before, a new kit that is not saved yet is forgotten at the
-  lock: make another one.
+  lock: make another one. The lock also counts the time when the computer slept: moving the mouse as it woke up could
+  start the ten minutes again.
 - **XRP: a refused payment is no longer shown as sent.** When another payment had just taken the same number in the
   account, from the same wallet on a second computer for example, the node refused this one but still remembered it, and
   the wallet took that for "already received". It now looks in the validated ledgers for the payment that took that

@@ -3474,17 +3474,22 @@ const AUTO_LOCK_MS = 10 * 60 * 1000; // 10 minutes of inactivity
 let autoLockTimer = null;
 let lastActivityReset = 0;
 
+function autoLock() {
+  if (!views.dashboard.classList.contains("hidden")) lockWallet();
+}
+
 function resetAutoLockTimer() {
   // Throttle: "mousemove"/"scroll" can fire hundreds of times per second, and
   // recreating a setTimeout each time is pointless work for a 10-minute delay.
   // One-second precision is plenty and avoids that churn during any mouse movement.
   const now = Date.now();
-  if (now - lastActivityReset < 1000) return;
+  const idle = now - lastActivityReset;
+  if (idle >= 0 && idle < 1000) return;
+  // The time was over, and its timer had not run yet: the computer slept.
+  if (idle > AUTO_LOCK_MS) autoLock();
   lastActivityReset = now;
   if (autoLockTimer) clearTimeout(autoLockTimer);
-  autoLockTimer = setTimeout(() => {
-    if (!views.dashboard.classList.contains("hidden")) lockWallet();
-  }, AUTO_LOCK_MS);
+  autoLockTimer = setTimeout(autoLock, AUTO_LOCK_MS);
 }
 
 ["mousemove", "keydown", "mousedown", "scroll"].forEach((evt) => {
