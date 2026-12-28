@@ -2681,10 +2681,23 @@ function showNotice(message, action = null) {
 }
 
 // The outcome of a payment that can take minutes (a swap, a stake, a hardware wallet), whose
-// window can be closed meanwhile: a message then tells it. A payment believed lost would be
-// made again.
+// window can be closed meanwhile, then opened again for another one: a message then tells it. A
+// payment believed lost would be made again.
+//
+// Each opening has its own `lines` (identifiers) for the outcome: a payment still leaving keeps
+// the ones it had, which are no longer in the page.
+function openPaymentWindow(modal, ...lines) {
+  for (const id of lines) {
+    const line = document.getElementById(id);
+    line.replaceWith(line.cloneNode());
+  }
+  modal.classList.remove("hidden");
+}
+
+const outcomeIsSeen = (modal, el) => el.isConnected && !modal.classList.contains("hidden");
+
 function showPaymentDone(modal, el) {
-  if (!modal.classList.contains("hidden")) return;
+  if (outcomeIsSeen(modal, el)) return;
   // Its words only: the label of a link would read as one more sentence.
   const words = el.cloneNode(true);
   words.querySelectorAll("button").forEach((button) => button.remove());
@@ -2693,7 +2706,7 @@ function showPaymentDone(modal, el) {
 
 function showPaymentError(modal, el, message) {
   showError(el, message);
-  if (modal.classList.contains("hidden")) showNotice(friendlyError(message) ?? message);
+  if (!outcomeIsSeen(modal, el)) showNotice(friendlyError(message) ?? message);
 }
 
 noticeAcceptBtn.addEventListener("click", () => answerNotice?.(true));
@@ -7495,7 +7508,7 @@ async function openAdaStakeModal(card) {
   hideError(document.getElementById("ada-stake-error"));
   document.getElementById("ada-stake-success").classList.add("hidden");
   for (const id of ["ada-stake-withdraw", "ada-stake-stop"]) document.getElementById(id).classList.add("hidden");
-  adaStakeModal.classList.remove("hidden");
+  openPaymentWindow(adaStakeModal, "ada-stake-error", "ada-stake-success");
   const [status, pools] = await Promise.allSettled([invoke("cardano_stake_status", { profileIndex: context.profileIndex }), invoke("cardano_pools")]);
   if (adaStakeContext !== context) return;
   if (pools.status === "fulfilled") {
@@ -7690,7 +7703,7 @@ async function openSolStakeModal(card) {
   const select = document.getElementById("sol-stake-validator");
   select.replaceChildren();
   syncCustomSelect(select);
-  solStakeModal.classList.remove("hidden");
+  openPaymentWindow(solStakeModal, "sol-stake-error", "sol-stake-success");
   const [, validators] = await Promise.allSettled([loadSolStakeStatus(context), invoke("sol_validators")]);
   if (solStakeContext !== context) return;
   if (validators.status === "fulfilled") {
@@ -8369,7 +8382,7 @@ swapQuoteBtn.addEventListener("click", withBusyButton(swapQuoteBtn, async () => 
     document.getElementById("swap-success").classList.add("hidden");
 
     swapModal.classList.add("hidden");
-    swapPreviewModal.classList.remove("hidden");
+    openPaymentWindow(swapPreviewModal, "swap-preview-error", "swap-success");
   } catch (e) {
     showError(errorEl, String(e));
   }
@@ -9988,7 +10001,7 @@ async function openLedgerSend(account) {
   feeSelect.innerHTML = "";
   const isBtc = ledgerCoin(account.network) === "btc";
   feeBlock.classList.toggle("hidden", !isBtc);
-  document.getElementById("ledger-send-modal").classList.remove("hidden");
+  openPaymentWindow(document.getElementById("ledger-send-modal"), "ledger-send-error", "ledger-send-status");
   if (!isBtc) return;
   const loading = document.createElement("option");
   loading.value = "";
