@@ -2536,15 +2536,19 @@ document.querySelectorAll('input[type="password"]').forEach(enhancePasswordField
 // password, network calls for a send), so without visual feedback the app looks
 // frozen, and a double click can trigger two operations in parallel (e.g. two
 // overlapping sends).
+let actionsRunning = 0; // looked at before the page reloads (see `reloadAfterNetworkChange`)
+
 function withBusyButton(button, action) {
   return async (...args) => {
     if (button.disabled) return; // already running: ignore a second click
     const originalText = button.textContent;
     button.disabled = true;
     button.textContent = t("common.busy");
+    actionsRunning += 1;
     try {
       await action(...args);
     } finally {
+      actionsRunning -= 1;
       button.disabled = false;
       button.textContent = originalText;
     }
@@ -3546,6 +3550,8 @@ resetAutoLockTimer();
 // rebuilds the cards with the new list.
 function reloadAfterNetworkChange() {
   setTimeout(async () => {
+    // A payment still leaving, its outcome or a new kit still on screen would be lost with the page.
+    if (actionsRunning || document.querySelector(".modal-overlay:not(.hidden)")) return reloadAfterNetworkChange();
     await invoke("lock_session").catch((e) => console.error(e));
     location.reload();
   }, 1500);
