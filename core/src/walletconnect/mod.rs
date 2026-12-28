@@ -184,6 +184,12 @@ impl WalletConnect {
         self.dispatch(actions);
     }
 
+    /// Writes the connections again: a reset or a restore that stopped on the way may have
+    /// erased their file, while the wallet they belong to is still here.
+    pub fn save_again(&self) {
+        self.dispatch(vec![Action::Persist]);
+    }
+
     pub fn sessions(&self) -> Vec<SessionView> {
         self.inner
             .engine()
@@ -249,6 +255,7 @@ mod tests {
     }
 
     /// After a reset the app still runs and still saves: it writes no key of a site again.
+    /// After a reset that failed, whose file was already erased, it writes them all.
     #[test]
     fn no_key_is_saved_again_once_every_site_is_forgotten() {
         let dir = std::env::temp_dir().join(format!("pgp_wallet_wc_forget_{}", std::process::id()));
@@ -269,7 +276,11 @@ mod tests {
         client
             .pair(&format!("wc:{channel}@2?relay-protocol=irn&symKey={key}"))
             .unwrap();
-        assert!(saved().contains(&key));
+        let connected = saved();
+        assert!(connected.contains(&key));
+        std::fs::remove_file(dir.join(STATE_FILE)).unwrap();
+        client.save_again();
+        assert_eq!(saved(), connected);
         client.disconnect_all();
         assert!(!saved().contains(&key) && !saved().contains(&channel));
         assert_eq!(relay.try_iter().last(), Some(Action::Unsubscribe(channel)));

@@ -1555,6 +1555,15 @@ pub fn check_restore(
 /// deleted. The user must know that the new password is now the one that opens.
 pub const RESTORED_BUT_INCOMPLETE: &str = "le portefeuille est restauré et s'ouvre avec le nouveau mot de passe, mais un de ses fichiers n'a pas pu être mis à jour : recommencez la restauration";
 
+/// Whether this device now holds the restored wallet: only a file around its new vault can
+/// still be missing. After any other error, the wallet that was there still is.
+pub fn wallet_was_replaced<T>(restored: &Result<T>) -> bool {
+    match restored {
+        Ok(_) => true,
+        Err(e) => e.to_string() == RESTORED_BUT_INCOMPLETE,
+    }
+}
+
 /// Restores a wallet from 2 backup shares (any 2 of the 3) and recreates a local
 /// vault on THIS device with a new password. To use when the original device is
 /// lost.
@@ -1694,7 +1703,7 @@ fn remove_seed_bound_state(data_dir: &Path) -> Result<()> {
             "walletconnect.damaged",
         ] {
             remove_with_retry(&data_dir.join(file)).map_err(|_| {
-                anyhow::anyhow!("effacement de {file} impossible : le fichier est encore ouvert (autre programme ?) — rien n'a été supprimé, fermez l'app puis recommencez")
+                anyhow::anyhow!("effacement de {file} impossible : le fichier est encore ouvert (autre programme ?) — votre portefeuille est toujours là, fermez l'app puis recommencez")
             })?;
         }
         wallet_birthday::forget(data_dir);
@@ -13529,8 +13538,7 @@ mod tests {
                 .join(DEVICE_PASSWORD_VAULT_FILE)
                 .with_extension("bin.tmp");
             std::fs::create_dir(&obstacle).unwrap();
-            let error = restore().err().unwrap();
-            assert_ne!(error.to_string(), RESTORED_BUT_INCOMPLETE);
+            assert!(!wallet_was_replaced(&restore()));
             assert!(unlock_wallet(&dir, new_password).is_err());
             assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, old);
             assert_eq!(profile_indexes(&dir), [0, 3]);
@@ -13583,8 +13591,12 @@ mod tests {
         let certificate = dir.join(DEVICE_PUBKEY_FILE);
         std::fs::remove_file(&certificate).unwrap();
         std::fs::create_dir(&certificate).unwrap();
-        let error = restore().err().unwrap();
-        assert_eq!(error.to_string(), RESTORED_BUT_INCOMPLETE);
+        let incomplete = restore();
+        assert!(wallet_was_replaced(&incomplete));
+        assert_eq!(
+            incomplete.err().unwrap().to_string(),
+            RESTORED_BUT_INCOMPLETE
+        );
         assert_eq!(
             initial_addresses_for(&dir, new_password).evm,
             created.addresses.evm
@@ -13594,7 +13606,9 @@ mod tests {
         assert_eq!(profile_indexes(&dir), [0]);
 
         std::fs::remove_dir(&certificate).unwrap();
-        restore().expect("restauration");
+        let complete = restore();
+        assert!(wallet_was_replaced(&complete));
+        complete.expect("restauration");
         let pubkey = read_device_pubkey_armored(&dir).unwrap();
         let message = crate::messaging::encrypt_message(&[pubkey], "bonjour").unwrap();
         assert_eq!(

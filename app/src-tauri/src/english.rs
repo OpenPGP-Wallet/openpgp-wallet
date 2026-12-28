@@ -81,7 +81,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("clé privée de l'appareil introuvable (ni coffre OS, ni fichier){}", "device private key not found (neither in the OS credential store nor in a file){}"),
     ("secret de l'appareil introuvable (ni coffre OS, ni fichier){}", "device secret not found (neither in the OS credential store nor in a file){}"),
     (" (coffre OS : {})", " (OS credential store: {})"),
-    ("effacement de {} impossible : le fichier est encore ouvert (autre programme ?) — rien n'a été supprimé, fermez l'app puis recommencez", "cannot erase {}: the file is still open (another program?) — nothing was deleted, close the app and start again"),
+    ("effacement de {} impossible : le fichier est encore ouvert (autre programme ?) — votre portefeuille est toujours là, fermez l'app puis recommencez", "cannot erase {}: the file is still open (another program?) — your wallet is still there, close the app and start again"),
     ("horloge système invalide", "invalid system clock"),
     ("impossible d'archiver le dernier profil actif restant", "the last active profile cannot be archived"),
     ("impossible de supprimer le dernier profil actif restant", "the last active profile cannot be deleted"),

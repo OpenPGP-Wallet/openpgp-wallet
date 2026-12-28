@@ -3016,9 +3016,10 @@ async fn reset_wallet(app: tauri::AppHandle) -> Result<(), String> {
             ));
         }
         forget_session(&app);
-        api::reset_wallet(&dir).t_err()?;
-        forget_wallet_connections(&app);
-        Ok(())
+        let erased = api::reset_wallet(&dir);
+        // Stopped by a file held by another program, the wallet may still be here.
+        settle_wallet_connections(&app, erased.is_err() && api::device_vault_exists(&dir));
+        erased.t_err()
     })
     .await
 }
@@ -3812,16 +3813,16 @@ fn restore_wallet_from_usb_blocking(
             "Restauration annulée (confirmation refusée).",
         ));
     }
-    // The old wallet's keys and connections are forgotten before its state is erased, and
-    // whatever comes next: a restore can fail after the wallet has been replaced.
-    forget_wallet_connections(&app);
-    let addresses = api::restore_wallet(
+    // See `restore_wallet_blocking`.
+    forget_session(&app);
+    let restored = api::restore_wallet(
         &dir,
         &new_password,
         (&first.0, &first.1, &first.2),
         (&second.0, &second.1, &second.2),
-    )
-    .t_err()?;
+    );
+    settle_wallet_connections(&app, !api::wallet_was_replaced(&restored));
+    let addresses = restored.t_err()?;
     state.0.lock().unwrap_or_else(|p| p.into_inner()).clear();
     remember_addresses(&app, 0, &addresses);
     Ok(addresses.into())
@@ -3977,20 +3978,32 @@ fn restore_wallet_blocking(
 
     // A restore still only recreates a single default profile (see
     // `api::restore_wallet`): any extra profile labels created on the old device are
-    // not part of the Shamir backup. The old wallet's keys and connections are forgotten
-    // before its state is erased, and whatever comes next: a restore can fail after the
-    // wallet has been replaced.
-    forget_wallet_connections(&app);
-    let addresses = api::restore_wallet(
+    // not part of the Shamir backup. The old wallet's keys are forgotten before its state is
+    // erased, and its connections once it has been replaced, which can also be the case when
+    // the restore ends with an error.
+    forget_session(&app);
+    let restored = api::restore_wallet(
         &dir,
         &new_password,
         (&share1, &priv1, &passphrase1),
         (&share2, &priv2, &passphrase2),
-    )
-    .t_err()?;
+    );
+    settle_wallet_connections(&app, !api::wallet_was_replaced(&restored));
+    let addresses = restored.t_err()?;
     restore_files_clear(app.clone());
     remember_addresses(&app, 0, &addresses);
     Ok(addresses.into())
+}
+
+/// After a reset or a restore, finished or stopped on the way: the connections to dApps go
+/// with the wallet they were made with. If it is still here (`wallet_stays`), they are only
+/// written again, since their file may already be erased.
+fn settle_wallet_connections(app: &tauri::AppHandle, wallet_stays: bool) {
+    if !wallet_stays {
+        forget_wallet_connections(app);
+    } else if let Ok(client) = wc_client(app) {
+        client.save_again();
+    }
 }
 
 /// Reset/restore: the connected dApps were connected to the OLD wallet, so they are
@@ -14202,16 +14215,42 @@ mod tests {
         assert_eq!(told.unwrap_err(), failed().unwrap_err());
     }
 
+    /// The code of a function of this file.
+    fn code_of(name: &str) -> &'static str {
+        let (_, code) = include_str!("lib.rs").split_once(name).unwrap();
+        code.split_once("\n}").unwrap().0
+    }
+
     /// The request of a site that is on screen when the wallet locks itself can still be
     /// signed, with the password. Another wallet never gets it.
     #[test]
     fn the_lock_keeps_the_request_of_a_site() {
-        let code_of = |name: &str| {
-            let (_, code) = include_str!("lib.rs").split_once(name).unwrap();
-            code.split_once("\n}").unwrap().0
-        };
         assert!(!code_of("\nfn forget_session(").contains("WcState"));
         assert!(code_of("\nfn forget_wallet_connections(").contains(".prepared"));
+    }
+
+    /// The sites are only disconnected once the outcome of a reset or of a restore is known:
+    /// one that fails can leave the wallet, and its sites, where they were.
+    #[test]
+    fn the_sites_stay_with_the_wallet_they_know() {
+        for (command, change) in [
+            ("\nasync fn reset_wallet(", "api::reset_wallet("),
+            (
+                "\nfn restore_wallet_from_usb_blocking(",
+                "api::restore_wallet(",
+            ),
+            ("\nfn restore_wallet_blocking(", "api::restore_wallet("),
+        ] {
+            let (before, after) = code_of(command).split_once(change).unwrap();
+            assert!(before.contains("forget_session(&app);"), "{command}");
+            assert!(!before.contains("_connections("), "{command}");
+            let (at_once, _) = after.split_once("t_err()").unwrap();
+            assert!(at_once.contains("settle_wallet_connections(&app, "));
+        }
+        let (_, gone) = code_of("\nfn settle_wallet_connections(")
+            .split_once("if !wallet_stays {")
+            .unwrap();
+        assert!(gone.trim_start().starts_with("forget_wallet_connections("));
     }
 
     /// The browser's own dialogs never open in the app: the dialog plugin replaces them with
