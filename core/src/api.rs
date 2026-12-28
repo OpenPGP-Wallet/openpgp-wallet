@@ -1698,6 +1698,9 @@ fn remove_seed_bound_state(data_dir: &Path) -> Result<()> {
             "monero_wallet.json",
             "monero_wallet.tmp",
             "monero_wallet.damaged",
+            // The next wallet can be older: with this date, its shielded ZEC and its Monero
+            // would only be looked for from there.
+            wallet_birthday::FILE,
             "sent_recipients.json",
             "sent_recipients.json.tmp",
             "sent_recipients.damaged",
@@ -1705,12 +1708,17 @@ fn remove_seed_bound_state(data_dir: &Path) -> Result<()> {
             "walletconnect.json.tmp",
             "walletconnect.damaged",
         ] {
-            remove_with_retry(&data_dir.join(file)).map_err(|_| {
-                anyhow::anyhow!("effacement de {file} impossible : le fichier est encore ouvert (autre programme ?) — votre portefeuille est toujours là, fermez l'app puis recommencez")
-            })?;
+            erase(data_dir, file)?;
         }
-        wallet_birthday::forget(data_dir);
         Ok(())
+    })
+}
+
+/// Deletes a file that goes with the wallet. One that stays is an error, never ignored:
+/// the wallet is still there.
+fn erase(data_dir: &Path, file: &str) -> Result<()> {
+    remove_with_retry(&data_dir.join(file)).map_err(|_| {
+        anyhow::anyhow!("effacement de {file} impossible : le fichier est encore ouvert (autre programme ?) — votre portefeuille est toujours là, fermez l'app puis recommencez")
     })
 }
 
@@ -4570,7 +4578,7 @@ pub fn send_xmr(data_dir: &Path, device_password: &str, plan: monero::SendPlan) 
 /// the app's fixed birthday, for funds older than the wallet's creation on this
 /// device (a wallet imported some other way).
 pub fn rescan_private_funds(data_dir: &Path) -> Result<()> {
-    wallet_birthday::forget(data_dir);
+    erase(data_dir, wallet_birthday::FILE)?;
     monero::rescan_from_birthday(data_dir)?;
     zcash_shielded::request_rescan(data_dir)
 }
@@ -9998,6 +10006,7 @@ mod tests {
             "monero_wallet.json",
             "monero_wallet.tmp",
             "monero_wallet.damaged",
+            wallet_birthday::FILE,
             "sent_recipients.json",
             "sent_recipients.json.tmp",
             "sent_recipients.damaged",
@@ -10020,6 +10029,48 @@ mod tests {
             files.iter().all(|f| !dir.join(f).exists()),
             "restauration (même nettoyage)"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The creation date of the wallet that was there never stays with a restored one, which
+    /// can be older: its shielded ZEC and its Monero would only be looked for from that date.
+    /// A rescan from the beginning needs it gone as well.
+    #[test]
+    fn a_creation_date_that_cannot_be_erased_stops_a_restore_and_a_rescan() {
+        let source = fresh_dir("creation_date_source");
+        let created = create_wallet(&source, TEST_PASSWORD).unwrap();
+        let [b1, b2, _] = &created.backups[..] else {
+            panic!("3 parts attendues")
+        };
+        let dir = fresh_dir("creation_date_target");
+        let old = create_wallet(&dir, TEST_PASSWORD).unwrap().addresses.evm;
+        let restore = || {
+            restore_wallet_with(
+                &dir,
+                "un autre mot de passe, bien assez long aussi",
+                (&b1.encrypted_share, &b1.privkey_armored, &b1.passphrase),
+                (&b2.encrypted_share, &b2.privkey_armored, &b2.passphrase),
+                &FakeSealer { fail_enroll: false },
+            )
+            .map(|_| ())
+        };
+        // A folder in its place cannot be erased as a file.
+        let date = dir.join(wallet_birthday::FILE);
+        std::fs::remove_file(&date).unwrap();
+        std::fs::create_dir(&date).unwrap();
+        for refused in [restore(), rescan_private_funds(&dir)] {
+            let message = refused.expect_err("refus attendu").to_string();
+            assert!(message.contains(wallet_birthday::FILE), "{message}");
+        }
+        assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, old);
+        std::fs::remove_dir(&date).unwrap();
+        wallet_birthday::record_created(&dir).unwrap();
+        rescan_private_funds(&dir).expect("nouveau scan");
+        assert!(!date.exists());
+        wallet_birthday::record_created(&dir).unwrap();
+        restore().expect("restauration");
+        assert!(!date.exists());
+        let _ = std::fs::remove_dir_all(&source);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -11287,8 +11287,9 @@ fn xmr_node(app: tauri::AppHandle) -> Result<Option<String>, String> {
 /// the app's fixed birthday (funds older than the wallet's creation on this
 /// device).
 #[tauri::command]
-fn rescan_private_funds(app: tauri::AppHandle) -> Result<(), String> {
-    api::rescan_private_funds(&data_dir(&app)?).t_err()?;
+async fn rescan_private_funds(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    run_blocking(move || api::rescan_private_funds(&dir).t_err()).await?;
     XMR_SYNC_KICK.store(true, Ordering::SeqCst);
     Ok(())
 }
