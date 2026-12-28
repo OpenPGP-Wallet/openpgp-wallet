@@ -689,14 +689,17 @@ pub fn history(net: &Network, address: &str, limit: usize) -> Result<Vec<history
         "account_tx",
         json!({ "account": address.trim(), "limit": limit.clamp(1, 50), "ledger_index_min": -1, "ledger_index_max": -1 }),
     )?;
-    if result["error"].as_str() == Some("actNotFound") {
-        return Ok(Vec::new());
+    // Any other error is one, never an empty list: after an uncertain payment, the user looks
+    // for it there.
+    match result["error"].as_str() {
+        Some("actNotFound") => return Ok(Vec::new()),
+        Some(error) => bail!("nœud XRP : réponse {error}"),
+        None => {}
     }
     let mut entries = Vec::new();
     for item in result["transactions"]
         .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+        .context("réponse du nœud XRP illisible")?
     {
         let tx = &item["tx"];
         if tx["TransactionType"].as_str() != Some("Payment") {
@@ -843,6 +846,7 @@ mod tests {
     fn a_payment_that_fails_for_now_is_not_refused() {
         for (accepted, uncertain) in [
             (json!(true), false),
+            (json!(false), false),
             (Value::Null, false),
             (json!(true), true),
         ] {
@@ -864,6 +868,30 @@ mod tests {
                  renvoyer (identifiant AB)"
             );
         }
+    }
+
+    /// Only an account never activated has an empty history; the other errors are shown.
+    #[test]
+    fn a_refused_history_is_not_an_empty_one() {
+        use crate::btc_rpc::tests::local_server;
+        let read = |body| {
+            let nodes: &'static [&'static str] =
+                Box::leak(Box::new([local_server("200 OK", body).0]));
+            history(&Network { nodes }, "rHsMGQEkVNJmpGWs8XUBoTBiAAbwxZN5v3", 10)
+                .map(|entries| entries.len())
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(read(r#"{"result":{"error":"actNotFound"}}"#), Ok(0));
+        assert_eq!(read(r#"{"result":{"transactions":[]}}"#), Ok(0));
+        // Real answer to a range that the node does not have (2026-12-28).
+        assert_eq!(
+            read(r#"{"result":{"error":"lgrIdxsInvalid","error_code":57,"status":"error"}}"#),
+            Err("nœud XRP : réponse lgrIdxsInvalid".into())
+        );
+        assert_eq!(
+            read(r#"{"result":{"status":"success"}}"#),
+            Err("réponse du nœud XRP illisible".into())
+        );
     }
 
     /// Nodes give no delivered amount for a payment that failed: its sender paid the fee, and
@@ -892,10 +920,12 @@ mod tests {
             payment('F', ME, OTHER, token.clone(), json!({
                 "TransactionResult": "tesSUCCESS", "delivered_amount": token
             })),
-            // A success whose amount the node does not know (payments before 2014).
+            // A success whose amount the node does not know (payments before 2014), or does
+            // not say.
             payment('1', ME, OTHER, json!("5000000"), json!({
                 "TransactionResult": "tesSUCCESS", "delivered_amount": "unavailable"
             })),
+            payment('2', ME, OTHER, json!("5000000"), json!({ "TransactionResult": "tesSUCCESS" })),
         ]}});
         let nodes: &'static [&'static str] = Box::leak(Box::new([local_server(
             "200 OK",
@@ -1262,10 +1292,9 @@ mod tests {
             net.validated_ledger,
             current_fees(&MAINNET).unwrap()
         );
-        println!(
-            "{} paiements récents",
-            history(&MAINNET, rich, 10).unwrap().len()
-        );
+        let recent = history(&MAINNET, rich, 10).unwrap().len();
+        println!("{recent} paiements récents");
+        assert!(recent > 0);
         let key = SigningKey::from_slice(&[0x5a; 32]).unwrap();
         let account = account_id(&key);
         let payment = Payment {
@@ -1339,6 +1368,7 @@ mod tests {
             "{plan:?}"
         );
         let fresh = encode_address(&account);
+        assert!(history(&MAINNET, &fresh, 5).unwrap().is_empty());
         let error = plan_xrp(&MAINNET, funded, &fresh, 999_999, None)
             .unwrap_err()
             .to_string();

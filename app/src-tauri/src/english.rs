@@ -538,6 +538,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("transaction refusée par {} : {}", "transaction refused by {}: {}"),
     ("transaction Stellar refusée : {}", "Stellar transaction refused: {}"),
     ("transaction Tron refusée : {}", "Tron transaction refused: {}"),
+    ("index NEAR : réponse {}", "NEAR index: response {}"),
     ("nœud Tron : {}", "Tron node: {}"),
     ("nœud Tron : réponse {}", "Tron node: response {}"),
     ("transaction XRP refusée : {}", "XRP transaction refused: {}"),

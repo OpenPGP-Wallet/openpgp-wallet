@@ -216,9 +216,16 @@ enum Source {
 
 impl Spec {
     /// History read from NodeReal or Alchemy (shared free tiers, see `nodereal` and
-    /// `alchemy`).
+    /// `alchemy`), or from TronGrid, which limits the requests made without a key.
     fn uses_shared_quota(&self) -> bool {
-        matches!(self.source, Source::Evm(net) | Source::Erc20(net, _) if matches!(net.history, Some(wallet_flow::EvmHistory::NodeReal | wallet_flow::EvmHistory::Alchemy)))
+        match self.source {
+            Source::Evm(net) | Source::Erc20(net, _) => matches!(
+                net.history,
+                Some(wallet_flow::EvmHistory::NodeReal | wallet_flow::EvmHistory::Alchemy)
+            ),
+            Source::Tron | Source::Trc20(_) => true,
+            _ => false,
+        }
     }
 
     /// A history source exists for this holding (see `EvmNetwork::history`).
@@ -611,7 +618,7 @@ fn fetch_first(spec: &Spec, address: &str) -> Result<HoldingData> {
     data.balance = balance?;
     match first {
         Ok(page) => data.absorb(page, price_history::unix_now()),
-        // NodeReal or Alchemy temporarily unavailable (free-tier limit reached…), or
+        // NodeReal, Alchemy or TronGrid temporarily unavailable (limit reached…), or
         // Blockscout history unavailable (public site behind the bot check with no
         // official API key, which is the case for Arbitrum, Base and Polygon since
         // 2026-10-10, or daily credits used up): the balance is counted as constant rather

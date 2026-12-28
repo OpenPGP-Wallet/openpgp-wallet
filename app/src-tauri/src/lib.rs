@@ -4477,7 +4477,8 @@ struct HistoryDto {
     /// explorer, to open instead (`entries` empty).
     explorer_url: Option<String>,
     /// Why, if known: "limited" (free-tier limit reached: NodeReal for BNB Chain,
-    /// Alchemy for Base and Polygon, Blockscout's official API for Arbitrum).
+    /// Alchemy for Base and Polygon, Blockscout's official API for Ethereum and Arbitrum,
+    /// TronGrid for TRON, Taostats for Bittensor).
     reason: Option<&'static str>,
     /// Transactions of the address this version of the app cannot read (Zcash, after a
     /// network upgrade newer than the app): said above the list, which is not complete.
@@ -4490,6 +4491,22 @@ impl HistoryDto {
             entries: entries?,
             ..Self::default()
         })
+    }
+
+    /// Or, if the source answers `limited` (its limit is reached), the explorer's page.
+    fn read_unless(
+        limited: &str,
+        explorer_url: String,
+        entries: Result<Vec<TxEntryDto>, String>,
+    ) -> Result<Self, String> {
+        match entries {
+            Err(e) if e == translate_error(limited) => Ok(Self {
+                explorer_url: Some(explorer_url),
+                reason: Some("limited"),
+                ..Self::default()
+            }),
+            entries => Self::read(entries),
+        }
     }
 
     /// EVM history: with no usable source (BNB Chain without a NodeReal key in this
@@ -4617,12 +4634,16 @@ async fn get_tx_history(
             8,
             |id| format!("https://blockchair.com/dogecoin/transaction/{id}"),
         )),
-        "tron_mainnet" => HistoryDto::read(history_dtos(
-            || openpgp_wallet_core::tron::history(&address, HISTORY_LIMIT as usize),
-            Some(price_history::Asset::Pair("TRXUSDT")),
-            6,
-            |id| format!("https://tronscan.org/#/transaction/{id}"),
-        )),
+        "tron_mainnet" => HistoryDto::read_unless(
+            openpgp_wallet_core::tron::HISTORY_LIMITED,
+            openpgp_wallet_core::tron::explorer_address_url(&address),
+            history_dtos(
+                || openpgp_wallet_core::tron::history(&address, HISTORY_LIMIT as usize),
+                Some(price_history::Asset::Pair("TRXUSDT")),
+                6,
+                |id| format!("https://tronscan.org/#/transaction/{id}"),
+            ),
+        ),
         "xrp_mainnet" => HistoryDto::read(history_dtos(
             || {
                 openpgp_wallet_core::xrp::history(
@@ -4698,21 +4719,16 @@ async fn get_tx_history(
                     ..HistoryDto::default()
                 });
             }
-            match history_dtos(
-                || openpgp_wallet_core::bittensor::history(&address, HISTORY_LIMIT as usize),
-                Some(price_history::Asset::Pair("TAOUSDT")),
-                9,
-                openpgp_wallet_core::bittensor::explorer_tx_url,
-            ) {
-                Err(e) if e == translate_error(openpgp_wallet_core::bittensor::HISTORY_LIMITED) => {
-                    Ok(HistoryDto {
-                        explorer_url: Some(explorer),
-                        reason: Some("limited"),
-                        ..HistoryDto::default()
-                    })
-                }
-                entries => HistoryDto::read(entries),
-            }
+            HistoryDto::read_unless(
+                openpgp_wallet_core::bittensor::HISTORY_LIMITED,
+                explorer,
+                history_dtos(
+                    || openpgp_wallet_core::bittensor::history(&address, HISTORY_LIMIT as usize),
+                    Some(price_history::Asset::Pair("TAOUSDT")),
+                    9,
+                    openpgp_wallet_core::bittensor::explorer_tx_url,
+                ),
+            )
         }
         "sol_devnet" | "sol_mainnet" => {
             let net = sol_network(&network)?;
@@ -4767,8 +4783,10 @@ async fn get_token_tx_history(
                     },
                 )
             }
-            openpgp_wallet_core::tokens::TokenKind::Trc20 { contract } => {
-                HistoryDto::read(history_dtos(
+            openpgp_wallet_core::tokens::TokenKind::Trc20 { contract } => HistoryDto::read_unless(
+                openpgp_wallet_core::tron::HISTORY_LIMITED,
+                openpgp_wallet_core::tron::explorer_address_url(&address),
+                history_dtos(
                     || {
                         openpgp_wallet_core::tron::trc20_history(
                             &address,
@@ -4779,8 +4797,8 @@ async fn get_token_tx_history(
                     asset,
                     decimals,
                     |id| format!("https://tronscan.org/#/transaction/{id}"),
-                ))
-            }
+                ),
+            ),
             // xStocks included: Token-2022 associated account, amounts in displayed units.
             openpgp_wallet_core::tokens::TokenKind::Spl { .. }
             | openpgp_wallet_core::tokens::TokenKind::Spl2022 { .. } => {

@@ -23,13 +23,19 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use k256::ecdsa::SigningKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Public nodes of the `/wallet` API, in order: PublicNode, then TronGrid (without
 /// a key: 3 requests per second, suspended for 5 s beyond that, read on
 /// 2026-10-04). The history (`/v1`) only exists at TronGrid.
 const NODES: [&str; 2] = ["https://tron-rpc.publicnode.com", "https://api.trongrid.io"];
 const TRONGRID: &str = "https://api.trongrid.io";
+/// Read on 2026-12-28: six history requests in a row are answered one second apart; at two per
+/// second, the third is refused (429), and so are all those of the next five seconds.
+static TRONGRID_TURNS: Turns = Turns::new(Duration::from_millis(1200), Duration::from_secs(6));
+/// TronGrid still refuses after that wait.
+pub const HISTORY_LIMITED: &str = crate::blockscout::BLOCKSCOUT_LIMITED;
 pub const DECIMALS: u8 = 6;
 const ADDRESS_PREFIX: u8 = 0x41;
 /// Activating a non-existent account with a transfer: 1 TRX
@@ -621,28 +627,84 @@ pub fn send_trc20(
     broadcast(&sign(&raw, key)?)
 }
 
+pub fn explorer_address_url(address: &str) -> String {
+    format!("https://tronscan.org/#/address/{}", address.trim())
+}
+
+/// Turns of the requests to a service that limits them: TRX and USDT are read at the same
+/// time, for the activity and for the chart.
+struct Turns {
+    next: Mutex<Option<Instant>>,
+    /// Least time between two requests.
+    spacing: Duration,
+    /// Wait after a refusal.
+    pause: Duration,
+}
+
+impl Turns {
+    const fn new(spacing: Duration, pause: Duration) -> Self {
+        Self {
+            next: Mutex::new(None),
+            spacing,
+            pause,
+        }
+    }
+
+    /// Waits for the next free turn, at least `after` from now.
+    fn wait(&self, after: Duration) {
+        let now = Instant::now();
+        let turn = {
+            let mut next = self.next.lock().unwrap_or_else(|p| p.into_inner());
+            let turn = next.map_or(now, |next| next.max(now)).max(now + after);
+            *next = Some(turn + self.spacing);
+            turn
+        };
+        std::thread::sleep(turn - now);
+    }
+}
+
+/// Transactions listed by TronGrid, asked once more if it has just had too many requests. A
+/// refusal is an error, never an empty list: after an uncertain payment, the user looks for
+/// it there.
+fn listed(turns: &Turns, base: &str, path: &str) -> Result<Vec<Value>> {
+    let ask = |after| {
+        turns.wait(after);
+        client()
+            .get(format!("{base}{path}"))
+            .send()
+            .context("nœud Tron injoignable")
+    };
+    let mut response = ask(Duration::ZERO)?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        response = ask(turns.pause)?;
+    }
+    let status = response.status();
+    ensure!(
+        status != reqwest::StatusCode::TOO_MANY_REQUESTS,
+        HISTORY_LIMITED
+    );
+    ensure!(status.is_success(), "nœud Tron : réponse {status}");
+    let mut reply: Value = response
+        .json_limited()
+        .context("réponse du nœud Tron illisible")?;
+    match reply.get_mut("data").map(Value::take) {
+        Some(Value::Array(list)) => Ok(list),
+        _ => bail!("réponse du nœud Tron illisible"),
+    }
+}
+
 /// Transfers of a TRC-20 token for the address, newest first.
 pub fn trc20_history(address: &str, contract: &str, limit: usize) -> Result<Vec<history::TxEntry>> {
     parse_address(address)?;
     parse_address(contract)?;
-    let url = format!(
-        "{TRONGRID}/v1/accounts/{}/transactions/trc20?limit={}&contract_address={}",
+    let path = format!(
+        "/v1/accounts/{}/transactions/trc20?limit={}&contract_address={}",
         address.trim(),
         limit.clamp(1, 50),
         contract.trim()
     );
-    let reply: Value = client()
-        .get(url)
-        .send()
-        .context("nœud Tron injoignable")?
-        .json_limited()
-        .context("réponse du nœud Tron illisible")?;
     let mut entries = Vec::new();
-    for tx in reply["data"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-    {
+    for tx in &listed(&TRONGRID_TURNS, TRONGRID, &path)? {
         let (Some(id), Some(value)) = (
             tx["transaction_id"].as_str(),
             tx["value"].as_str().and_then(|v| v.parse::<i128>().ok()),
@@ -791,23 +853,13 @@ fn hex_address(text: &str) -> Option<String> {
 /// TRX transfers of the address, newest first.
 pub fn history(address: &str, limit: usize) -> Result<Vec<history::TxEntry>> {
     parse_address(address)?;
-    let url = format!(
-        "{TRONGRID}/v1/accounts/{}/transactions?limit={}",
+    let path = format!(
+        "/v1/accounts/{}/transactions?limit={}",
         address.trim(),
         limit.clamp(1, 50)
     );
-    let reply: Value = client()
-        .get(url)
-        .send()
-        .context("nœud Tron injoignable")?
-        .json_limited()
-        .context("réponse du nœud Tron illisible")?;
     let mut entries = Vec::new();
-    for tx in reply["data"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-    {
+    for tx in &listed(&TRONGRID_TURNS, TRONGRID, &path)? {
         let contract = &tx["raw_data"]["contract"][0];
         if contract["type"].as_str() != Some("TransferContract") {
             continue;
@@ -897,6 +949,73 @@ mod tests {
             assert!(
                 error.contains("balance is not sufficient"),
                 "{busy:?}: {error}"
+            );
+        }
+    }
+
+    /// Requests made at the same time go one after the other, and wait after a refusal.
+    #[test]
+    fn requests_take_turns() {
+        const SPACING: Duration = Duration::from_millis(60);
+        let turns = Turns::new(SPACING, SPACING * 4);
+        let started = Instant::now();
+        let mut at: Vec<Duration> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..3)
+                .map(|_| {
+                    scope.spawn(|| {
+                        turns.wait(Duration::ZERO);
+                        started.elapsed()
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        at.sort();
+        assert!(at[0] < SPACING, "the first one does not wait: {at:?}");
+        assert!(at[1] >= SPACING && at[2] >= SPACING * 2, "{at:?}");
+        let refused = Instant::now();
+        turns.wait(turns.pause);
+        assert!(refused.elapsed() >= turns.pause);
+        turns.wait(Duration::ZERO);
+        assert!(refused.elapsed() >= turns.pause + SPACING);
+    }
+
+    /// The answers of TronGrid, those seen on 2026-12-28: a list (empty for an address never
+    /// used), or a refusal when it is asked too fast.
+    #[test]
+    fn a_refused_history_is_not_an_empty_one() {
+        use crate::btc_rpc::tests::{local_answers, local_server};
+        use std::sync::atomic::Ordering;
+        const LIMITED: &str = r#"{"Error":"request credit rate exceeded the allowed_credit(300 credits/s), and the query server is suspended for 5 s."}"#;
+        const ONE: &str = r#"{"data":[{}],"success":true}"#;
+        let read = |(base, hits): (&str, std::sync::Arc<std::sync::atomic::AtomicUsize>)| {
+            let turns = Turns::new(Duration::ZERO, Duration::ZERO);
+            let list = listed(&turns, base, "/v1/accounts/T/transactions")
+                .map(|list| list.len())
+                .map_err(|e| e.to_string());
+            (list, hits.load(Ordering::SeqCst))
+        };
+        let ask = |status, body| read(local_server(status, body));
+        assert_eq!(ask("200 OK", r#"{"data":[],"success":true}"#), (Ok(0), 1));
+        assert_eq!(ask("200 OK", ONE), (Ok(1), 1));
+        let limited = ("429 Too Many Requests", LIMITED);
+        assert_eq!(
+            read(local_answers(vec![limited, ("200 OK", ONE)])),
+            (Ok(1), 2)
+        );
+        assert_eq!(
+            ask(limited.0, limited.1),
+            (Err(HISTORY_LIMITED.to_string()), 2)
+        );
+        assert_eq!(
+            ask("503 Service Unavailable", "{}"),
+            (Err("nœud Tron : réponse 503 Service Unavailable".into()), 1)
+        );
+        for unreadable in [LIMITED, r#"{"success":false}"#, "[]", "<html>"] {
+            assert_eq!(
+                ask("200 OK", unreadable),
+                (Err("réponse du nœud Tron illisible".into()), 1),
+                "{unreadable}"
             );
         }
     }
@@ -1145,5 +1264,42 @@ mod tests {
         assert!(!account_exists(&encode_address(&address_of(&key))).unwrap());
         let entries = history(owner, 10).unwrap();
         println!("{} virements TRX récents", entries.len());
+    }
+
+    /// Real network: four lists asked at the same moment, as the Activity panel and the
+    /// value chart do. Without the turns, the service refuses the third. An address never
+    /// used has empty lists, not an error.
+    /// `cargo test -- --ignored real_tron_lists --nocapture`
+    #[test]
+    #[ignore]
+    fn real_tron_lists_asked_at_once() {
+        let owner = "TNXoiAJ3dct8Fjg4M9fkLFh9S2v9TXc32G";
+        let usdt = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
+        let start = Instant::now();
+        let lists = std::thread::scope(|scope| {
+            let asked: Vec<_> = (0..4)
+                .map(|index| {
+                    scope.spawn(move || {
+                        let found = if index % 2 == 0 {
+                            history(owner, 5).map(|list| list.len())
+                        } else {
+                            trc20_history(owner, usdt, 5).map(|list| list.len())
+                        };
+                        (index, start.elapsed(), found)
+                    })
+                })
+                .collect();
+            asked
+                .into_iter()
+                .map(|list| list.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for (index, after, found) in lists {
+            println!("liste {index} après {after:?} : {found:?}");
+            assert!(found.unwrap() > 0);
+        }
+        let unused = encode_address(&address_of(&SigningKey::from_slice(&[0x5a; 32]).unwrap()));
+        assert!(history(&unused, 5).unwrap().is_empty());
+        assert!(trc20_history(&unused, usdt, 5).unwrap().is_empty());
     }
 }

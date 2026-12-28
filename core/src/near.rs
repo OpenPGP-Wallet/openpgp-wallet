@@ -568,21 +568,36 @@ fn compact(value: &Value) -> String {
 
 // --- History -------------------------------------------------------------------------------
 
+/// The `field` list of an answer of the transaction index. A refusal is an error, never an
+/// empty list: after an uncertain payment, the user looks for it there.
+fn indexed(net: &Network, path: &str, body: Value, field: &str) -> Result<Vec<Value>> {
+    let response = client()
+        .post(format!("{}{path}", net.tx_index))
+        .json(&body)
+        .send()
+        .context("index NEAR injoignable")?;
+    let status = response.status();
+    ensure!(status.is_success(), "index NEAR : réponse {status}");
+    let mut reply: Value = response
+        .json_limited()
+        .context("réponse de l'index NEAR illisible")?;
+    match reply.get_mut(field).map(Value::take) {
+        Some(Value::Array(list)) => Ok(list),
+        _ => bail!("réponse de l'index NEAR illisible"),
+    }
+}
+
 /// NEAR transfers of the address (sent and received, including from a contract,
 /// excluding gas refunds), most recent first.
 pub fn history(net: &Network, account: &str, limit: usize) -> Result<Vec<history::TxEntry>> {
     let account = parse_account(account)?;
-    let list: Value = client()
-        .post(format!("{}/v0/account", net.tx_index))
-        .json(&json!({ "account_id": account }))
-        .send()
-        .context("index NEAR injoignable")?
-        .json_limited()
-        .context("réponse de l'index NEAR illisible")?;
-    let mut txs: Vec<(u64, String)> = list["account_txs"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+    let list = indexed(
+        net,
+        "/v0/account",
+        json!({ "account_id": account }),
+        "account_txs",
+    )?;
+    let mut txs: Vec<(u64, String)> = list
         .iter()
         .filter_map(|t| {
             Some((
@@ -597,18 +612,8 @@ pub fn history(net: &Network, account: &str, limit: usize) -> Result<Vec<history
     let mut entries = Vec::new();
     for chunk in txs.chunks(20) {
         let hashes: Vec<&str> = chunk.iter().map(|t| t.1.as_str()).collect();
-        let details: Value = client()
-            .post(format!("{}/v0/transactions", net.tx_index))
-            .json(&json!({ "tx_hashes": hashes }))
-            .send()
-            .context("index NEAR injoignable")?
-            .json_limited()
-            .context("réponse de l'index NEAR illisible")?;
-        for tx in details["transactions"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
+        let body = json!({ "tx_hashes": hashes });
+        for tx in &indexed(net, "/v0/transactions", body, "transactions")? {
             if let Some(entry) = history_entry(tx, &account) {
                 entries.push(entry);
             }
@@ -796,6 +801,39 @@ mod tests {
         ] {
             let error = send(first, refusal);
             assert!(error.starts_with("transaction NEAR refusée"), "{error}");
+        }
+    }
+
+    /// The index refuses to answer, or says something else: an error, not "no transaction".
+    #[test]
+    fn a_refused_history_is_not_an_empty_one() {
+        use crate::btc_rpc::tests::local_server;
+        let read = |status, body| {
+            let net = Network {
+                rpc: ["", ""],
+                tx_index: local_server(status, body).0,
+            };
+            history(&net, "alice.near", 10)
+                .map(|entries| entries.len())
+                .map_err(|e| e.to_string())
+        };
+        // Real answer for an account never used (2026-12-28).
+        assert_eq!(read("200 OK", r#"{"account_txs":[],"txs_count":0}"#), Ok(0));
+        assert_eq!(
+            read("429 Too Many Requests", r#"{"error":"limit"}"#),
+            Err("index NEAR : réponse 429 Too Many Requests".into())
+        );
+        for other in [
+            "[]",
+            r#"{"error":"limit"}"#,
+            // The list, then no details.
+            r#"{"account_txs":[{"tx_block_height":1,"transaction_hash":"A"}]}"#,
+        ] {
+            assert_eq!(
+                read("200 OK", other),
+                Err("réponse de l'index NEAR illisible".into()),
+                "{other}"
+            );
         }
     }
 
@@ -1126,5 +1164,18 @@ mod tests {
             let block = rpc_ok(&only, "block", json!({ "finality": "final" })).unwrap();
             assert!(block["header"]["hash"].is_string());
         }
+    }
+
+    /// Live, mainnet and testnet: a used account has its movements, and an account never used
+    /// has an empty list, not an error. `cargo test -- --ignored real_near_history --nocapture`
+    #[test]
+    #[ignore]
+    fn real_near_history_of_used_and_unused_accounts() {
+        let found = history(&MAINNET, "relay.tg", 5).unwrap();
+        println!("{} mouvements", found.len());
+        assert!(!found.is_empty());
+        let unused = hex::encode([0x5a; 32]);
+        assert!(history(&MAINNET, &unused, 5).unwrap().is_empty());
+        assert!(history(&TESTNET, &unused, 5).unwrap().is_empty());
     }
 }

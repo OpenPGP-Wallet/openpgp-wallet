@@ -429,6 +429,13 @@ pub(crate) mod tests {
         status: &'static str,
         body: &'static str,
     ) -> (&'static str, Arc<AtomicUsize>) {
+        local_answers(vec![(status, body)])
+    }
+
+    /// [`local_server`] with an answer for each request in turn; the last one is repeated.
+    pub(crate) fn local_answers(
+        answers: Vec<(&'static str, &'static str)>,
+    ) -> (&'static str, Arc<AtomicUsize>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url: &'static str =
             Box::leak(format!("http://{}", listener.local_addr().unwrap()).into_boxed_str());
@@ -445,7 +452,8 @@ pub(crate) mod tests {
                         Ok(n) => request.extend_from_slice(&buf[..n]),
                     }
                 }
-                counter.fetch_add(1, Ordering::SeqCst);
+                let asked = counter.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = answers[asked.min(answers.len() - 1)];
                 let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
