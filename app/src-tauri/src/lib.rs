@@ -2980,6 +2980,16 @@ fn confirm_reset_window(app: &tauri::AppHandle, dir: &Path) -> bool {
     secure_confirm(app, details)
 }
 
+/// Said only when a wallet is there to replace: a restore on a new computer replaces nothing.
+fn what_a_restore_replaces(dir: &Path) -> Option<String> {
+    api::device_vault_exists(dir).then(|| {
+        text(
+            "Il remplacera celui de cet ordinateur.",
+            "It will replace the one on this computer.",
+        )
+    })
+}
+
 /// The backup kit does not hold a FROST account, whose files stay on this computer: only the
 /// wallet and the password that opened them last can sign with them (`zcash_frost`, the key
 /// of a seat). The same words in every case, since the app cannot tell them apart here: the
@@ -3457,8 +3467,8 @@ fn confirm_restore_window(app: &tauri::AppHandle, dir: &Path, check: &api::Resto
         }
     };
     let english = UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
-    let mut paragraphs = vec![
-        text("Il remplacera celui de cet ordinateur.", "It will replace the one on this computer."),
+    let mut paragraphs: Vec<String> = what_a_restore_replaces(dir).into_iter().collect();
+    paragraphs.extend([
         if check.verified {
             text(
                 "Parts vérifiées : elles viennent du même kit et redonnent bien son portefeuille.",
@@ -3476,7 +3486,7 @@ fn confirm_restore_window(app: &tauri::AppHandle, dir: &Path, check: &api::Resto
             "Utilisez uniquement les parts de votre propre kit, jamais celles qu'on vous aurait données.",
             "Only use the shares of your own kit, never ones someone gave you.",
         ),
-    ];
+    ]);
     paragraphs.extend(frost_not_in_the_kit(dir));
     secure_confirm(
         app,
@@ -13473,6 +13483,22 @@ mod tests {
                 "{name}: {line}"
             );
             std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "It will replace the one on this computer" is only said when there is one.
+    #[test]
+    fn a_restore_on_a_new_computer_replaces_nothing() {
+        let dir = std::env::temp_dir().join(format!("wallet-new-computer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(what_a_restore_replaces(&dir).is_none());
+        // The vault of a wallet, then the one that 2.20.2 and older wrote.
+        for vault in ["device_vault_password.bin", "device_vault.asc"] {
+            std::fs::write(dir.join(vault), "x").unwrap();
+            assert!(what_a_restore_replaces(&dir).is_some(), "{vault}");
+            std::fs::remove_file(dir.join(vault)).unwrap();
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

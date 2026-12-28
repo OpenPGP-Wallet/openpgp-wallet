@@ -122,6 +122,7 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - Restore: the creation date of the wallet that was there now goes with it for certain, or the restore stops and says
   why. Had another program held that small file just then, the app would have looked for the shielded ZEC and Monero of
   the restored wallet from that date only, and older funds would have seemed missing until "Rescan from the beginning".
+- Restore on a new computer: the window that asks for your agreement no longer says that a wallet will be replaced.
 - A wallet created by 2.20.2 or older in the same folder, next to one already converted by a newer version, is no longer
   deleted at the next unlock. Windows Hello no longer opens it in place of the one the password opens.
 - FROST tab: each account is synced and shown on its own. An account that cannot be read used to hide the others and
