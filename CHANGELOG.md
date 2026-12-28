@@ -55,16 +55,21 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   hid what became of it. The window of a swap, of staking or of a payment by hardware wallet can still be closed, and a
   message then tells the outcome, with the link to follow a LI.FI swap or a CoW order. That outcome used to be lost, or
   written in the same window opened again for another payment. When a site's transaction leaves, the window closes and
-  the site tells the outcome. A swap that failed, expired or was refunded is no longer announced in green, and when the
-  wallet sees the first step of a swap in two steps fail, it no longer announces the second.
+  the site tells the outcome.
+- **A swap that fails after it has left is now told as such.** Through CoW, LI.FI, NEAR Intents or Chainflip, one that
+  failed, expired or was refunded was announced in green, or not at all once its window was closed: a message then says
+  so. A deposit that Chainflip sends back was even said to be completed, because Chainflip uses the same word for it.
+  When it was the first step of a swap in two steps, the second one is no longer announced. A swap in two steps is also
+  forgotten when its wallet is deleted or replaced: the next wallet could be told that its funds had arrived.
 - **Messages that the app never managed to show now appear.** Since the first version, the windows meant for them were
   blocked by the app itself. Among them were the result of checking an address on a Ledger or Trezor, also when it
   differs from the one saved, and a backup file that could not be saved. For the same reason, a profile was archived
   without the question that comes first.
 - **The automatic lock also closes the windows left open**, and empties every password field. A send window could stay
   over the lock screen and still be used, with the password typed in it. Some windows stay on purpose: a message, a
-  site's request, and those where closing could lose something (a backup kit, a USB drive being written, a FROST
-  account, a payment that is leaving).
+  site's request, and those where closing could lose something (the passwords of a new backup kit, a USB drive being
+  written, a FROST account, a payment that is leaving). As before, a new kit that is not saved yet is forgotten at the
+  lock: make another one.
 - **XRP: a refused payment is no longer shown as sent.** When another payment had just taken the same number in the
   account, from the same wallet on a second computer for example, the node refused this one but still remembered it, and
   the wallet took that for "already received". It now looks in the validated ledgers for the payment that took that
@@ -80,7 +85,9 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   shown under another profile. A payment or a swap that may have been sent now stays there too, under these words.
   Staking, a swap that has left, CoW orders and what a site asks for only show once the network lists them.
 - Activity: a token's payment just made is no longer shown in the list of the network's coin as well, where 100 USDT
-  appeared as "-100 TRX". One that failed is said "Failed" in its own list; it stayed "Pending".
+  appeared as "-100 TRX". One that failed stayed "Pending": it is now said "Failed", once the Activity tab has read the
+  list of the network's coin, which paid its fee. TRON's list left these failures out, and now has them. On Base and
+  Polygon, whose history service gives none, such a payment still stays "Pending", for up to an hour.
 - Activity: Refresh stays off until the lists have arrived. Each click asked for all of them again.
 - Portfolio chart: when a service had reached its limit, the note said that the network had no history. It now says that
   the history was not read.
@@ -101,9 +108,10 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 - Contacts, followed wallets, hardware accounts, added networks, profiles, addresses already paid and connections to
   sites: when another program held one of these files for a moment, the wallet took it for an empty list, which the next
   change then wrote over it. It now tries again for a third of a second, then refuses the change. The list can still
-  show empty until the file can be read, but nothing is lost. A damaged file is kept aside at the next change, except
-  the connections to sites, which hold keys and have to be made again. The keys of message recipients follow the same
-  rule: a damaged file of them used to refuse every change for good. No funds were at risk.
+  show empty until it is read again (the next time the app starts, for the added networks and the sites), but nothing is
+  lost. A damaged file is kept aside at the next change, except the connections to sites, which hold keys and have to be
+  made again. The keys of message recipients follow the same rule: a damaged file of them used to refuse every change
+  for good. No funds were at risk.
 - **Monero: a file damaged by a power cut no longer stops Monero for good.** Every action answered "unreadable Monero
   state", "Rescan from the beginning" included. The file is now set aside and the scan starts again. When the address of
   your own node cannot be read, the wallet says so and asks no other node: the public ones took its place and saw your
