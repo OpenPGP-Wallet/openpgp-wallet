@@ -113,11 +113,12 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   in a new payment. The card now says so and asks to lock then unlock the wallet, and so does a send.
 - **Restoring over a wallet: if the new vault cannot be written (full disk, file held by an antivirus), the wallet that
   was there still opens with its password, and keeps its profiles.** Its device secret was already replaced at that
-  point, so the old wallet could no longer be opened and the restore had to be started again. What is tied to the old
-  wallet is erased before the new vault is written: after such a failure, Windows Hello has to be turned on again, the
-  addresses already paid are called new once more, and shielded ZEC and Monero are scanned again. The new vault is also
-  read back from the disk before it takes the place of the old one. If another file cannot be updated after that, the
-  wallet says that it is restored and opens with the new password, and to start the restore again to finish it.
+  point, so the old wallet could no longer be opened and the restore had to be started again. The message now says that
+  no wallet was replaced. What is tied to the old wallet is erased before the new vault is written: after such a
+  failure, Windows Hello has to be turned on again, the addresses already paid are called new once more, and shielded
+  ZEC and Monero are scanned again. The new vault is also read back from the disk before it takes the place of the old
+  one. If another file cannot be updated after that, the wallet says that it is restored and opens with the new
+  password, and to start the restore again to finish it.
 - A wallet created by 2.20.2 or older in the same folder, next to one already converted by a newer version, is no longer
   deleted at the next unlock. Windows Hello no longer opens it in place of the one the password opens.
 - FROST tab: each account is synced and shown on its own. An account that cannot be read used to hide the others and

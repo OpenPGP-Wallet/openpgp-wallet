@@ -1633,7 +1633,10 @@ fn restore_wallet_with(
         active_key_store(),
         &recovered,
         new_device_password,
-    )?;
+    )
+    .map_err(|e| {
+        anyhow::anyhow!("restauration impossible ({e}) : aucun portefeuille n'a été remplacé, fermez l'app puis recommencez")
+    })?;
 
     // Proving possession of 2 backup shares is a far stronger proof of identity than a
     // password; any anti-brute-force lock built up on the old password (before the
@@ -13538,7 +13541,12 @@ mod tests {
                 .join(DEVICE_PASSWORD_VAULT_FILE)
                 .with_extension("bin.tmp");
             std::fs::create_dir(&obstacle).unwrap();
-            assert!(!wallet_was_replaced(&restore()));
+            let failed = restore();
+            assert!(!wallet_was_replaced(&failed));
+            assert_eq!(
+                failed.err().unwrap().to_string(),
+                "restauration impossible (écriture du coffre de l'appareil) : aucun portefeuille n'a été remplacé, fermez l'app puis recommencez"
+            );
             assert!(unlock_wallet(&dir, new_password).is_err());
             assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, old);
             assert_eq!(profile_indexes(&dir), [0, 3]);
