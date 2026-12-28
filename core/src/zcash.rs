@@ -705,20 +705,22 @@ pub(crate) fn already_known(message: &str) -> bool {
 /// again.
 pub const STILL_WAITING: &str = "ces ZEC servent déjà à un paiement précédent qui attend encore son bloc : ce nouvel envoi est refusé. Attendez que le précédent soit confirmé, puis recommencez";
 
-/// End of any other refusal. A Zebra node keeps what it is given and tries it again
-/// after each of the next five blocks, even when it answered with a refusal
-/// (`zebra-rpc/src/queue.rs`): a send refused now can still go out a little later, next
-/// to the one made to replace it.
+/// End of any other refusal, before the identifier. A Zebra node keeps what it is given
+/// and tries it again after each of the next five blocks, even when it answered with a
+/// refusal (`zebra-rpc/src/queue.rs`): a send refused now can still go out a little
+/// later, next to the one made to replace it.
 pub const REFUSED_FOR_NOW: &str = " — un serveur peut encore la retenter : vérifiez l'historique dans quelques minutes avant de recommencer";
 
 /// What to say of a transaction the network refused.
-fn refusal(message: &str) -> anyhow::Error {
+fn refusal(message: &str, txid: &str) -> anyhow::Error {
     let text = message.to_ascii_lowercase();
     // Zebra's words, then zcashd's.
     if text.contains("already spent") || text.contains("txn-mempool-conflict") {
         return anyhow!(STILL_WAITING);
     }
-    anyhow!("transaction Zcash refusée par le réseau : {message}{REFUSED_FOR_NOW}")
+    anyhow!(
+        "transaction Zcash refusée par le réseau : {message}{REFUSED_FOR_NOW} (identifiant {txid})"
+    )
 }
 
 /// Broadcasts a signed transaction and returns its identifier (display form). Moves
@@ -743,7 +745,7 @@ pub fn broadcast(raw: &[u8], txid: &str) -> Result<String> {
             };
             return match unary::<_, proto::SendResponse>(channel, "SendTransaction", request).await {
                 Ok(response) if response.error_code == 0 || already_known(&response.error_message) => Ok(txid.to_string()),
-                Ok(response) => Err(refusal(&response.error_message)),
+                Ok(response) => Err(refusal(&response.error_message, txid)),
                 Err(status) if status.code() == tonic::Code::DeadlineExceeded => Err(anyhow!(
                     "transaction Zcash envoyée ({txid}) mais pas encore acceptée par le réseau — vérifiez l'historique dans quelques minutes avant de recommencer"
                 )),
@@ -1734,7 +1736,7 @@ mod tests {
             "18: txn-mempool-conflict",
         ] {
             assert!(!already_known(conflict), "{conflict}");
-            assert_eq!(refusal(conflict).to_string(), STILL_WAITING);
+            assert_eq!(refusal(conflict, "ab").to_string(), STILL_WAITING);
         }
         for refused in [
             "any transaction with the same effects will be rejected from the mempool until a chain reset: transaction inputs were spent, or nullifiers were revealed, in the best chain",
@@ -1743,8 +1745,9 @@ mod tests {
             "",
         ] {
             assert!(!already_known(refused), "{refused}");
-            let text = refusal(refused).to_string();
-            assert!(text.contains(refused) && text.ends_with(REFUSED_FOR_NOW));
+            let text = refusal(refused, "ab").to_string();
+            let end = format!("{REFUSED_FOR_NOW} (identifiant ab)");
+            assert!(text.contains(refused) && text.ends_with(&end));
         }
     }
 

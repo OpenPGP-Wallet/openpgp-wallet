@@ -1827,11 +1827,15 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
     {
         return Some(format!("another account touched by the operation would end up below Solana's minimum reserve ({reserve} SOL); the network would refuse it — try a larger amount"));
     }
-    if let Some(reason) = msg
+    if let Some((reason, txid)) = msg
         .strip_prefix("transaction Zcash refusée par le réseau : ")
-        .and_then(|rest| rest.strip_suffix(openpgp_wallet_core::zcash::REFUSED_FOR_NOW))
+        .and_then(|rest| rest.rsplit_once(openpgp_wallet_core::zcash::REFUSED_FOR_NOW))
+        .and_then(|(reason, end)| {
+            let txid = end.strip_prefix(" (identifiant ")?.strip_suffix(')')?;
+            Some((reason, txid))
+        })
     {
-        return Some(format!("Zcash transaction refused by the network: {reason} — a server may still try it again: check the history in a few minutes before you start again"));
+        return Some(format!("Zcash transaction refused by the network: {reason} — a server may still try it again: check the history in a few minutes before you start again (ID {txid})"));
     }
     if let Some(txid) = msg
         .strip_prefix("transaction Zcash envoyée (")
@@ -13445,9 +13449,9 @@ mod tests {
         let source = include_str!("../../../core/src/zcash.rs");
         for (written, message, english) in [
             (
-                "transaction Zcash refusée par le réseau : {message}{REFUSED_FOR_NOW}",
-                format!("transaction Zcash refusée par le réseau : bad-txns{REFUSED_FOR_NOW}"),
-                "Zcash transaction refused by the network: bad-txns — a server may still try it again: check the history in a few minutes before you start again",
+                "transaction Zcash refusée par le réseau : {message}{REFUSED_FOR_NOW} (identifiant {txid})",
+                format!("transaction Zcash refusée par le réseau : bad-txns{REFUSED_FOR_NOW} (identifiant ab12)"),
+                "Zcash transaction refused by the network: bad-txns — a server may still try it again: check the history in a few minutes before you start again (ID ab12)",
             ),
             (
                 "transaction Zcash envoyée ({txid}) mais pas encore acceptée par le réseau — vérifiez l'historique dans quelques minutes avant de recommencer",
@@ -14187,20 +14191,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// The page keeps in view a payment that may have left: it knows it by these words, in
-    /// both languages.
-    #[test]
-    fn the_page_knows_a_payment_that_may_have_left() {
-        let page = include_str!("../../src/main.js");
-        assert!(
-            page.contains(r"/transaction (\S+) (?:est peut-être partie|may have gone through)/")
-        );
-        let message = wallet_flow::maybe_sent("0xab").to_string();
-        assert!(message.contains("transaction 0xab est peut-être partie"));
-        let message = to_english(&message).unwrap();
-        assert!(message.contains("transaction 0xab may have gone through"));
     }
 
     /// Token contracts and mints written in the UI (payment requests only: a send only

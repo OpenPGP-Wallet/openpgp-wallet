@@ -1046,6 +1046,49 @@ mod tests {
         );
     }
 
+    /// A message that sends the user to the history is about a payment that left, or may have:
+    /// the page finds its transaction there (`MAYBE_SENT` in main.js), and keeps it in view.
+    #[test]
+    fn the_page_knows_a_payment_that_may_have_left() {
+        let page = include_str!("../../src/main.js").replace("\r\n", "\n");
+        let forms = page.split_once("const MAYBE_SENT = [\n").unwrap().1;
+        // Each one as the text it finds, for a transaction named "7".
+        let forms: Vec<_> = forms
+            .split_once("];")
+            .unwrap()
+            .0
+            .lines()
+            .map(|line| line.trim().trim_matches(['/', '$', ',']))
+            .map(|form| form.replace(r"(\S+)", "7").replace('\\', ""))
+            .collect();
+        let known = |message: &str| forms.iter().any(|form| message.contains(form));
+        // Listed at once: by the wallet itself, or because it did leave.
+        let others = [
+            "diffusion Monero incertaine ({e}) : ",
+            "la transaction est partie, mais la demande du site a expiré",
+        ];
+        let mut seen = 0;
+        for message in messages() {
+            if !message.contains("vérifiez l'historique")
+                || others.iter().any(|other| message.starts_with(other))
+            {
+                continue;
+            }
+            seen += 1;
+            let french = with_values(&message, "7");
+            let english = version(&message).unwrap();
+            assert!(known(&french), "{french}");
+            assert!(known(&english), "{english}");
+        }
+        assert_eq!(seen, 6);
+        // An approval is no payment.
+        for message in messages() {
+            if message.contains("autorisation") {
+                assert!(!known(&with_values(&message, "7")), "{message}");
+            }
+        }
+    }
+
     #[test]
     fn no_line_is_written_twice_or_for_nothing() {
         let messages: BTreeSet<String> = messages()

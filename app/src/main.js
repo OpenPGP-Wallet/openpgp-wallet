@@ -5763,10 +5763,22 @@ function rememberRecentSend(coin, network, address, id, amount, uncertain = fals
   invoke("tx_explorer_url", { network, tx: id }).then((url) => { send.explorerUrl = url; }).catch(() => {});
 }
 
-// The transaction of a "maybe sent" message (`wallet_flow::maybe_sent`), in either language;
-// `null` for any other message.
+// The messages about a payment that left, or may have, and that no history lists yet: every one
+// that sends the user to the history (a Rust test compares them), in both languages.
+const MAYBE_SENT = [
+  /transaction (\S+) est peut-être partie/,
+  /transaction (\S+) may have gone through/,
+  /transaction (\S+) envoyée mais pas encore confirmée/,
+  /transaction (\S+) sent but not confirmed yet/,
+  /transaction Zcash envoyée \((\S+)\) mais/,
+  /Zcash transaction sent \((\S+)\) but/,
+  /\(identifiant (\S+)\)$/,
+  /\(ID (\S+)\)$/,
+];
+
+// The transaction of such a message, `null` for any other one.
 function maybeSentId(message) {
-  return message.match(/transaction (\S+) (?:est peut-être partie|may have gone through)/)?.[1] ?? null;
+  return MAYBE_SENT.map((form) => message.match(form)?.[1]).find(Boolean) ?? null;
 }
 
 // Sends of `coin` for `network`/`address` still missing from `entries`, newest first (a
@@ -8418,6 +8430,7 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
   const destination = swapStepDestination(pair, step);
   const password = document.getElementById("swap-preview-password").value;
   const profileIndex = swapContext.profileIndex;
+  const fromAddress = addressOfProfile(profilesCache.find((p) => p.index === profileIndex), fromCoin, fromNetwork);
 
   if (!password) {
     showError(errorEl, t("common.passwordRequired"));
@@ -8469,6 +8482,12 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
     refreshAllBalances();
   } catch (e) {
     showPaymentError(swapPreviewModal, errorEl, String(e));
+    // As for a send. A CoW order is no transaction: no history lists it by its identifier.
+    const maybeSent = step.protocol === "cow" ? null : maybeSentId(String(e));
+    if (maybeSent) {
+      rememberRecentSend(fromCoin, fromNetwork, fromAddress, maybeSent, amount, true);
+      refreshAllBalances();
+    }
   } finally {
     document.getElementById("swap-preview-password").value = "";
   }
