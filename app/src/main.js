@@ -5998,10 +5998,13 @@ function historyExplorerOnly(url, reason) {
 }
 
 function loadAllHistory() {
-  HISTORY_COINS.filter(isAssetVisible).forEach(loadHistorySection);
+  return Promise.all(HISTORY_COINS.filter(isAssetVisible).map(loadHistorySection));
 }
 
-document.getElementById("refresh-history-btn").addEventListener("click", loadAllHistory);
+// Off until the lists are there: each click would queue as many requests again, and TronGrid
+// takes one a second.
+const refreshHistoryBtn = document.getElementById("refresh-history-btn");
+refreshHistoryBtn.addEventListener("click", withThrottledButton(refreshHistoryBtn, REFRESH_COOLDOWN_MS, loadAllHistory));
 
 // "Receive" menu: one entry per crypto shown, USDC included (the receive window
 // states its card's network, to be chosen when sending).
@@ -6606,7 +6609,7 @@ function renderCoinHistoryTitle() {
 
 function loadCoinHistory() {
   renderCoinHistoryTitle();
-  renderHistory(coinHistoryCoin, document.getElementById("coin-history-list"), document.getElementById("coin-history-network"));
+  return renderHistory(coinHistoryCoin, document.getElementById("coin-history-list"), document.getElementById("coin-history-network"));
 }
 
 function openCoinHistory(coin) {
@@ -6634,9 +6637,8 @@ coinHistoryModal.addEventListener("pointerdown", (e) => {
 coinHistoryModal.addEventListener("click", (e) => {
   if (e.target === coinHistoryModal && coinHistoryPressedOutside) closeCoinHistory();
 });
-document.getElementById("coin-history-refresh").addEventListener("click", () => {
-  if (coinHistoryCoin) loadCoinHistory();
-});
+const coinHistoryRefreshBtn = document.getElementById("coin-history-refresh");
+coinHistoryRefreshBtn.addEventListener("click", withThrottledButton(coinHistoryRefreshBtn, REFRESH_COOLDOWN_MS, loadCoinHistory));
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && coinHistoryOpen()) closeCoinHistory();
 });
