@@ -58,9 +58,12 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   the site tells the outcome.
 - **A swap that fails after it has left is now told as such.** Through CoW, LI.FI, NEAR Intents or Chainflip, one that
   failed, expired or was refunded was announced in green, or not at all once its window was closed: a message then says
-  so. A deposit that Chainflip sends back was even said to be completed, because Chainflip uses the same word for it.
-  When it was the first step of a swap in two steps, the second one is no longer announced. A swap in two steps is also
-  forgotten when its wallet is deleted or replaced: the next wallet could be told that its funds had arrived.
+  so, also when the computer slept for hours in between, which could end the tracking. A deposit that Chainflip sends
+  back was even said to be completed, because Chainflip uses the same word for it.
+- Swaps in two steps: when the first one fails, the second is no longer announced. When the app was opened again more
+  than three hours after the first step, it said that the funds had not arrived without looking, and never offered the
+  second step: it now looks first. A swap in two steps is also forgotten when its wallet is deleted or replaced: the
+  next wallet could be told that its funds had arrived.
 - **Messages that the app never managed to show now appear.** Since the first version, the windows meant for them were
   blocked by the app itself. Among them were the result of checking an address on a Ledger or Trezor, also when it
   differs from the one saved, and a backup file that could not be saved. For the same reason, a profile was archived

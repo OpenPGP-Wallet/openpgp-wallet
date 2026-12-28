@@ -8547,6 +8547,9 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
 const PENDING_ROUTE_STORAGE_KEY = "pendingSwapRoute";
 const ROUTE_POLL_MS = 20000;
 const ROUTE_MAX_WAIT_MS = 3 * 60 * 60 * 1000;
+// Late: a look made after that time still found nothing. An app that was closed, or a computer
+// that slept, has not looked yet.
+const routeIsLate = (route) => route.readAt - route.startedAt > ROUTE_MAX_WAIT_MS;
 
 const sameSwapAsset = (a, b) => Boolean(a && b) && a.coin === b.coin && a.network === b.network;
 
@@ -8578,14 +8581,13 @@ function renderRouteBanner() {
   banner.classList.toggle("hidden", !active);
   if (!active) return;
   const vars = { via: swapShortLabel(route.via), to: swapShortLabel(route.to), amount: route.received };
-  const late = !route.received && Date.now() - route.startedAt > ROUTE_MAX_WAIT_MS;
-  document.getElementById("swap-route-text").textContent = t(route.received ? "swap.routeReady" : late ? "swap.routeLate" : "swap.routeWaiting", vars);
+  document.getElementById("swap-route-text").textContent = t(route.received ? "swap.routeReady" : routeIsLate(route) ? "swap.routeLate" : "swap.routeWaiting", vars);
   document.getElementById("swap-route-continue").classList.toggle("hidden", !route.received);
 }
 
 function scheduleRoutePoll() {
   clearTimeout(routePollTimer);
-  if (!pendingRoute || pendingRoute.received || Date.now() - pendingRoute.startedAt > ROUTE_MAX_WAIT_MS) return;
+  if (!pendingRoute || pendingRoute.received || routeIsLate(pendingRoute)) return;
   routePollTimer = setTimeout(pollPendingRoute, ROUTE_POLL_MS);
 }
 
@@ -8595,6 +8597,7 @@ async function pollPendingRoute() {
   try {
     const balance = await readAssetBalance(route.via.coin, route.via.network, route.address);
     if (pendingRoute !== route) return;
+    route.readAt = Date.now();
     const received = balanceIncrease(route.before, balance);
     if (received) {
       savePendingRoute({ ...route, received });
@@ -8636,6 +8639,9 @@ function showSwapNews(text, key, vars) {
   text.classList.toggle("bad-news", SWAP_BAD_NEWS.has(key));
 }
 
+// Each tracking below counts its own looks, not the hours: a computer that sleeps looks at nothing,
+// and what became of the swap is still to be told once it wakes up.
+
 // Tracking a CoW order after sending: its state is reread every 15 s until it is
 // executed, expires (30 min at most) or is cancelled; link to CoW Explorer.
 const COW_ORDER_POLL_MS = 15000;
@@ -8661,9 +8667,9 @@ function trackLifiTransfer(successEl, transfer, onFailed) {
   successEl.replaceChildren(...line);
   successEl.classList.remove("hidden");
 
-  const started = Date.now();
   const pendingId = `lifi:${transfer.tx_hash}`;
-  addPendingSwap({ id: pendingId, kind: "lifi", protocol: "lifi", provider_name: "LI.FI", started, expected_secs: transfer.duration_secs ?? 0, status_args: { txHash: transfer.tx_hash, fromChain: transfer.from_chain, toChain: transfer.to_chain } });
+  addPendingSwap({ id: pendingId, kind: "lifi", protocol: "lifi", provider_name: "LI.FI", started: Date.now(), expected_secs: transfer.duration_secs ?? 0, status_args: { txHash: transfer.tx_hash, fromChain: transfer.from_chain, toChain: transfer.to_chain } });
+  let looks = 0;
   const poll = async () => {
     let status;
     try {
@@ -8684,7 +8690,7 @@ function trackLifiTransfer(successEl, transfer, onFailed) {
       refreshAllBalances();
       return;
     }
-    if (Date.now() - started > LIFI_MAX_WAIT_MS) {
+    if (++looks * LIFI_POLL_MS > LIFI_MAX_WAIT_MS) {
       setText("swap.lifiUnknown");
       return;
     }
@@ -8704,9 +8710,9 @@ function trackSwapkitSwap(successEl, sent, onFailed) {
   show("sent");
   successEl.replaceChildren(text);
   successEl.classList.remove("hidden");
-  const started = Date.now();
   const pendingId = `swapkit:${sent.deposit_address}`;
-  addPendingSwap({ id: pendingId, kind: "swapkit", protocol: "swapkit", provider_name: sent.provider_name, started, expected_secs: 0, status_args: { provider: sent.provider, channelId: sent.channel_id, depositAddress: sent.deposit_address } });
+  addPendingSwap({ id: pendingId, kind: "swapkit", protocol: "swapkit", provider_name: sent.provider_name, started: Date.now(), expected_secs: 0, status_args: { provider: sent.provider, channelId: sent.channel_id, depositAddress: sent.deposit_address } });
+  let looks = 0;
   const poll = async () => {
     let state = null;
     try {
@@ -8722,7 +8728,7 @@ function trackSwapkitSwap(successEl, sent, onFailed) {
       return;
     }
     if (state === "processing") show("processing");
-    if (Date.now() - started > SWAPKIT_MAX_WAIT_MS) {
+    if (++looks * SWAPKIT_POLL_MS > SWAPKIT_MAX_WAIT_MS) {
       show("unknown");
       return;
     }
@@ -8749,7 +8755,7 @@ function trackCowOrder(successEl, network, order, onFailed) {
   successEl.replaceChildren(...line);
   successEl.classList.remove("hidden");
 
-  const started = Date.now();
+  let looks = 0;
   let expired = 0;
   const poll = async () => {
     let status;
@@ -8771,7 +8777,7 @@ function trackCowOrder(successEl, network, order, onFailed) {
       onFailed(...line);
       return;
     }
-    if (Date.now() - started > COW_ORDER_MAX_WAIT_MS) {
+    if (++looks * COW_ORDER_POLL_MS > COW_ORDER_MAX_WAIT_MS) {
       setText("swap.cowOrderUnknown");
       return;
     }
