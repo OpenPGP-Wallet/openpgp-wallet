@@ -3861,6 +3861,11 @@ h2 .coin-icon-inline,
   overflow-wrap: anywhere;
 }
 
+.notice-about {
+  display: block;
+  margin-bottom: 6px;
+}
+
 /* USB drive backup and restore: detected drives, one per row. */
 .usb-list {
   list-style: none;

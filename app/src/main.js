@@ -572,6 +572,7 @@ const I18N = {
     "errors.network": "Connexion au réseau impossible pour l'instant : vérifiez votre connexion Internet, puis réessayez dans un moment.",
     "errors.rejected": "Le réseau a refusé la demande. Vérifiez le montant et votre solde, puis réessayez ; si cela persiste, réessayez plus tard.",
     "errors.details": "Détail technique : {detail}",
+    "errors.earlier": "À propos d'une opération lancée plus tôt :",
     "common.saveFailed": "Échec de l'enregistrement : {err}",
     "common.error": "Erreur : {err}",
     "common.copyFailed": "Copie impossible : {err}",
@@ -1415,6 +1416,7 @@ const I18N = {
     "errors.network": "Can't reach the network right now: check your Internet connection, then try again in a moment.",
     "errors.rejected": "The network refused the request. Check the amount and your balance, then try again; if it persists, try again later.",
     "errors.details": "Technical detail: {detail}",
+    "errors.earlier": "About an operation you started earlier:",
     "common.saveFailed": "Save failed: {err}",
     "common.error": "Error: {err}",
     "common.copyFailed": "Copy failed: {err}",
@@ -2702,9 +2704,12 @@ function openPaymentWindow(modal, ...lines) {
 const outcomeIsSeen = (modal, el) => el.isConnected && !modal.classList.contains("hidden");
 
 // The line itself goes in a message: its link still opens the order or the transfer, and what
-// becomes of it still changes the words.
+// becomes of it still changes the words. An error no longer has its window to say what it is about.
 function moveToNotice(el) {
   const line = document.createDocumentFragment();
+  if (el.classList.contains("error")) {
+    line.append(Object.assign(document.createElement("span"), { className: "muted notice-about", textContent: t("errors.earlier") }));
+  }
   line.append(...el.childNodes);
   showNotice(line);
 }
@@ -2723,7 +2728,7 @@ function showPaymentDone(modal, el) {
 function showPaymentError(modal, el, message) {
   showError(el, message);
   if (outcomeIsSeen(modal, el)) dateOutcome(el);
-  else showNotice(friendlyError(message) ?? message);
+  else moveToNotice(el);
 }
 
 // What happens to a payment long after its window was closed: `line` (the nodes just written)
