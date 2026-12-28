@@ -23,6 +23,7 @@ use crate::{evm_sign, tokens, wallet_flow};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 const API_BASE: &str = "https://api.cow.fi";
 /// GPv2 settlement contract, at the same address on every CoW network (the order's
@@ -60,7 +61,7 @@ fn shared_client() -> &'static reqwest::blocking::Client {
     static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
+            .timeout(Duration::from_secs(30))
             .build()
             .expect("configuration du client HTTP valide")
     })
@@ -560,8 +561,19 @@ pub fn order_uid(digest: &[u8; 32], owner: &[u8; 20], valid_to: u32) -> String {
 }
 
 /// Sends the signed order to CoW's order book and returns its identifier; refused
-/// if it does not match the order signed here (`digest`, `owner`).
+/// if it does not match the order signed here (`digest`, `owner`). When its answer is
+/// lost, the order may be in the book, which then tells (see `in_the_book`).
 pub fn submit(
+    order: &CowOrder,
+    digest: &[u8; 32],
+    signature: &[u8; 65],
+    owner: &str,
+) -> Result<String> {
+    submit_to(API_BASE, order, digest, signature, owner)
+}
+
+fn submit_to(
+    base: &str,
     order: &CowOrder,
     digest: &[u8; 32],
     signature: &[u8; 65],
@@ -570,6 +582,8 @@ pub fn submit(
     let owner_bytes = wallet_flow::parse_evm_address(owner)?;
     let api =
         api_network(order.network).ok_or_else(|| anyhow!("réseau non pris en charge par CoW"))?;
+    let orders = format!("{base}/{api}/api/v1/orders");
+    let expected = order_uid(digest, &owner_bytes, order.valid_to);
     let body = json!({
         "sellToken": order.sell_token,
         "buyToken": order.buy_token,
@@ -588,26 +602,50 @@ pub fn submit(
         "signature": format!("0x{}", hex::encode(signature)),
         "from": owner,
     });
-    let response: Value = shared_client()
-        .post(format!("{API_BASE}/{api}/api/v1/orders"))
-        .json(&body)
-        .send()
-        .context("envoi de l'ordre CoW impossible")?
-        .json_limited()
-        .context("réponse de CoW illisible")?;
-    if let Some(uid) = response.as_str() {
-        let expected = order_uid(digest, &owner_bytes, order.valid_to);
+    let response = match shared_client().post(&orders).json(&body).send() {
+        Ok(response) => response,
+        Err(e) if wallet_flow::nothing_sent(&e) => {
+            return Err(e).context("envoi de l'ordre CoW impossible")
+        }
+        Err(_) => return in_the_book(&orders, expected),
+    };
+    let status = response.status();
+    let answer: Result<Value> = response.json_limited().context("réponse de CoW illisible");
+    if wallet_flow::server_error_may_have_sent(status) || (status.is_success() && answer.is_err()) {
+        return in_the_book(&orders, expected);
+    }
+    let answer = answer?;
+    if let Some(uid) = answer.as_str() {
         ensure!(
             uid.eq_ignore_ascii_case(&expected),
             "identifiant d'ordre CoW inattendu ({uid})"
         );
         return Ok(expected);
     }
-    let said = |field: &str| response.get(field).and_then(Value::as_str).unwrap_or("");
+    let said = |field: &str| answer.get(field).and_then(Value::as_str).unwrap_or("");
     bail!(
         "ordre CoW refusé : {}",
-        crate::wallet_flow::reason(&[said("errorType"), said("description")])
+        wallet_flow::reason(&[said("errorType"), said("description")])
     )
+}
+
+/// The order `uid`, whose answer was lost, if CoW's book has it (it answers 404 for one it
+/// does not know). Asked a few times: the server checks an order before it writes it there.
+/// Without it, "maybe sent": a second order could be executed as well as this one.
+fn in_the_book(orders: &str, uid: String) -> Result<String> {
+    const LOOKS: u32 = 4;
+    const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
+    for look in 0..LOOKS {
+        if look > 0 {
+            std::thread::sleep(PAUSE);
+        }
+        match shared_client().get(format!("{orders}/{uid}")).send() {
+            Ok(found) if found.status().is_success() => return Ok(uid),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Err(wallet_flow::maybe_sent(&uid))
 }
 
 /// State of an order ("open", "fulfilled", "expired", "cancelled"…).
@@ -658,6 +696,79 @@ mod tests {
             app_data,
             eth_flow_quote_id: Some(123_456_789),
         }
+    }
+
+    /// Once CoW's server may have the order, a lost answer is never told as a failure: a
+    /// second order could be executed as well as the first one.
+    #[test]
+    fn an_order_whose_answer_was_lost_is_looked_for() {
+        use crate::btc_rpc::tests::local_answers;
+        const OPEN: (&str, &str) = ("200 OK", r#"{"status":"open"}"#);
+        const UNKNOWN: (&str, &str) = (
+            "404 Not Found",
+            r#"{"errorType":"NotFound","description":"Order was not found"}"#,
+        );
+        let order = eth_flow_order();
+        let owner = [0x22; 20];
+        let uid = order_uid(&[7; 32], &owner, order.valid_to);
+        let send = |answers| {
+            let (base, asked) = local_answers(answers);
+            let sent = submit_to(base, &order, &[7; 32], &[0; 65], &order.receiver);
+            (
+                sent.map_err(|e| e.to_string()),
+                asked.load(std::sync::atomic::Ordering::SeqCst),
+            )
+        };
+        let maybe = Err(wallet_flow::maybe_sent(&uid).to_string());
+        for lost in [
+            ("504 Gateway Timeout", ""),
+            ("408 Request Timeout", ""),
+            ("201 Created", "<html>"),
+            (
+                "500 Internal Server Error",
+                r#"{"errorType":"InternalServerError","description":""}"#,
+            ),
+        ] {
+            assert_eq!(send(vec![lost, OPEN]), (Ok(uid.clone()), 2), "{lost:?}");
+            assert_eq!(
+                send(vec![lost, UNKNOWN, UNKNOWN, OPEN]),
+                (Ok(uid.clone()), 4),
+                "{lost:?}"
+            );
+            assert_eq!(send(vec![lost, UNKNOWN]), (maybe.clone(), 5), "{lost:?}");
+        }
+        // What must not change: a clear answer is taken as it is, and nothing more is asked.
+        let taken: &'static str = Box::leak(format!("\"{uid}\"").into_boxed_str());
+        assert_eq!(send(vec![("201 Created", taken)]), (Ok(uid.clone()), 1));
+        for (answer, said) in [
+            (
+                (
+                    "400 Bad Request",
+                    r#"{"errorType":"InsufficientBalance","description":"not enough"}"#,
+                ),
+                "ordre CoW refusé : InsufficientBalance not enough",
+            ),
+            (("503 Service Unavailable", ""), "réponse de CoW illisible"),
+            (("429 Too Many Requests", ""), "réponse de CoW illisible"),
+        ] {
+            assert_eq!(send(vec![answer]), (Err(said.to_string()), 1), "{answer:?}");
+        }
+        // A server that takes the order and hangs up, then none at all: the order never left.
+        let fails_at = |address: std::net::SocketAddr| {
+            let base = format!("http://{address}");
+            submit_to(&base, &order, &[7; 32], &[0; 65], &order.receiver).map_err(|e| e.to_string())
+        };
+        let hangs_up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = hangs_up.local_addr().unwrap();
+        std::thread::spawn(move || hangs_up.incoming().for_each(drop));
+        assert_eq!(fails_at(address), maybe);
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|free| free.local_addr())
+            .unwrap();
+        assert_eq!(
+            fails_at(nobody),
+            Err("envoi de l'ordre CoW impossible".to_string())
+        );
     }
 
     /// EthFlow: `createOrder` calldata identical to ethers' encoding with the official
