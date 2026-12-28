@@ -3309,9 +3309,16 @@ function renderXmrNode(node) {
 }
 
 function loadXmrNode() {
+  const errorEl = document.getElementById("xmr-node-error");
+  hideError(errorEl);
   invoke("xmr_node")
     .then(renderXmrNode)
-    .catch((e) => console.error(e));
+    // The saved address cannot be read, and no node is used until it is chosen again.
+    .catch((e) => {
+      document.getElementById("xmr-node-status").textContent = "";
+      document.getElementById("xmr-node-reset").classList.remove("hidden");
+      showError(errorEl, String(e));
+    });
 }
 
 async function saveXmrNode(url) {

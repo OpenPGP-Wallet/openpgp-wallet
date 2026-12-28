@@ -4558,7 +4558,7 @@ pub fn rescan_private_funds(data_dir: &Path) -> Result<()> {
 }
 
 /// Monero node chosen in Settings (`None`: the default public nodes).
-pub fn xmr_node(data_dir: &Path) -> Option<String> {
+pub fn xmr_node(data_dir: &Path) -> Result<Option<String>> {
     monero::custom_node(data_dir)
 }
 

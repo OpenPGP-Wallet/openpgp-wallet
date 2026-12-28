@@ -867,6 +867,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("adresse de nœud invalide : hôte manquant", "invalid node address: missing host"),
     ("nœud distant : https:// obligatoire (http:// seulement pour un nœud local)", "remote node: https:// required (http:// only for a local node)"),
     ("enregistrement du nœud Monero impossible", "could not save the Monero node"),
+    ("adresse de votre nœud Monero illisible — choisissez-le de nouveau dans les réglages", "the address of your Monero node cannot be read — choose it again in Settings"),
     ("réanalyse Zcash protégée : demande impossible", "shielded Zcash rescan: request failed"),
     ("suppression du nœud Monero impossible", "could not remove the Monero node"),
     ("état Monero illisible", "unreadable Monero state"),
@@ -11240,7 +11241,7 @@ fn remove_custom_network(chain_id: u64, app: tauri::AppHandle) -> Result<(), Str
 /// Monero node chosen in Settings (`None`: the default public nodes).
 #[tauri::command]
 fn xmr_node(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    Ok(api::xmr_node(&data_dir(&app)?))
+    api::xmr_node(&data_dir(&app)?).t_err()
 }
 
 /// "Rescan from the beginning" (Settings): Monero and shielded Zcash reread from

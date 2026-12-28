@@ -1,5 +1,5 @@
-//! Files that must survive a crash or a power cut: the vault, the FROST seat, and the lists
-//! the user fills in (contacts, accounts, profiles).
+//! Files that must survive a crash or a power cut: the vault, the FROST seat, the lists the
+//! user fills in (contacts, accounts, profiles), the connections to sites, the Monero state.
 //!
 //! A file written then renamed over the old one is atomic for the file system, but its
 //! content may still be in the system's cache when the new name is recorded. A power
@@ -52,7 +52,7 @@ pub fn replace(path: &Path, temporary: &Path, content: &[u8]) -> std::io::Result
 
 /// Content of `path`, `None` if it does not exist. A backup or an antivirus can hold a file
 /// for an instant: a few more tries before giving up.
-fn read(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+pub(crate) fn read(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     let mut waits_ms = [50, 100, 200].into_iter();
     loop {
         match std::fs::read(path) {
