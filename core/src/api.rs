@@ -3545,11 +3545,11 @@ fn wait_for_success(rpc: &eth_rpc::EthRpc, hash: &str, answered: bool) -> Result
     loop {
         match rpc.receipt_status(hash) {
             Ok(Some(true)) => return Ok(()),
-            Ok(Some(false)) => anyhow::bail!("l'autorisation du jeton a échoué on-chain ({hash}) — échange interrompu, rien d'autre n'a été envoyé"),
+            Ok(Some(false)) => anyhow::bail!("l'autorisation du jeton a échoué on-chain ({hash}) — échange interrompu avant son envoi"),
             _ if started.elapsed() > APPROVE_WAIT => {
                 anyhow::ensure!(
                     answered,
-                    "l'autorisation du jeton n'est peut-être pas partie ({hash}) — rien d'autre n'a été envoyé, relancez l'échange"
+                    "l'autorisation du jeton n'est peut-être pas partie ({hash}) — l'échange lui-même n'a pas été envoyé, relancez-le"
                 );
                 anyhow::bail!("autorisation envoyée ({hash}) mais pas encore confirmée par le réseau — relancez l'échange dans un instant (l'autorisation restera acquise)")
             }
@@ -11015,7 +11015,8 @@ mod tests {
             (Ok(5), 4)
         );
         for (answer, said) in [
-            (lost, "n'est peut-être pas partie"),
+            // Not "nothing else": a reset to zero may have left before.
+            (lost, "l'échange lui-même n'a pas été envoyé, relancez-le"),
             (("200 OK", TAKEN), "autorisation envoyée"),
         ] {
             let error = approve(vec![answer, ("200 OK", PENDING)]).0.unwrap_err();
@@ -11024,6 +11025,7 @@ mod tests {
         let (error, asked) = approve(vec![lost, ("200 OK", REVERTED)]);
         let error = error.unwrap_err();
         assert!(error.contains("a échoué on-chain"), "{error}");
+        assert!(error.ends_with("interrompu avant son envoi"), "{error}");
         assert_eq!(asked, 3);
         let (error, asked) = approve(vec![("200 OK", REFUSED)]);
         let error = error.unwrap_err();
