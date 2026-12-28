@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use frost_zec::wire;
-use openpgp_wallet_core::zcash_frost::{self, Net, SeatUnlock};
+use openpgp_wallet_core::zcash_frost::{self, Net, SeatUnlock, Slot};
 
 /// The throwaway password the seat of a test folder is encrypted with, next to
 /// its throwaway seed. Test folders only: the app's seats use the device
@@ -119,7 +119,7 @@ fn main() -> Result<()> {
             let via = PathBuf::from(required(&args, "--via")?);
             let to = required(&args, "--to")?;
             let prepared = if command == "move-out" {
-                zcash_frost::move_out_prepare(&dir, net, to)?
+                zcash_frost::move_out_prepare(&dir, net, Slot::Current, to)?
             } else {
                 let amount: u64 = required(&args, "--amount")?.parse().context("--amount in zatoshis")?;
                 zcash_frost::send_prepare(&dir, net, to, amount, option(&args, "--memo"))?
@@ -131,6 +131,7 @@ fn main() -> Result<()> {
             if let Some(left) = prepared.remaining {
                 println!("  left for the next move-out: {} notes, {} zat", left.notes, left.amount);
             }
+            zcash_frost::check_network_version(&prepared)?;
             let seed = seed(&dir)?;
             let unlock = SeatUnlock { seed: &seed, password: EXAMPLE_PASSWORD };
             let (pending, payload, report) = zcash_frost::send_request(&dir, &prepared, &unlock)?;

@@ -495,9 +495,12 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
     let mut last = anyhow!("nœud NEAR injoignable");
     for node in net.rpc {
         let value: Value = match client().post(node).json(&body).send() {
+            // The nodes give the error of a call with 400, and 408 when the transaction was
+            // routed but not executed before their own deadline ("TIMEOUT_ERROR").
             Ok(response)
                 if response.status().is_success()
-                    || response.status() == reqwest::StatusCode::BAD_REQUEST =>
+                    || response.status() == reqwest::StatusCode::BAD_REQUEST
+                    || response.status() == reqwest::StatusCode::REQUEST_TIMEOUT =>
             {
                 match response.json_limited() {
                     Ok(value) => value,
@@ -518,7 +521,12 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
                 continue;
             }
         };
-        return submit_outcome(reply(&value), signed, uncertain);
+        match reply(&value) {
+            // The node failed, maybe once the transaction was routed (nearcore, source read on
+            // 2026-12-28): the next one tells.
+            Err(e) if e.name == "INTERNAL_ERROR" => uncertain = true,
+            outcome => return submit_outcome(outcome, signed, uncertain),
+        }
     }
     Err(if uncertain {
         crate::wallet_flow::maybe_sent(&signed.hash)
@@ -565,21 +573,36 @@ fn compact(value: &Value) -> String {
 
 // --- History -------------------------------------------------------------------------------
 
+/// The `field` list of an answer of the transaction index. A refusal is an error, never an
+/// empty list: after an uncertain payment, the user looks for it there.
+fn indexed(net: &Network, path: &str, body: Value, field: &str) -> Result<Vec<Value>> {
+    let response = client()
+        .post(format!("{}{path}", net.tx_index))
+        .json(&body)
+        .send()
+        .context("index NEAR injoignable")?;
+    let status = response.status();
+    ensure!(status.is_success(), "index NEAR : réponse {status}");
+    let mut reply: Value = response
+        .json_limited()
+        .context("réponse de l'index NEAR illisible")?;
+    match reply.get_mut(field).map(Value::take) {
+        Some(Value::Array(list)) => Ok(list),
+        _ => bail!("réponse de l'index NEAR illisible"),
+    }
+}
+
 /// NEAR transfers of the address (sent and received, including from a contract,
 /// excluding gas refunds), most recent first.
 pub fn history(net: &Network, account: &str, limit: usize) -> Result<Vec<history::TxEntry>> {
     let account = parse_account(account)?;
-    let list: Value = client()
-        .post(format!("{}/v0/account", net.tx_index))
-        .json(&json!({ "account_id": account }))
-        .send()
-        .context("index NEAR injoignable")?
-        .json_limited()
-        .context("réponse de l'index NEAR illisible")?;
-    let mut txs: Vec<(u64, String)> = list["account_txs"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+    let list = indexed(
+        net,
+        "/v0/account",
+        json!({ "account_id": account }),
+        "account_txs",
+    )?;
+    let mut txs: Vec<(u64, String)> = list
         .iter()
         .filter_map(|t| {
             Some((
@@ -594,18 +617,8 @@ pub fn history(net: &Network, account: &str, limit: usize) -> Result<Vec<history
     let mut entries = Vec::new();
     for chunk in txs.chunks(20) {
         let hashes: Vec<&str> = chunk.iter().map(|t| t.1.as_str()).collect();
-        let details: Value = client()
-            .post(format!("{}/v0/transactions", net.tx_index))
-            .json(&json!({ "tx_hashes": hashes }))
-            .send()
-            .context("index NEAR injoignable")?
-            .json_limited()
-            .context("réponse de l'index NEAR illisible")?;
-        for tx in details["transactions"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
+        let body = json!({ "tx_hashes": hashes });
+        for tx in &indexed(net, "/v0/transactions", body, "transactions")? {
             if let Some(entry) = history_entry(tx, &account) {
                 entries.push(entry);
             }
@@ -746,6 +759,104 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(refused.starts_with("transaction NEAR refusée"), "{refused}");
+    }
+
+    /// A slow network: the node answers HTTP 408 with this body (real answer of the four
+    /// nodes, 2026-12-27) although it routed the transaction. Never shown as a failure, or
+    /// the user would pay twice.
+    #[test]
+    fn a_slow_network_is_never_reported_as_a_refusal() {
+        use crate::btc_rpc::tests::local_server;
+        const TIMEOUT: &str = r#"{"jsonrpc":"2.0","error":{"name":"HANDLER_ERROR","cause":{"info":{"cause":"NOT_OBSERVED"},"name":"TIMEOUT_ERROR"},"code":-32000,"message":"Server error","data":"Timeout"},"id":"ow"}"#;
+        const BAD_NONCE: &str = r#"{"jsonrpc":"2.0","error":{"name":"HANDLER_ERROR","cause":{"info":{},"name":"INVALID_TRANSACTION"},"code":-32000,"message":"Server error","data":{"TxExecutionError":{"InvalidTxError":{"InvalidNonce":{"ak_nonce":2,"tx_nonce":2}}}}},"id":"ow"}"#;
+        // As nearcore's source writes it.
+        const BROKEN: &str = r#"{"jsonrpc":"2.0","error":{"name":"HANDLER_ERROR","cause":{"info":{"debug_info":"block notification channel closed"},"name":"INTERNAL_ERROR"},"code":-32000,"message":"Server error","data":"The node reached its limits."},"id":"ow"}"#;
+        const DONE: &str = r#"{"jsonrpc":"2.0","result":{"status":{"SuccessValue":""},"transaction":{"hash":"Hash1"}},"id":"ow"}"#;
+        let signed = Signed {
+            bytes: vec![1],
+            hash: "Hash1".into(),
+        };
+        let submitted = |first: (&'static str, &'static str),
+                         second: (&'static str, &'static str)| {
+            let net = Network {
+                rpc: [
+                    local_server(first.0, first.1).0,
+                    local_server(second.0, second.1).0,
+                ],
+                tx_index: "",
+            };
+            submit(&net, &signed)
+        };
+        let send = |first, second| submitted(first, second).unwrap_err().to_string();
+        let slow = ("408 Request Timeout", TIMEOUT);
+        let refusal = ("400 Bad Request", BAD_NONCE);
+        let error = send(slow, refusal);
+        assert!(
+            error.starts_with("réseau NEAR lent") && error.contains("Hash1"),
+            "{error}"
+        );
+        // A 408 without the node's words, or a gateway's 503, then a refusal or nothing usable:
+        // maybe sent.
+        for first in [
+            ("408 Request Timeout", "<html>"),
+            ("503 Service Unavailable", ""),
+        ] {
+            for second in [
+                refusal,
+                ("408 Request Timeout", ""),
+                ("429 Too Many Requests", ""),
+            ] {
+                let error = send(first, second);
+                assert!(error.contains("peut-être partie"), "{error}");
+            }
+        }
+        // An error of the node itself: the next one is asked, and tells if it can.
+        for status in ["200 OK", "400 Bad Request"] {
+            for second in [refusal, (status, BROKEN)] {
+                let error = send((status, BROKEN), second);
+                assert!(error.contains("peut-être partie"), "{error}");
+            }
+            assert_eq!(
+                submitted((status, BROKEN), ("200 OK", DONE)).unwrap(),
+                "Hash1"
+            );
+        }
+        // What must not change: a refusal alone is a refusal, whatever the busy node before it.
+        let error = send(("429 Too Many Requests", ""), refusal);
+        assert!(error.starts_with("transaction NEAR refusée"), "{error}");
+    }
+
+    /// The index refuses to answer, or says something else: an error, not "no transaction".
+    #[test]
+    fn a_refused_history_is_not_an_empty_one() {
+        use crate::btc_rpc::tests::local_server;
+        let read = |status, body| {
+            let net = Network {
+                rpc: ["", ""],
+                tx_index: local_server(status, body).0,
+            };
+            history(&net, "alice.near", 10)
+                .map(|entries| entries.len())
+                .map_err(|e| e.to_string())
+        };
+        // Real answer for an account never used (2026-12-28).
+        assert_eq!(read("200 OK", r#"{"account_txs":[],"txs_count":0}"#), Ok(0));
+        assert_eq!(
+            read("429 Too Many Requests", r#"{"error":"limit"}"#),
+            Err("index NEAR : réponse 429 Too Many Requests".into())
+        );
+        for other in [
+            "[]",
+            r#"{"error":"limit"}"#,
+            // The list, then no details.
+            r#"{"account_txs":[{"tx_block_height":1,"transaction_hash":"A"}]}"#,
+        ] {
+            assert_eq!(
+                read("200 OK", other),
+                Err("réponse de l'index NEAR illisible".into()),
+                "{other}"
+            );
+        }
     }
 
     fn key(index: u32) -> SigningKey {
@@ -1075,5 +1186,18 @@ mod tests {
             let block = rpc_ok(&only, "block", json!({ "finality": "final" })).unwrap();
             assert!(block["header"]["hash"].is_string());
         }
+    }
+
+    /// Live, mainnet and testnet: a used account has its movements, and an account never used
+    /// has an empty list, not an error. `cargo test -- --ignored real_near_history --nocapture`
+    #[test]
+    #[ignore]
+    fn real_near_history_of_used_and_unused_accounts() {
+        let found = history(&MAINNET, "relay.tg", 5).unwrap();
+        println!("{} mouvements", found.len());
+        assert!(!found.is_empty());
+        let unused = hex::encode([0x5a; 32]);
+        assert!(history(&MAINNET, &unused, 5).unwrap().is_empty());
+        assert!(history(&TESTNET, &unused, 5).unwrap().is_empty());
     }
 }

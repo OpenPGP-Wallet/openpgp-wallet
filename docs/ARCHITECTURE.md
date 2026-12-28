@@ -44,7 +44,8 @@ All wallet data lives in the app's data folder (on Windows, under `%APPDATA%`). 
 | `device_pubkey.asc` | The device's public key: the certificate others use to send encrypted messages |
 | Windows Credential Manager entries | The device vault secret (32 random bytes), and the device's PGP private key, itself encrypted with the password. Files (`device_vault_secret.hex`, `device_privkey.asc`) only as a fallback when the Credential Manager is unavailable |
 | `device_vault_biometric.bin`, `device_biometric_*` | Optional Windows Hello path: the master entropy encrypted under a random secret, that secret sealed by the TPM, and the name of the TPM key |
-| `device_vault.asc`, `device_vault_biometric.asc` | Only in a wallet from 2.20.2 or older not unlocked since the update: the former OpenPGP vault, converted and deleted at the next unlock |
+| `device_vault.asc` | Only in a wallet from 2.20.2 or older not unlocked with the password since the update: the former OpenPGP vault, converted and deleted at that unlock. Next to `device_vault_password.bin`, it is deleted only if it holds the same wallet: 2.20.2 or older, run again on the same folder, makes a new wallet there |
+| `device_vault_biometric.asc` | Only if Windows Hello was enabled in 2.20.2 or older and has not been used since that unlock, which writes this file: the OpenPGP vault for Windows Hello alone, converted and deleted at the next Windows Hello unlock, deleted when Windows Hello is disabled |
 | `profiles.json` | Profile labels and derivation indexes (no secret) |
 | `unlock_attempts*.json` | Failure counters for the unlock rate limit |
 | `zcash_shielded.sqlite`, `monero_wallet.json` | Local state of the private cryptos (viewing keys only, never spending keys) |

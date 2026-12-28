@@ -35,7 +35,7 @@ use zcash_client_backend::proto::service::{
 };
 use zcash_client_sqlite::{util::SystemClock, wallet::init::init_wallet_db, AccountUuid, WalletDb};
 use zcash_keys::keys::{UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedSpendingKey};
-use zcash_protocol::consensus::{target_time_between, BlockHeight, MainNetwork};
+use zcash_protocol::consensus::{target_time_between, BlockHeight, BranchId, MainNetwork};
 
 /// Birthday height of every shielded account: just before the first app version
 /// that shows a u1 address (the chain was at 3,505,105 on 2026-10-03).
@@ -770,7 +770,7 @@ fn spending_keys(seed: &[u8], profile: u32) -> Result<SpendingKeys> {
     Ok(SpendingKeys::new(usk, standalone))
 }
 
-/// Signs the proposal and broadcasts its transactions; returns the last identifier.
+/// Signs the proposal, broadcasts its transaction and returns its identifier.
 fn create_and_broadcast<N: std::fmt::Display>(
     db: &mut Db,
     proposal: &Proposal<crate::zcash::FeeRule, N>,
@@ -778,7 +778,7 @@ fn create_and_broadcast<N: std::fmt::Display>(
 ) -> Result<String> {
     // Input selection and change error types: specific to the proposal, never produced
     // while building.
-    let txids = create_proposed_transactions::<
+    let txid = *create_proposed_transactions::<
         _,
         _,
         std::convert::Infallible,
@@ -797,18 +797,43 @@ fn create_and_broadcast<N: std::fmt::Display>(
         proposal,
         None,
     )
-    .map_err(|e| anyhow!("transaction Zcash protégée : construction impossible ({e})"))?;
-    let mut last = String::new();
-    for txid in txids {
-        let tx = db
-            .get_transaction(txid)?
-            .context("transaction Zcash protégée introuvable après sa construction")?;
-        let mut raw = Vec::new();
-        tx.write(&mut raw)
-            .context("sérialisation de la transaction Zcash impossible")?;
-        last = zcash::broadcast(&raw, &txid.to_string())?;
+    .map_err(|e| anyhow!("transaction Zcash protégée : construction impossible ({e})"))?
+    .first();
+    let tx = db
+        .get_transaction(txid)?
+        .context("transaction Zcash protégée introuvable après sa construction")?;
+    let mut raw = Vec::new();
+    tx.write(&mut raw)
+        .context("sérialisation de la transaction Zcash impossible")?;
+    zcash::broadcast(&raw, &txid.to_string())
+}
+
+/// The end of every spend: checks that it is a single transaction (the funds must not stop on
+/// the way, see `check_recipient`), that this version knows the branch of the network's next
+/// block and that the proposal is for it, has the summary confirmed, unlocks the seed, then
+/// signs and broadcasts the proposal. `Ok(None)`: confirmation declined.
+fn confirm_and_send<N: std::fmt::Display>(
+    db: &mut Db,
+    profile: u32,
+    proposal: &Proposal<crate::zcash::FeeRule, N>,
+    summary: &SpendSummary,
+    confirm: impl FnOnce(&SpendSummary) -> bool,
+    seed: impl FnOnce() -> Result<zeroize::Zeroizing<Vec<u8>>>,
+) -> Result<Option<String>> {
+    let steps = proposal.steps().len();
+    anyhow::ensure!(
+        steps == 1,
+        "envoi Zcash protégé impossible ({steps} transactions)"
+    );
+    let prepared = BranchId::for_height(&MainNetwork, proposal.min_target_height().into());
+    zcash::check_prepared(prepared, zcash::next_block()?.1)?;
+    if !confirm(summary) {
+        return Ok(None);
     }
-    Ok(last)
+    let seed = seed()?;
+    // Locked in RAM like on every other path that unlocks the seed (no swap to disk).
+    let _seed_lock = crate::memory_guard::lock(&seed);
+    create_and_broadcast(db, proposal, &spending_keys(&seed, profile)?).map(Some)
 }
 
 /// Insufficient funds, in plain words: library messages recorded live
@@ -837,9 +862,10 @@ fn insufficient(message: &str) -> Option<anyhow::Error> {
 /// wallet's FROST accounts, whose keys use `use_qsk = true`, and ZIP 326 forbids
 /// sending Orchard-pool funds to such keys at any point. Other recipients may
 /// still be paid from Orchard notes, which leave their sealed pool through the
-/// turnstile.
-fn ironwood_only(data_dir: &Path, to: &str) -> Result<bool> {
-    crate::zcash_frost::holds_mainnet_address(data_dir, to)
+/// turnstile. The file of a FROST account may be unreadable: `to` could then be that
+/// account, so Orchard notes stay where they are, and the send can go on.
+fn ironwood_only(data_dir: &Path, to: &str) -> bool {
+    crate::zcash_frost::holds_mainnet_address(data_dir, to).unwrap_or(true)
 }
 
 /// The account's Orchard-pool funds, confirmed or not: those a send to a FROST
@@ -926,28 +952,30 @@ pub fn shield(
         fee,
         recipient: address(&ufvk)?,
     };
-    if !confirm(&summary) {
-        return Ok(None);
-    }
-    let seed = seed()?;
-    // Locked in RAM like on every other path that unlocks the seed (no swap to disk).
-    let _seed_lock = crate::memory_guard::lock(&seed);
-    create_and_broadcast(&mut db, &proposal, &spending_keys(&seed, profile)?).map(Some)
+    confirm_and_send(&mut db, profile, &proposal, &summary, confirm, seed)
 }
 
 /// Can the recipient receive without Sapling (transparent, or a unified address
-/// with an Orchard receiver)? Returns the address as read (see
+/// with an Orchard receiver), in a single transaction? Returns the address as read (see
 /// `zcash::canonical_address`: trimmed, in lower case if it was typed in upper case)
 /// and its decoding.
 pub fn check_recipient(address: &str) -> Result<(String, zcash_address::ZcashAddress)> {
     let (text, parsed) = zcash::canonical_address(address)?;
+    // A TEX address (ZIP 320) only takes transparent funds: from shielded ones, the library pays
+    // it in two transactions, through a one-time address of this wallet. If the second one does
+    // not leave, the recipient has nothing, and the app can neither show nor spend what waits
+    // there.
+    anyhow::ensure!(
+        !text.starts_with("tex1"),
+        "une adresse tex1… ne prend que des ZEC transparents : payez-la depuis la carte Zcash (au besoin, envoyez-y d'abord ces fonds, à votre adresse t1…)"
+    );
     anyhow::ensure!(
         parsed.can_receive_as(PoolType::ORCHARD) || parsed.can_receive_as(PoolType::TRANSPARENT),
         "adresse Zcash Sapling seule (zs…) pas prise en charge — demandez une adresse u1… ou t1…"
     );
     // zu1 / tu1: unified addresses of ZIP 316 Revision 2 (shielded only / with a
     // transparent receiver), which other wallets may hand out; the app's own stay u1.
-    let mainnet = ["u1", "zu1", "tu1", "t1", "t3", "tex1"]
+    let mainnet = ["u1", "zu1", "tu1", "t1", "t3"]
         .iter()
         .any(|prefix| text.starts_with(prefix));
     anyhow::ensure!(mainnet, "adresse Zcash d'un autre réseau (test) — refusée");
@@ -973,7 +1001,7 @@ pub fn send(
     let value = Zatoshis::from_u64(amount).map_err(|_| anyhow!("montant hors limites"))?;
     let request = TransactionRequest::new(vec![Payment::without_memo(recipient, value)])
         .map_err(|e| anyhow!("demande de paiement invalide ({e:?})"))?;
-    let (spend_policy, orchard_left) = if ironwood_only(data_dir, to)? {
+    let (spend_policy, orchard_left) = if ironwood_only(data_dir, to) {
         (
             SpendPolicy::shielded_pools([ShieldedPool::Ironwood]),
             orchard_total(&db, account)?,
@@ -1003,13 +1031,7 @@ pub fn send(
         fee: proposal_fee(&proposal),
         recipient: to.trim().to_string(),
     };
-    if !confirm(&summary) {
-        return Ok(None);
-    }
-    let seed = seed()?;
-    // Locked in RAM like on every other path that unlocks the seed (no swap to disk).
-    let _seed_lock = crate::memory_guard::lock(&seed);
-    create_and_broadcast(&mut db, &proposal, &spending_keys(&seed, profile)?).map(Some)
+    confirm_and_send(&mut db, profile, &proposal, &summary, confirm, seed)
 }
 
 /// Proposal to send ALL spendable shielded funds (fee deducted through the
@@ -1078,7 +1100,7 @@ pub fn max_amount(data_dir: &Path, profile: u32, to: &str) -> Result<u64> {
         .context("fonds protégés pas encore prêts (synchronisation en cours)")?;
     let account = find_account(&db, profile)?
         .context("fonds protégés pas encore prêts (synchronisation en cours)")?;
-    let ironwood_only = ironwood_only(data_dir, to)?;
+    let ironwood_only = ironwood_only(data_dir, to);
     Ok(max_proposal(&mut db, account, recipient, ironwood_only)?.1)
 }
 
@@ -1097,20 +1119,14 @@ pub fn send_max(
     let mut db = open(data_dir)?;
     let account = find_account(&db, profile)?
         .context("fonds protégés pas encore prêts (synchronisation en cours)")?;
-    let ironwood_only = ironwood_only(data_dir, to)?;
+    let ironwood_only = ironwood_only(data_dir, to);
     let (proposal, amount) = max_proposal(&mut db, account, recipient, ironwood_only)?;
     let summary = SpendSummary {
         amount,
         fee: proposal_fee(&proposal),
         recipient: to.trim().to_string(),
     };
-    if !confirm(&summary) {
-        return Ok(None);
-    }
-    let seed = seed()?;
-    // Locked in RAM like on every other path that unlocks the seed (no swap to disk).
-    let _seed_lock = crate::memory_guard::lock(&seed);
-    create_and_broadcast(&mut db, &proposal, &spending_keys(&seed, profile)?).map(Some)
+    confirm_and_send(&mut db, profile, &proposal, &summary, confirm, seed)
 }
 
 // --- In-memory block cache (for the duration of one sync) ------------------------
@@ -1120,7 +1136,7 @@ pub struct CacheError(String);
 
 impl std::fmt::Display for CacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "cache de blocs : {}", self.0)
+        write!(f, "block cache: {}", self.0)
     }
 }
 
@@ -1136,7 +1152,7 @@ fn height_of(block: &CompactBlock) -> BlockHeight {
 }
 
 fn poisoned() -> CacheError {
-    CacheError("verrou empoisonné".into())
+    CacheError("poisoned lock".into())
 }
 
 impl BlockSource for MemoryCache {
@@ -1233,6 +1249,22 @@ mod tests {
             !dir.join(WALLET_FILE).exists(),
             "base recréée par une lecture"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A FROST account file that cannot be read stops no send: a shielded recipient may
+    /// be that account, so Orchard notes stay; a transparent one cannot.
+    #[test]
+    fn an_unreadable_frost_account_only_keeps_orchard_notes() {
+        let dir = std::env::temp_dir().join(format!("zec-shielded-frost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shielded = address(&viewing_key(&SEED, 0).unwrap()).unwrap();
+        let transparent = "t1VtnnhTYhmADh7L2uKU3Sev7GscBHT6HfE";
+        assert!(!ironwood_only(&dir, &shielded));
+        std::fs::write(dir.join("zcash_frost_main.json"), b"{").unwrap();
+        assert!(ironwood_only(&dir, &shielded));
+        assert!(!ironwood_only(&dir, transparent));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1428,6 +1460,21 @@ mod tests {
             !parsed.can_receive_as(zcash_protocol::PoolType::SAPLING)
                 && !parsed.can_receive_as(zcash_protocol::PoolType::TRANSPARENT)
         );
+    }
+
+    /// A TEX address would be paid in two transactions: left to the transparent card, which
+    /// pays it in one. ZIP 320's own vector, also in upper case.
+    #[test]
+    fn a_tex_address_is_left_to_the_transparent_card() {
+        let tex = "tex10wur2u9clts5dcpu2vc6qg93uzyj7cca2xm732";
+        for address in [tex.to_string(), format!(" {} ", tex.to_uppercase())] {
+            let refused = check_recipient(&address).unwrap_err().to_string();
+            assert!(
+                refused.contains("tex1… ne prend que des ZEC transparents"),
+                "{refused}"
+            );
+            assert!(zcash::parse_recipient(&address).is_ok(), "{address}");
+        }
     }
 
     /// Recipients: t1 and Orchard u1 accepted; Sapling-only refused.

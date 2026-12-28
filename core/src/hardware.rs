@@ -14,7 +14,9 @@
 
 use crate::ledger::{self, Transport};
 use crate::trezor::{self, Trezor};
-use crate::{api, btc_rpc, btc_tx, eth_rpc, external_wallets, sol_rpc, sol_tx, wallet_flow};
+use crate::{
+    api, btc_rpc, btc_tx, durable, eth_rpc, external_wallets, sol_rpc, sol_tx, wallet_flow,
+};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -56,20 +58,15 @@ struct HardwareAccountsData {
 }
 
 fn load(data_dir: &Path) -> HardwareAccountsData {
-    std::fs::read_to_string(data_dir.join(HARDWARE_ACCOUNTS_FILE))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    durable::json(&data_dir.join(HARDWARE_ACCOUNTS_FILE))
 }
 
-/// Atomic write (temporary file, then rename): never a half-written file if
-/// interrupted.
+fn load_to_change(data_dir: &Path) -> Result<HardwareAccountsData> {
+    durable::json_to_change(&data_dir.join(HARDWARE_ACCOUNTS_FILE))
+}
+
 fn save(data_dir: &Path, data: &HardwareAccountsData) -> Result<()> {
-    let content =
-        serde_json::to_string_pretty(data).context("sérialisation des comptes matériels")?;
-    let tmp = data_dir.join(format!("{HARDWARE_ACCOUNTS_FILE}.tmp"));
-    std::fs::write(&tmp, content).context("écriture des comptes matériels")?;
-    std::fs::rename(&tmp, data_dir.join(HARDWARE_ACCOUNTS_FILE))
+    durable::write_json(&data_dir.join(HARDWARE_ACCOUNTS_FILE), data)
         .context("écriture des comptes matériels")
 }
 
@@ -78,7 +75,7 @@ pub fn list_accounts(data_dir: &Path) -> Vec<HardwareAccount> {
 }
 
 pub fn remove_account(data_dir: &Path, id: u32) -> Result<()> {
-    let mut data = load(data_dir);
+    let mut data = load_to_change(data_dir)?;
     let before = data.accounts.len();
     data.accounts.retain(|a| a.id != id);
     ensure!(data.accounts.len() < before, "compte matériel introuvable");
@@ -280,7 +277,7 @@ pub fn connect_device(
     );
     let mut session = open(device)?;
     let mut account = read_account(&mut session, device, network, label)?;
-    let mut data = load(data_dir);
+    let mut data = load_to_change(data_dir)?;
     ensure!(
         data.accounts.len() < MAX_ACCOUNTS,
         "nombre maximal de comptes matériels atteint"

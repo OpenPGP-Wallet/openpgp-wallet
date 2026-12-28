@@ -2,6 +2,7 @@ use crate::http_limit::Limited;
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 /// Call to simulate with `EthRpc::simulate_v1`.
 pub struct SimCallRequest<'a> {
@@ -56,7 +57,7 @@ fn shared_client() -> &'static reqwest::blocking::Client {
         reqwest::blocking::Client::builder()
             // Without an explicit timeout, reqwest waits forever for a node that never
             // answers, blocking the whole app on that call.
-            .timeout(std::time::Duration::from_secs(30))
+            .timeout(Duration::from_secs(30))
             .build()
             .expect("configuration du client HTTP valide")
     })
@@ -328,7 +329,8 @@ impl EthRpc {
     /// Broadcasts an already signed transaction (raw RLP) and returns its hash
     /// (Keccak-256 of the signed transaction, computed here). Without a clear answer,
     /// it is "maybe sent" (see `wallet_flow::maybe_sent`); if the node already knows
-    /// it, it is the same transaction, already sent.
+    /// it, it is the same transaction, already sent. A gateway that turns the request
+    /// away (429, 403) hands nothing on, even when it says so in a page of text.
     pub fn send_raw_transaction(&self, raw_tx: &[u8]) -> Result<String> {
         use sha3::{Digest, Keccak256};
         let hash = format!("0x{}", hex::encode(Keccak256::digest(raw_tx)));
@@ -345,16 +347,32 @@ impl EthRpc {
                     &hash,
                 )
             })?;
-        let resp: Value = response
-            .json_limited()
-            .map_err(|_| crate::wallet_flow::maybe_sent(&hash))?;
-        if let Some(err) = resp.get("error") {
-            if err
-                .to_string()
-                .to_ascii_lowercase()
-                .contains("already known")
+        let status = response.status();
+        let resp: Value = match response.json_limited() {
+            Ok(resp) => resp,
+            Err(_)
+                if status.is_client_error()
+                    && !crate::wallet_flow::server_error_may_have_sent(status) =>
             {
+                return Err(anyhow!("erreur RPC eth_sendRawTransaction : HTTP {status}"));
+            }
+            Err(_) => return Err(crate::wallet_flow::maybe_sent(&hash)),
+        };
+        if let Some(err) = resp.get("error") {
+            if already_known(err) {
                 return Ok(hash);
+            }
+            if crate::wallet_flow::server_error_may_have_sent(status) || answer_lost(err) {
+                return Err(crate::wallet_flow::maybe_sent(&hash));
+            }
+            // This node gave the nonce a moment ago: what used it since may be this very
+            // transaction. Nitro asks a second sequencer when the first one's answer is lost.
+            if nonce_used(err) {
+                return if self.has_transaction(&hash) {
+                    Ok(hash)
+                } else {
+                    Err(crate::wallet_flow::maybe_sent(&hash))
+                };
             }
             return Err(anyhow!("erreur RPC eth_sendRawTransaction : {err}"));
         }
@@ -363,11 +381,234 @@ impl EthRpc {
             .map(String::from)
             .ok_or_else(|| crate::wallet_flow::maybe_sent(&hash))
     }
+
+    /// Whether the node knows this transaction. Asked a few times: what a sequencer took
+    /// reaches the other nodes a moment later.
+    fn has_transaction(&self, hash: &str) -> bool {
+        const LOOKS: u32 = 4;
+        const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
+        for look in 0..LOOKS {
+            if look > 0 {
+                std::thread::sleep(PAUSE);
+            }
+            match self.call("eth_getTransactionByHash", json!([hash])) {
+                Ok(found) if found.is_object() => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+}
+
+/// Error of a node that already has this very transaction, received from another one:
+/// "already known" (geth, reth, Erigon, Nethermind) or "Known transaction" (Besu).
+fn already_known(error: &Value) -> bool {
+    let error = error.to_string().to_ascii_lowercase();
+    error.contains("already known") || error.contains("\"known transaction\"")
+}
+
+/// Error of a node for which this nonce was already used by a transaction in a block.
+fn nonce_used(error: &Value) -> bool {
+    error
+        .to_string()
+        .to_ascii_lowercase()
+        .contains("nonce too low")
+}
+
+/// Error of a node that lost an answer of its own: on a rollup it hands the transaction over
+/// to the sequencer, which may have taken it (op-geth, op-reth and Nitro, sources read on
+/// 2026-12-28). Only the words tell: real refusals also come with the code of an "internal
+/// error", -32603.
+fn answer_lost(error: &Value) -> bool {
+    const WORDS: [&str; 18] = [
+        "timeout",
+        "timed out",
+        "deadline exceeded",
+        "connection",
+        "broken pipe",
+        "stream error",
+        "eof",
+        "invalid character",
+        "json-rpc response",
+        "http status 5",
+        "bad gateway",
+        "internal error",
+        "internal server error",
+        "error sending request",
+        "response body",
+        "deserialization error",
+        "http status server error",
+        "failed to publish transaction",
+    ];
+    // Go's client puts the status of the sequencer's own answer first: "524 : error code: 524".
+    let status = error
+        .get("message")
+        .and_then(Value::as_str)
+        .and_then(|said| said.split([' ', ':']).next()?.parse().ok())
+        .and_then(|code| reqwest::StatusCode::from_u16(code).ok());
+    let error = error.to_string().to_ascii_lowercase();
+    status.is_some_and(crate::wallet_flow::server_error_may_have_sent)
+        || WORDS.iter().any(|words| error.contains(words))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same transaction, already there: sent. A type the node does not know is a
+    /// refusal.
+    #[test]
+    fn a_transaction_the_node_already_has_counts_as_sent() {
+        let send = |answer: &'static str| {
+            let (node, _) = crate::btc_rpc::tests::local_server("200 OK", answer);
+            EthRpc::new(node).send_raw_transaction(&[1])
+        };
+        for known in [
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"already known"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Known transaction"}}"#,
+        ] {
+            assert!(send(known).unwrap().starts_with("0x"), "{known}");
+        }
+        let error =
+            send(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"unknown transaction type"}}"#)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            error.starts_with("erreur RPC eth_sendRawTransaction"),
+            "{error}"
+        );
+    }
+
+    /// The nonce was free a moment ago: what used it may be this very transaction, which is
+    /// looked for. Found, it is sent; otherwise it may have been, never refused.
+    #[test]
+    fn a_nonce_used_meanwhile_is_not_a_refusal() {
+        use std::sync::atomic::Ordering;
+        const NONE: &str = r#"{"jsonrpc":"2.0","id":1,"result":null}"#;
+        const FOUND: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"hash":"0x01"}}"#;
+        let send = |message: &str, then: Vec<(&'static str, &'static str)>| {
+            let refusal = json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32000, "message": message } });
+            let mut answers = vec![("200 OK", &*Box::leak(refusal.to_string().into_boxed_str()))];
+            answers.extend(then);
+            let (node, asked) = crate::btc_rpc::tests::local_answers(answers);
+            let sent = EthRpc::new(node)
+                .send_raw_transaction(&[1])
+                .map_err(|e| e.to_string());
+            (sent, asked.load(Ordering::SeqCst))
+        };
+        for said in [
+            // geth, reth and Erigon, Besu, Nitro's second sequencer.
+            "nonce too low: next nonce 5, tx nonce 4",
+            "Nonce too low",
+            "nonce too low: address 0x00, tx: 5 state: 6",
+        ] {
+            let (sent, asked) = send(said, vec![("200 OK", NONE), ("200 OK", FOUND)]);
+            assert_eq!(sent.unwrap().len(), 66, "{said}");
+            assert_eq!(asked, 3, "{said}");
+            let (unknown, asked) = send(said, vec![("200 OK", NONE)]);
+            let error = unknown.unwrap_err();
+            assert!(error.contains("peut-être partie"), "{said}: {error}");
+            assert_eq!(asked, 5, "{said}: looked for four times");
+            // The node no longer answers: not waited for.
+            let (unknown, asked) = send(said, vec![("503 Service Unavailable", "busy")]);
+            let error = unknown.unwrap_err();
+            assert!(error.contains("peut-être partie"), "{said}: {error}");
+            assert_eq!(asked, 2, "{said}");
+        }
+    }
+
+    /// The node lost the sequencer's answer: maybe sent, never refused. The words are those
+    /// of the nodes' sources; what is refused is still said so, whatever its code.
+    #[test]
+    fn a_lost_answer_is_never_reported_as_a_refusal() {
+        let send = |status, message: &str| {
+            let answer = json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32603, "message": message } });
+            let answer: &'static str = Box::leak(answer.to_string().into_boxed_str());
+            let (node, _) = crate::btc_rpc::tests::local_server(status, answer);
+            EthRpc::new(node)
+                .send_raw_transaction(&[1])
+                .unwrap_err()
+                .to_string()
+        };
+        for lost in [
+            // op-geth: the error of Go's own client.
+            "context deadline exceeded",
+            r#"Post "https://sequencer/": read tcp 10.0.0.1:1->10.0.0.2:443: read: connection reset by peer"#,
+            r#"Post "https://sequencer/": EOF"#,
+            "502 Bad Gateway: <html>",
+            "500 Internal Server Error: ",
+            "504 Gateway Timeout: ",
+            "operation timed out",
+            "Internal error",
+            "524 : error code: 524",
+            "503 Service Unavailable: ",
+            r#"Post "https://sequencer/": write tcp 10.0.0.1:1->10.0.0.2:443: write: broken pipe"#,
+            "stream error: stream ID 1; INTERNAL_ERROR; received from peer",
+            "invalid character '<' looking for beginning of value",
+            "JSON-RPC response has no result",
+            // op-reth.
+            "error sending request",
+            "error decoding response body",
+            "request or response body error",
+            "HTTP status server error (524 <unknown status code>)",
+            "sequencer returned HTTP status 502",
+            "deserialization error: expected value at line 1 column 1",
+            // Nitro.
+            "failed to publish transaction to any of the forwarding targets",
+            "Transaction sequencing hit timeout, result for the submitted transaction is not yet available: context deadline exceeded",
+        ] {
+            let error = send("200 OK", lost);
+            assert!(error.contains("peut-être partie"), "{lost}: {error}");
+        }
+        for refused in [
+            "nonce too high: address 0x00, tx: 7 state: 5",
+            "insufficient funds for gas * price + value: balance 0, tx cost 1, overshot 1",
+            "replacement transaction underpriced",
+            "max fee per gas less than block base fee: address 0x00, maxFeePerGas: 1, baseFee: 2",
+            "intrinsic gas too low: gas 21000, minimum needed 21064",
+            "txpool is full",
+            "transaction type not supported",
+            "failed to decode signed transaction",
+            "sequencer temporarily not available",
+            "sequencer returned HTTP status 429",
+            "429 Too Many Requests: slow down",
+            // Erigon's code comes in front of ordinary refusals.
+            "INTERNAL_ERROR: insufficient funds",
+        ] {
+            let error = send("200 OK", refused);
+            assert!(
+                error.starts_with("erreur RPC eth_sendRawTransaction") && error.contains(refused),
+                "{refused}: {error}"
+            );
+        }
+        // The status of a gateway that gave up speaks for itself.
+        let error = send("504 Gateway Timeout", "upstream");
+        assert!(error.contains("peut-être partie"), "{error}");
+        // Its pages are not JSON either: turned away, or lost on the way.
+        let page = |status| {
+            let (node, _) = crate::btc_rpc::tests::local_server(status, "<html>");
+            EthRpc::new(node)
+                .send_raw_transaction(&[1])
+                .unwrap_err()
+                .to_string()
+        };
+        for refused in ["429 Too Many Requests", "403 Forbidden"] {
+            assert_eq!(
+                page(refused),
+                format!("erreur RPC eth_sendRawTransaction : HTTP {refused}")
+            );
+        }
+        for lost in [
+            "200 OK",
+            "408 Request Timeout",
+            "502 Bad Gateway",
+            "503 Service Unavailable",
+        ] {
+            let error = page(lost);
+            assert!(error.contains("peut-être partie"), "{lost}: {error}");
+        }
+    }
 
     const TOKEN: [u8; 20] = [0x11; 20];
 

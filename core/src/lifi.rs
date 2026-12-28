@@ -5,11 +5,15 @@
 //! memo or a CoW order. It is verified before signing:
 //! - EVM source: simulation (`eth_simulateV1`) of the approval and the call, then
 //!   reading the events emitted by the LI.FI contract. Only the token sold leaves
-//!   the user, for the exact amount, and the recipient emitted by the contract is
-//!   the one shown. A bridge that keeps the recipient off-chain ("Relay
-//!   depository") is dropped and a new quote requested without it. Avalanche: its
-//!   nodes do not simulate, so the recipient is read from the calldata (EVM
-//!   destination only);
+//!   the user, for the exact amount, and the recipient the contract declares is the
+//!   one shown. Avalanche: its nodes do not simulate, so the recipient is read from
+//!   the calldata (EVM destination only). Declared is not forced: for many bridges
+//!   the contract repeats the address LI.FI wrote, and hands the money to another
+//!   field of the call without comparing the two. The bridges whose contract does
+//!   force the recipient are asked first (`CHECKED_BRIDGES`, `forces_receiver`);
+//!   with any other, the confirmation dialog says that the arrival address could not
+//!   be checked. A bridge that does not even declare it ("Relay depository" towards
+//!   Solana or Bitcoin) is dropped and a new quote requested without it;
 //! - Solana source: simulation of the effects on the user's accounts (same check as
 //!   Jupiter, see `api::send_lifi_solana`); the recipient, handled off-chain by the
 //!   bridge, cannot be verified, and the confirmation dialog says so;
@@ -24,7 +28,7 @@
 //! offered.
 
 use crate::http_limit::Limited;
-use crate::{btc_psbt, btc_tx, derivation, eth_rpc, evm_sign, tokens, wallet_flow};
+use crate::{btc_psbt, btc_tx, derivation, eth_rpc, evm_sign, sol_spl, tokens, wallet_flow};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -55,6 +59,19 @@ pub const NO_CONFIRMED_BTC: &str = "aucun BTC confirmé sur votre adresse : LI.F
 /// Maximum number of new quotes requested when the proposed bridge keeps the
 /// recipient off-chain.
 pub const MAX_ROUTE_ATTEMPTS: usize = 3;
+/// Bridges asked for first from an EVM network, as LI.FI names them: the functions of
+/// its contract they go through force the recipient (`forces_receiver`, which looks at
+/// the transaction itself, never at these names). None of them reaches Bitcoin. Arbitrum's
+/// own bridge would force it too, but always wants its fee on top (`FeeOnTop`).
+pub const CHECKED_BRIDGES: [&str; 7] = [
+    "across",
+    "celercircle",
+    "celercirclefast",
+    "mayan",
+    "mayanFastMCTP",
+    "polymer",
+    "polymerStandard",
+];
 
 fn shared_client() -> &'static reqwest::blocking::Client {
     static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
@@ -249,11 +266,38 @@ fn hex_u128(value: Option<&Value>) -> Result<u128> {
         .context("montant hexadécimal LI.FI illisible")
 }
 
+/// LI.FI answered that it has no quote for this request (no route, amount too small,
+/// bridge name it does not know), with its own message.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "devis LI.FI refusé : {}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The transaction carries another amount of the network's coin than the one asked for:
+/// this bridge (LI.FI's name for it) wants its fee on top. Refused, since the confirmation
+/// shows the amount alone; another bridge can be asked for.
+#[derive(Debug)]
+pub struct FeeOnTop(pub String);
+
+impl std::fmt::Display for FeeOnTop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "transaction LI.FI avec un montant natif inattendu")
+    }
+}
+
+impl std::error::Error for FeeOnTop {}
+
 /// LI.FI quote for sending `amount` (units) of `from` (on `from_network`, from
 /// `from_address`) to `to` on `to_network`, delivered to `to_address`. `deny`:
-/// bridges to exclude; `allow`: the only bridge allowed (a new quote on the bridge
-/// already shown). The response is checked again (chains, tokens, amount,
-/// addresses, contract called) before being used.
+/// bridges to exclude; `allow`: the only bridges allowed (empty: any). The response is
+/// checked again (chains, tokens, amount, addresses, contract called) before being
+/// used.
 #[allow(clippy::too_many_arguments)]
 pub fn quote(
     from_network: &'static str,
@@ -264,7 +308,7 @@ pub fn quote(
     from_address: &str,
     to_address: &str,
     deny: &[String],
-    allow: Option<&str>,
+    allow: &[&str],
 ) -> Result<LifiQuote> {
     let mut params: Vec<(&str, String)> = vec![
         ("fromChain", from.chain.to_string()),
@@ -275,8 +319,8 @@ pub fn quote(
         ("fromAddress", from_address.to_string()),
         ("toAddress", to_address.to_string()),
         ("slippage", SLIPPAGE.to_string()),
-        // No contract call on arrival: the recipient emitted at departure is then indeed
-        // the one who receives.
+        // No contract call on arrival: it would decide by itself who receives (refused by
+        // `check_bridge_data` too).
         ("allowDestinationCall", "false".to_string()),
     ];
     if let Some(integrator) = INTEGRATOR {
@@ -288,8 +332,8 @@ pub fn quote(
     if !deny.is_empty() {
         params.push(("denyBridges", deny.join(",")));
     }
-    if let Some(bridge) = allow {
-        params.push(("allowBridges", bridge.to_string()));
+    if !allow.is_empty() {
+        params.push(("allowBridges", allow.join(",")));
     }
     let response = shared_client()
         .get(format!("{API_BASE}/quote"))
@@ -312,7 +356,7 @@ pub fn quote(
         if message.contains("No UTXOs found") {
             bail!(NO_CONFIRMED_BTC);
         }
-        bail!("devis LI.FI refusé : {message}");
+        bail!(Refused(message.to_string()));
     }
     parse_quote(
         &q,
@@ -409,10 +453,9 @@ fn parse_quote(
             );
         }
         let value = hex_u128(request.get("value"))?;
-        ensure!(
-            value == if from.native { amount } else { 0 },
-            "transaction LI.FI avec un montant natif inattendu"
-        );
+        if value != if from.native { amount } else { 0 } {
+            bail!(FeeOnTop(text(q, &["tool"])));
+        }
         if !from.native {
             ensure!(
                 text(estimate, &["approvalAddress"]).eq_ignore_ascii_case(diamond),
@@ -802,6 +845,8 @@ pub struct Expected<'a> {
     pub user: [u8; 20],
     /// Token sold (`None`: the network's native coin, sent as value).
     pub sell_token: Option<[u8; 20]>,
+    /// The network's native coin as a token (WETH, WBNB…).
+    pub wrapped_native: [u8; 20],
     pub amount: u128,
     pub diamond: [u8; 20],
     pub destination_chain: u64,
@@ -813,8 +858,9 @@ pub struct Expected<'a> {
 /// Outcome of a verification that found nothing abnormal.
 #[derive(Debug, PartialEq)]
 pub enum Verification {
-    /// Recipient emitted by the contract = recipient shown.
-    Verified,
+    /// Recipient declared by the contract = recipient shown. Whether the contract also
+    /// forces it is another question: `forces_receiver`.
+    Declared,
     /// The bridge keeps the recipient off-chain: route to drop.
     ReceiverHidden { bridge: String },
 }
@@ -859,7 +905,7 @@ type NonEvmReceiver = ([u8; 32], [u8; 32], Vec<u8>, bool);
 /// Checks the simulation of the approval (if any), then of the LI.FI call: all
 /// succeed; only the token sold leaves the user, for the exact amount; approvals
 /// only to the LI.FI contract, at most the amount; a single LI.FI transfer, to the
-/// right network, with no call on arrival; emitted recipient = recipient shown.
+/// right network, with no call on arrival; declared recipient = recipient shown.
 /// Pure function.
 pub fn verify_simulation(
     calls: &[eth_rpc::SimulatedCall],
@@ -943,7 +989,7 @@ pub fn verify_simulation(
     };
     check_bridge_data(bridge, expected)?;
     if matches!(expected.receiver, Receiver::Evm(_)) {
-        return Ok(Verification::Verified);
+        return Ok(Verification::Declared);
     }
     let chain = {
         let mut word = [0u8; 32];
@@ -970,7 +1016,7 @@ pub fn verify_simulation(
         };
         ensure!(matches, "la transaction LI.FI livrerait à une autre adresse que celle affichée — refus de signer");
     }
-    Ok(Verification::Verified)
+    Ok(Verification::Declared)
 }
 
 /// Verification without simulation (Avalanche): `BridgeData` read from the call.
@@ -992,6 +1038,155 @@ pub fn verify_static(calldata: &[u8], expected: &Expected) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Does the function of LI.FI's contract that is called FORCE the recipient declared
+/// in `BridgeData`, the only one the other checks look at? Yes for the functions
+/// listed here, read one by one in LI.FI's public contracts (lifinance/contracts,
+/// commit a145ac6f; the versions deployed on the app's networks on 2026-12-27): they
+/// deliver to that address, or refuse a call where the bridge is given another one.
+/// What they do not compare and that decides where the funds go is read here as well:
+/// - the addresses paid back when the bridge cannot deliver have to be the user's: with
+///   somebody else's, an order nobody fills would send them everything;
+/// - the token of the bridge's own order (Across, Mayan) has to be the one it is handed: with
+///   another one, the user's tokens would stay in a contract that anyone can empty;
+/// - the destination network (Mayan), and the USDC account that receives (Polymer to Solana).
+///
+/// Not covered, and said to the user: the amount received. LI.FI's fees and swaps come before
+/// the bridge, and what the bridge's order asks for in return (token, minimum, relayer's fee)
+/// is not read.
+///
+/// A function that is not listed (another bridge, a new version of the contract) is
+/// not an error: the recipient is then LI.FI's word, and the confirmation says so.
+pub fn forces_receiver(calldata: &[u8], expected: &Expected) -> Result<bool> {
+    let (selector, args) = calldata
+        .split_first_chunk::<4>()
+        .ok_or_else(|| anyhow!("appel LI.FI vide"))?;
+    // The bridge's own parameters: the last argument, second one without a swap before
+    // the bridge, third one with it.
+    let own = |argument: usize| -> Result<&[u8]> {
+        args.get(word_usize(args, argument * 32)?..)
+            .ok_or_else(|| anyhow!("données LI.FI tronquées"))
+    };
+    let user = padded(&expected.user);
+    // The token LI.FI's contract hands to the bridge, zero for the network's coin.
+    let handed = || Ok::<_, anyhow::Error>(decode_bridge_data(args)?.sending_asset);
+    Ok(match u32::from_be_bytes(*selector) {
+        // CelerCircleBridge: burns the USDC towards the declared recipient.
+        0xe0a4201c | 0x4f3b0759 => true,
+        0xa1f1ce43 => across_forces_receiver(own(1)?, &handed()?, &user)?,
+        0x1794958f => across_forces_receiver(own(2)?, &handed()?, &user)?,
+        0xf434d6ca => circle_forces_receiver(own(1)?, expected.receiver, &user)?,
+        0x17917a4e => circle_forces_receiver(own(2)?, expected.receiver, &user)?,
+        0xb4875292 => mayan_forces_receiver(own(1)?, &handed()?, expected)?,
+        0x80c65808 => mayan_forces_receiver(own(2)?, &handed()?, expected)?,
+        _ => false,
+    })
+}
+
+/// AcrossV4: (receiverAddress, refundAddress, sendingAssetId, …). The contract compares the
+/// first one with the declared recipient. For the network's coin it names the token of the
+/// deposit itself, otherwise it takes `sendingAssetId` as it is.
+fn across_forces_receiver(own: &[u8], handed: &[u8; 20], user: &[u8; 32]) -> Result<bool> {
+    let same_token = *handed == [0; 20] || word(own, 2 * 32)? == padded(handed);
+    Ok(same_token && word(own, 32)? == user)
+}
+
+/// PolymerCCTP: (polymerTokenFee, maxCCTPFee, nonEVMReceiver, solanaReceiverATA,
+/// minFinalityThreshold, refundRecipient, hookData). To an EVM network, the USDC is
+/// burned towards the declared recipient. To Solana, towards `solanaReceiverATA`,
+/// which the contract says it cannot compare with the address it declares: it has to
+/// be that address's own USDC account.
+fn circle_forces_receiver(own: &[u8], receiver: &Receiver, user: &[u8; 32]) -> Result<bool> {
+    let delivered = match receiver {
+        Receiver::Evm(_) => true,
+        Receiver::Solana(owner) => {
+            let usdc = token("usdc", "sol_mainnet").context("USDC absent de Solana")?;
+            let mint: [u8; 32] = bs58::decode(&usdc.address)
+                .into_vec()
+                .ok()
+                .and_then(|v| v.try_into().ok())
+                .context("mint invalide")?;
+            word(own, 3 * 32)? == sol_spl::find_associated_token_address(owner, &mint)
+        }
+        Receiver::Bitcoin { .. } => false,
+    };
+    Ok(delivered && word(own, 5 * 32)? == user)
+}
+
+/// Mayan: (nonEVMReceiver, mayanProtocol, protocolData, swapProtocol, swapData,
+/// middleToken, minMiddleAmount, refundRecipient, mayanAmountIn). The contract
+/// compares the address in `protocolData` (the call to Mayan) with the declared one,
+/// but neither the destination network, nor the address paid back, nor the token, all read
+/// here for the calls LI.FI makes today (Mayan's contracts as published on Sourcify).
+fn mayan_forces_receiver(own: &[u8], handed: &[u8; 20], expected: &Expected) -> Result<bool> {
+    let user = padded(&expected.user);
+    let chain = expected.destination_chain;
+    let Some((selector, order)) =
+        abi_bytes(own, word_usize(own, 2 * 32)?)?.split_first_chunk::<4>()
+    else {
+        return Ok(false);
+    };
+    // Mayan's forwarder first swaps the network's coin into `middleToken`. (Without a swap,
+    // `middleToken` is zero, which no order below may name.)
+    let taken = if *handed == [0; 20] {
+        word_address(own, 5 * 32)?
+    } else {
+        *handed
+    };
+    let token = word_address(order, 0)?;
+    let number = |index: usize| word_u128(order, index * 32);
+    let to_the_network = match u32::from_be_bytes(*selector) {
+        // Swift, createOrderWithToken(tokenIn, amountIn, (payloadType, trader, destAddr,
+        // destChainId, …), customPayload): an order nobody fills goes back to `trader`. For
+        // a token of zero, it takes the network's wrapped coin.
+        0xa3a30834 => {
+            let token = if token == [0; 20] {
+                expected.wrapped_native
+            } else {
+                token
+            };
+            token == taken
+                && number(2)? == 1
+                && word(order, 3 * 32)? == user
+                && wormhole_chain(chain) == Some(number(5)?)
+        }
+        // FastMCTP, createOrder(tokenIn, amountIn, circleMaxFee, destDomain, …): the USDC
+        // crosses in any case, and is paid out as is if the order is not filled.
+        0x2337e236 => token == taken && circle_domain(chain) == Some(number(3)?),
+        // FastMCTP, bridge(tokenIn, amountIn, redeemFee, circleMaxFee, gasDrop, destAddr,
+        // destDomain, referrerAddress, referrerBps, payloadType, …).
+        0xf58b6de8 => token == taken && number(9)? == 1 && circle_domain(chain) == Some(number(6)?),
+        _ => false,
+    };
+    Ok(to_the_network && word(own, 7 * 32)? == user)
+}
+
+/// Wormhole's number for a network, the one Mayan's orders use.
+fn wormhole_chain(chain: u64) -> Option<u128> {
+    Some(match chain {
+        SOLANA_CHAIN => 1,
+        1 => 2,
+        56 => 4,
+        137 => 5,
+        43_114 => 6,
+        42_161 => 23,
+        8_453 => 30,
+        _ => return None,
+    })
+}
+
+/// Circle's number ("domain") for a network.
+fn circle_domain(chain: u64) -> Option<u128> {
+    Some(match chain {
+        1 => 0,
+        43_114 => 1,
+        42_161 => 3,
+        SOLANA_CHAIN => 5,
+        8_453 => 6,
+        137 => 7,
+        _ => return None,
+    })
 }
 
 // --- Tracking ------------------------------------------------------------------
@@ -1130,10 +1325,15 @@ mod tests {
         ]
     }
 
+    fn wrapped(network: &str) -> [u8; 20] {
+        addr(crate::cow::wrapped_native(network).unwrap())
+    }
+
     fn expected(receiver: &Receiver, destination_chain: u64) -> Expected<'_> {
         Expected {
             user: USER,
             sell_token: Some(addr(LINK)),
+            wrapped_native: wrapped("evm_mainnet"),
             amount: AMOUNT,
             diamond: addr(DIAMOND),
             destination_chain,
@@ -1186,7 +1386,7 @@ mod tests {
         logs.push(non_evm_bytes32(key, SOLANA_CHAIN));
         assert_eq!(
             verify_simulation(&calls(logs), &expected(&receiver, SOLANA_CHAIN)).unwrap(),
-            Verification::Verified
+            Verification::Declared
         );
         assert_eq!(
             verify_simulation(&calls(without_receiver), &expected(&receiver, SOLANA_CHAIN))
@@ -1200,7 +1400,7 @@ mod tests {
         logs.push(started(EVENT_TO_ARBITRUM));
         assert_eq!(
             verify_simulation(&calls(logs), &expected(&arbitrum, 42161)).unwrap(),
-            Verification::Verified
+            Verification::Declared
         );
     }
 
@@ -1227,7 +1427,7 @@ mod tests {
         eth_rpc::unify_native_transfers(&mut calls, false);
         assert_eq!(
             verify_simulation(&calls, &expected(&arbitrum, 42161)).unwrap(),
-            Verification::Verified
+            Verification::Declared
         );
     }
 
@@ -1389,8 +1589,8 @@ mod tests {
             logs.push(started(&with_integrator(EVENT_TO_ARBITRUM, name)));
             verify_simulation(&calls(logs), &expected(&arbitrum, 42161))
         };
-        assert_eq!(run("opgp").unwrap(), Verification::Verified);
-        assert_eq!(run("").unwrap(), Verification::Verified);
+        assert_eq!(run("opgp").unwrap(), Verification::Declared);
+        assert_eq!(run("").unwrap(), Verification::Declared);
         let err = run("lifi-api").unwrap_err().to_string();
         assert!(err.contains("autre intégrateur"), "{err}");
     }
@@ -1409,6 +1609,222 @@ mod tests {
             verify_static(&real, &expected(&solana_receiver(), SOLANA_CHAIN)).is_err(),
             "vers Solana : simulation exigée"
         );
+    }
+
+    /// Where argument `index` of a call starts in its data.
+    fn own(data: &[u8], index: usize) -> usize {
+        4 + word_usize(&data[4..], index * 32).unwrap()
+    }
+
+    /// Where the arguments of the call to Mayan start (its data: third field of the bridge's
+    /// own parameters, after a length and a selector).
+    fn order_at(data: &[u8]) -> usize {
+        let own = own(data, 2);
+        own + word_usize(&data[own..], 2 * 32).unwrap() + 32 + 4
+    }
+
+    /// Real quote of 2026-12-27 for Arbitrum's own bridge, which wants its fee in ETH on top
+    /// of the amount: told apart from the other refusals, with the bridge to set aside.
+    #[test]
+    fn a_fee_on_top_of_the_amount_names_its_bridge() {
+        let user = "0x59D78c44ac60F09369b544778358704B7b18E6ba";
+        let (from, to) = (
+            token("evm", "evm_mainnet").unwrap(),
+            token("evm", "arbitrum_mainnet").unwrap(),
+        );
+        let amount = 50_000_000_000_000_000;
+        let read = |value: &str| {
+            let q = serde_json::json!({
+                "tool": "arbitrum",
+                "action": {
+                    "fromChainId": 1, "toChainId": 42161,
+                    "fromToken": { "address": from.address }, "toToken": { "address": to.address },
+                    "fromAmount": amount.to_string(), "fromAddress": user, "toAddress": user
+                },
+                "estimate": { "toAmount": "49875000000000000", "toAmountMin": "49875000000000000" },
+                "transactionRequest": {
+                    "to": DIAMOND, "chainId": 1, "value": value, "data": "0xc9851d0b"
+                }
+            });
+            parse_quote(
+                &q,
+                "evm_mainnet",
+                &from,
+                "arbitrum_mainnet",
+                &to,
+                amount,
+                user,
+                user,
+            )
+        };
+        assert!(read("0xb1a2bc2ec50000").is_ok());
+        let error = read("0xb1a56bca056120").unwrap_err();
+        assert_eq!(error.downcast_ref::<FeeOnTop>().unwrap().0, "arbitrum");
+        assert_eq!(
+            error.to_string(),
+            "transaction LI.FI avec un montant natif inattendu"
+        );
+    }
+
+    /// Real calls returned by LI.FI on 2026-12-27, all of which declare the right
+    /// recipient: LI.FI's contract forces it for the bridges asked first, and only
+    /// repeats it for the others. An account, a network or a refund address that is not
+    /// the user's is noticed.
+    #[test]
+    fn a_recipient_is_forced_or_only_declared() {
+        let calls: Value =
+            serde_json::from_str(include_str!("../testdata/lifi_calls.json")).unwrap();
+        let call = |name: &str| -> Vec<u8> {
+            hex::decode(calls[name].as_str().unwrap().trim_start_matches("0x")).unwrap()
+        };
+        let user = addr("0x59D78c44ac60F09369b544778358704B7b18E6ba");
+        let (evm, solana) = (Receiver::Evm(user), solana_receiver());
+        let forced = |data: &[u8], user: [u8; 20], receiver: &Receiver, chain: u64| {
+            let expected = Expected {
+                user,
+                ..expected(receiver, chain)
+            };
+            forces_receiver(data, &expected).unwrap()
+        };
+        // This one was sent by another account than the one that receives.
+        let across = hex::decode(CALL_WITHOUT_INTEGRATOR.trim()).unwrap();
+        let sender = addr("0x000000000000000000000000000000000000dEaD");
+        assert!(forced(&across, sender, &evm, 8453));
+        assert!(!forced(&across, user, &evm, 8453));
+        for (name, data, receiver, chain, want) in [
+            ("across_token", call("across_token"), &evm, 1, true),
+            ("polymer", call("polymer"), &evm, 42161, true),
+            (
+                "polymer_to_solana",
+                call("polymer_to_solana"),
+                &solana,
+                SOLANA_CHAIN,
+                true,
+            ),
+            (
+                "mayan_to_solana",
+                call("mayan_to_solana"),
+                &solana,
+                SOLANA_CHAIN,
+                true,
+            ),
+            (
+                "mayan_token",
+                call("mayan_token"),
+                &solana,
+                SOLANA_CHAIN,
+                true,
+            ),
+            ("mayan_fast", call("mayan_fast"), &evm, 137, true),
+            ("near", call("near"), &evm, 56, false),
+            ("layerswap", call("layerswap"), &evm, 137, false),
+            ("relaydepository", call("relaydepository"), &evm, 1, false),
+        ] {
+            let bridge = decode_call_bridge_data(&data).unwrap();
+            assert_eq!(bridge.destination_chain, chain, "{name}");
+            let declared = if chain == SOLANA_CHAIN {
+                NON_EVM_RECEIVER
+            } else {
+                user
+            };
+            assert_eq!(bridge.receiver, declared, "{name}");
+            assert_eq!(forced(&data, user, receiver, chain), want, "{name}");
+        }
+
+        // The same calls made by somebody else: what the bridge cannot deliver would go
+        // back to 0x59D7… and not to them.
+        let other = [0x55; 20];
+        for (data, receiver, chain) in [
+            (across.clone(), &evm, 8453),
+            (call("polymer"), &evm, 42161),
+            (call("polymer_to_solana"), &solana, SOLANA_CHAIN),
+            (call("mayan_to_solana"), &solana, SOLANA_CHAIN),
+            (call("mayan_fast"), &evm, 137),
+        ] {
+            assert!(!forced(&data, other, receiver, chain));
+        }
+        // Mayan's order alone names somebody else (`trader`), the rest does not change.
+        let mut order = call("mayan_to_solana");
+        let swift = [0xa3, 0xa3, 0x08, 0x34];
+        let at = order.windows(4).position(|w| w == swift).unwrap() + 4;
+        assert_eq!(order[at + 3 * 32..at + 4 * 32], padded(&user));
+        order[at + 4 * 32 - 1] ^= 1;
+        assert!(!forced(&order, user, &solana, SOLANA_CHAIN));
+
+        // A Solana account of somebody else, an order for another network.
+        let stranger = Receiver::Solana([0x44; 32]);
+        assert!(!forced(
+            &call("polymer_to_solana"),
+            user,
+            &stranger,
+            SOLANA_CHAIN
+        ));
+        assert!(!forced(&call("mayan_to_solana"), user, &evm, 8453));
+        assert!(!forced(&call("mayan_fast"), user, &evm, 8453));
+
+        // The bridge's own order names another token than the one it is handed, which the
+        // contracts do not notice: `order` is where the bridge's call starts in the data,
+        // `index` the word that names the token.
+        for (name, receiver, chain, order, index) in [
+            ("across_token", &evm, 1, own(&call("across_token"), 2), 2),
+            (
+                "mayan_token",
+                &solana,
+                SOLANA_CHAIN,
+                order_at(&call("mayan_token")),
+                0,
+            ),
+            (
+                "mayan_to_solana",
+                &solana,
+                SOLANA_CHAIN,
+                order_at(&call("mayan_to_solana")),
+                0,
+            ),
+            ("mayan_fast", &evm, 137, order_at(&call("mayan_fast")), 0),
+            // What the forwarder swaps the network's coin into.
+            (
+                "mayan_to_solana",
+                &solana,
+                SOLANA_CHAIN,
+                own(&call("mayan_to_solana"), 2),
+                5,
+            ),
+        ] {
+            let mut data = call(name);
+            data[order + index * 32 + 31] ^= 1;
+            assert!(!forced(&data, user, receiver, chain), "{name}, mot {index}");
+        }
+        // FastMCTP's other call, made from the recorded one: Circle's number for Polygon in
+        // word 6, a plain transfer in word 9.
+        let mut bridge = call("mayan_fast");
+        let at = order_at(&bridge);
+        bridge[at - 4..at].copy_from_slice(&[0xf5, 0x8b, 0x6d, 0xe8]);
+        for (index, value) in [(6, 7), (9, 1)] {
+            bridge[at + index * 32..at + (index + 1) * 32].copy_from_slice(&word(value));
+        }
+        assert!(forced(&bridge, user, &evm, 137));
+        for index in [0, 6, 9] {
+            let mut data = bridge.clone();
+            data[at + index * 32 + 31] ^= 1;
+            assert!(!forced(&data, user, &evm, 137), "bridge, mot {index}");
+        }
+        // An order for "the network's coin" takes its wrapped form, and that alone.
+        let coin = call("mayan_to_solana");
+        assert_eq!(coin[order_at(&coin)..order_at(&coin) + 32], [0; 32]);
+        let elsewhere = Expected {
+            user,
+            wrapped_native: wrapped("bsc_mainnet"),
+            ..expected(&solana, SOLANA_CHAIN)
+        };
+        assert!(!forces_receiver(&coin, &elsewhere).unwrap());
+
+        // An unknown function is never taken for a known one.
+        let mut unknown = across;
+        unknown[0] ^= 1;
+        assert!(!forced(&unknown, sender, &evm, 8453));
+        assert!(forces_receiver(&[0xa1, 0xf1, 0xce], &expected(&evm, 8453)).is_err());
+        assert!(forces_receiver(&[0xa1, 0xf1, 0xce, 0x43], &expected(&evm, 8453)).is_err());
     }
 
     #[test]
@@ -1432,6 +1848,14 @@ mod tests {
         );
         assert!(!simulates("avax_mainnet") && simulates("bsc_mainnet"));
         let all = tradable();
+        // The token of a bridge's order is compared with the network's wrapped coin.
+        for (_, network) in &all {
+            assert_eq!(
+                diamond(network).is_some(),
+                crate::cow::wrapped_native(network).is_some(),
+                "{network}"
+            );
+        }
         assert!(
             all.contains(&("avax", "avax_mainnet"))
                 && all.contains(&("render", "sol_mainnet"))
@@ -1485,7 +1909,7 @@ mod tests {
                 from_address,
                 to_address,
                 &[],
-                None,
+                &[],
             )
             .unwrap();
             println!(
@@ -1533,7 +1957,7 @@ mod tests {
                 holder,
                 SOLANA_USER,
                 &[],
-                Some(bridge),
+                &[bridge],
             )
             .unwrap();
             let LifiTx::Evm {
@@ -1565,6 +1989,7 @@ mod tests {
             let exp = Expected {
                 user: addr(holder),
                 sell_token: Some(addr(LINK)),
+                wrapped_native: wrapped("evm_mainnet"),
                 amount: AMOUNT,
                 diamond: to,
                 destination_chain: SOLANA_CHAIN,
@@ -1573,7 +1998,104 @@ mod tests {
             };
             let outcome = verify_simulation(&sim, &exp).unwrap();
             println!("{bridge} : {outcome:?}");
-            assert_eq!(outcome == Verification::Verified, want_verified, "{bridge}");
+            assert_eq!(outcome == Verification::Declared, want_verified, "{bridge}");
+            assert_eq!(forces_receiver(data, &exp).unwrap(), want_verified);
+        }
+    }
+
+    /// The deployed contracts, simulated (read-only): the call LI.FI returns goes
+    /// through, and the same call that gives the bridge another recipient than the one it
+    /// declares is refused by LI.FI's contract. This is what `forces_receiver` relies on.
+    #[test]
+    #[ignore]
+    fn real_contracts_refuse_another_recipient() {
+        let holder = "0x000000000000000000000000000000000000dEaD";
+        // Unlike the holder's, this address is found nowhere else in the call.
+        let evm_receiver = "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf";
+        for (network, to, bridge) in [
+            ("evm_mainnet", ("evm", "base_mainnet"), "across"),
+            ("evm_mainnet", ("evm", "base_mainnet"), "mayan"),
+            ("evm_mainnet", ("sol", "sol_mainnet"), "mayan"),
+        ] {
+            let (from, wanted) = (token("evm", network).unwrap(), token(to.0, to.1).unwrap());
+            let (receiver, in_the_call) = if to.1 == "sol_mainnet" {
+                let Receiver::Solana(key) = solana_receiver() else {
+                    unreachable!()
+                };
+                (SOLANA_USER, key)
+            } else {
+                (evm_receiver, padded(&addr(evm_receiver)))
+            };
+            let q = quote(
+                network,
+                &from,
+                to.1,
+                &wanted,
+                50_000_000_000_000_000,
+                holder,
+                receiver,
+                &[],
+                &[bridge],
+            )
+            .unwrap();
+            let LifiTx::Evm {
+                to: diamond,
+                ref data,
+                value,
+            } = q.tx
+            else {
+                panic!("EVM attendu")
+            };
+            let parsed = Receiver::parse(to.1, receiver).unwrap();
+            let expected = Expected {
+                user: addr(holder),
+                sell_token: None,
+                wrapped_native: wrapped(network),
+                amount: q.from_amount,
+                diamond,
+                destination_chain: wanted.chain,
+                receiver: &parsed,
+                integrator: INTEGRATOR,
+            };
+            assert!(forces_receiver(data, &expected).unwrap(), "{bridge}");
+            let rpc = eth_rpc::EthRpc::new(wallet_flow::evm_network(network).unwrap().rpc);
+            let simulate = |data: &[u8]| {
+                rpc.simulate_v1(&[eth_rpc::SimCallRequest {
+                    from: holder,
+                    to: &format!("0x{}", hex::encode(diamond)),
+                    value,
+                    data,
+                }])
+                .unwrap()
+            };
+            assert_eq!(
+                verify_simulation(&simulate(data), &expected).unwrap(),
+                Verification::Declared
+            );
+            // Each place where the call names the recipient, changed alone.
+            let places: Vec<usize> = data
+                .windows(32)
+                .enumerate()
+                .filter(|(_, w)| *w == in_the_call)
+                .map(|(at, _)| at)
+                .collect();
+            // Mayan's first field only serves the networks that are not EVM ones: the
+            // contract neither reads nor emits it here.
+            let own = 4 + word_usize(&data[4..], 2 * 32).unwrap();
+            let unused = (bridge == "mayan" && to.1 != "sol_mainnet").then_some(own);
+            assert!(places.iter().any(|at| Some(*at) != unused));
+            for at in &places {
+                let mut altered = data.clone();
+                altered[at + 31] ^= 1;
+                let outcome = verify_simulation(&simulate(&altered), &expected);
+                let refused = Some(*at) != unused;
+                assert_eq!(outcome.is_err(), refused, "{bridge} vers {} : {at}", to.1);
+            }
+            println!(
+                "{bridge} vers {} : {} place(s), champ inutilisé {unused:?}",
+                to.1,
+                places.len()
+            );
         }
     }
 

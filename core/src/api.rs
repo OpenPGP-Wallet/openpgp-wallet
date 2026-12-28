@@ -15,11 +15,11 @@
 //!   device if this one is lost; never used for everyday unlocking.
 
 use crate::{
-    bittensor, btc_rpc, cardano, cow, dapp_requests, derivation, doge, entropy, eth_rpc, eth_tx,
-    evm_sign, history, jupiter_rpc, lifi, memory_guard, monero, moonpay_trade, native_deposit,
-    near, pgp_engine, secure_storage, shamir, sol_rpc, sol_spl, sol_stake, sol_tx, stacks, stellar,
-    tezos, thorchain_rpc, tokens, tron, vault, wallet_birthday, wallet_flow, xrp, zcash,
-    zcash_frost, zcash_shielded,
+    bittensor, btc_rpc, cardano, cow, dapp_requests, derivation, doge, durable, entropy, eth_rpc,
+    eth_tx, evm_sign, history, jupiter_rpc, lifi, memory_guard, monero, moonpay_trade,
+    native_deposit, near, pgp_engine, secure_storage, shamir, sol_rpc, sol_spl, sol_stake, sol_tx,
+    stacks, stellar, tezos, thorchain_rpc, tokens, tron, vault, wallet_birthday, wallet_flow, xrp,
+    zcash, zcash_frost, zcash_shielded,
 };
 use anyhow::{Context, Result};
 use openpgp::armor;
@@ -307,23 +307,31 @@ fn profiles_path(data_dir: &Path) -> std::path::PathBuf {
 /// Backward compatibility: a vault created before profiles existed has no
 /// `profiles.json`, so it is assumed to have a single default profile at index 0
 /// (the one used everywhere until then), so no access is lost.
+fn or_default_profile(profiles: Vec<Profile>) -> Vec<Profile> {
+    if !profiles.is_empty() {
+        return profiles;
+    }
+    vec![Profile {
+        index: 0,
+        label: DEFAULT_PROFILE_LABEL.to_string(),
+        archived: false,
+    }]
+}
+
+/// The profiles to show and use: a file that cannot be read never locks the wallet.
 fn load_profiles(data_dir: &Path) -> Vec<Profile> {
-    std::fs::read_to_string(profiles_path(data_dir))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<Profile>>(&s).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| {
-            vec![Profile {
-                index: 0,
-                label: DEFAULT_PROFILE_LABEL.to_string(),
-                archived: false,
-            }]
-        })
+    or_default_profile(durable::json(&profiles_path(data_dir)))
+}
+
+/// The same before a change, where a file that cannot be read is an error: started again
+/// from the default profile, the list would lose the others, and the next profile created
+/// would take the index of one of them.
+fn profiles_to_change(data_dir: &Path) -> Result<Vec<Profile>> {
+    durable::json_to_change(&profiles_path(data_dir)).map(or_default_profile)
 }
 
 fn save_profiles(data_dir: &Path, profiles: &[Profile]) -> Result<()> {
-    let content = serde_json::to_string_pretty(profiles).context("sérialisation des profils")?;
-    std::fs::write(profiles_path(data_dir), content).context("écriture des profils")
+    durable::write_json(&profiles_path(data_dir), profiles).context("écriture des profils")
 }
 
 /// A Shamir backup share, encrypted with its own throwaway PGP identity. To be
@@ -447,7 +455,7 @@ pub fn list_archived_profiles(data_dir: &Path) -> Vec<Profile> {
 /// Nothing is irreversible, so nothing here calls for a heavy confirmation (unlike
 /// `delete_profile`).
 pub fn archive_profile(data_dir: &Path, index: u32) -> Result<()> {
-    let mut profiles = load_profiles(data_dir);
+    let mut profiles = profiles_to_change(data_dir)?;
     anyhow::ensure!(
         profiles.iter().filter(|p| !p.archived).count() > 1,
         "impossible d'archiver le dernier profil actif restant"
@@ -463,7 +471,7 @@ pub fn archive_profile(data_dir: &Path, index: u32) -> Result<()> {
 /// Undoes an archive (see `archive_profile`): the profile becomes active again and
 /// reappears in the main selector and in the derived addresses at the next unlock.
 pub fn unarchive_profile(data_dir: &Path, index: u32) -> Result<()> {
-    let mut profiles = load_profiles(data_dir);
+    let mut profiles = profiles_to_change(data_dir)?;
     let profile = profiles
         .iter_mut()
         .find(|p| p.index == index && p.archived)
@@ -513,7 +521,7 @@ pub fn delete_profile(data_dir: &Path, device_password: &str, index: u32) -> Res
     // needed (see earlier audit rounds on this).
     let _ = unlock_seed(data_dir, device_password)?;
 
-    let mut profiles = load_profiles(data_dir);
+    let mut profiles = profiles_to_change(data_dir)?;
     let before = profiles.len();
     profiles.retain(|p| p.index != index);
     anyhow::ensure!(
@@ -613,7 +621,7 @@ pub fn create_profile(
     device_password: Option<&str>,
     label: &str,
 ) -> Result<ProfileAddresses> {
-    let mut profiles = load_profiles(data_dir);
+    let mut profiles = profiles_to_change(data_dir)?;
     anyhow::ensure!(
         profiles.len() < MAX_PROFILES,
         "nombre maximal de profils atteint ({MAX_PROFILES}) sur cet appareil"
@@ -819,12 +827,13 @@ fn write_device_privkey(data_dir: &Path, armored: &[u8]) -> Result<()> {
 /// `sequoia-openpgp::Cert::from_file`) only accepts a path, never bytes in memory.
 /// Reads the OS vault FIRST, then falls back to the legacy file only if needed
 /// (compatibility with wallets created before this change, or an OS vault that is
-/// temporarily unavailable). When the source is the OS vault, the secret is briefly
+/// temporarily unavailable). When both hold a key and `f` fails with the vault's, it is
+/// called again with the file's. When the source is the OS vault, the secret is briefly
 /// materialized in a single-use temporary file, deleted even on panic/error
 /// (`TempFileGuard`, the same mechanism already used for the Shamir backup keys):
 /// an on-disk exposure window lasting a single call, instead of the permanent
 /// exposure at a fixed, predictable path before this change.
-fn with_device_privkey_path<T>(data_dir: &Path, f: impl FnOnce(&str) -> Result<T>) -> Result<T> {
+fn with_device_privkey_path<T>(data_dir: &Path, f: impl Fn(&str) -> Result<T>) -> Result<T> {
     with_device_privkey_path_in(data_dir, active_key_store(), f)
 }
 
@@ -856,8 +865,9 @@ fn is_key_material_unavailable(err: &anyhow::Error) -> bool {
 fn with_device_privkey_path_in<T>(
     data_dir: &Path,
     store: &dyn secure_storage::KeyStore,
-    f: impl FnOnce(&str) -> Result<T>,
+    f: impl Fn(&str) -> Result<T>,
 ) -> Result<T> {
+    let path = data_dir.join(DEVICE_PRIVKEY_FILE);
     let username = secure_storage::entry_username(data_dir);
     let from_store = store.read(&username);
     if let Ok(Some(secret)) = &from_store {
@@ -876,13 +886,17 @@ fn with_device_privkey_path_in<T>(
             )))
         })?;
         let _guard = TempFileGuard(&tmp_path);
-        return f(&tmp_path.to_string_lossy());
+        let result = f(&tmp_path.to_string_lossy());
+        // Both hold a key after a restore made while the OS vault refused to write: the
+        // new one is in the file, and the vault still has the old one.
+        if result.is_ok() || !path.exists() {
+            return result;
+        }
     }
     // `Ok(None)` (a wallet whose key still lives in a file) AND `Err` (OS vault down)
     // both try the file: an OS vault failure must never block a wallet whose key is
     // precisely in a file (e.g. the vault was unavailable at creation time, see
     // `write_device_privkey`).
-    let path = data_dir.join(DEVICE_PRIVKEY_FILE);
     if !path.exists() {
         let detail = match &from_store {
             Err(e) => format!(" (coffre OS : {e:#})"),
@@ -956,31 +970,69 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Where a device secret is kept: one of the two, never both in the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VaultSecretPlace {
+    Store,
+    File,
+}
+
+impl VaultSecretPlace {
+    /// Deletes the other copy, once the vault this secret opens is in place. What cannot be
+    /// deleted only holds an older secret, which costs readers one more try (see
+    /// `read_device_vault_secrets`).
+    fn keep_only(self, data_dir: &Path, store: &dyn secure_storage::KeyStore) {
+        match self {
+            Self::Store => {
+                let _ = std::fs::remove_file(data_dir.join(DEVICE_VAULT_SECRET_FILE));
+            }
+            Self::File => {
+                let _ = store.remove(&secure_storage::vault_secret_username(data_dir));
+            }
+        }
+    }
+}
+
+/// Whether the store holds this text, read back from it.
+fn store_holds(store: &dyn secure_storage::KeyStore, username: &str, text: &str) -> bool {
+    matches!(store.read(username), Ok(Some(read)) if read.as_str() == text)
+}
+
+/// The name under which a file of the vault is written before it takes its own.
+fn temporary_of(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    name.into()
+}
+
+/// The file of the device secret, replaced whole: a full disk must not leave a cut file
+/// where the old secret was.
+fn replace_vault_secret_file(data_dir: &Path, content: &[u8]) -> std::io::Result<()> {
+    let file = data_dir.join(DEVICE_VAULT_SECRET_FILE);
+    crate::durable::replace(&file, &temporary_of(&file), content)
+}
+
 /// Stores a new device secret: in the OS credential store, read back and compared;
 /// in a file next to the vault ONLY when the store is unavailable (creating,
 /// restoring or converting a wallet is never blocked because of it, the same rule
 /// as `write_device_privkey`). That file is no better hidden than the vault: the
 /// password, stretched with Argon2id, is then what protects the master entropy.
+///
+/// The copy of an earlier secret in the other place stays: until the new vault is in
+/// place, it may be what opens the old one (`VaultSecretPlace::keep_only`).
 fn write_device_vault_secret(
     data_dir: &Path,
     store: &dyn secure_storage::KeyStore,
     secret: &[u8; vault::SECRET_KEY_LEN],
-) -> Result<()> {
+) -> Result<VaultSecretPlace> {
     let username = secure_storage::vault_secret_username(data_dir);
     let text = Zeroizing::new(hex::encode(secret));
-    let file = data_dir.join(DEVICE_VAULT_SECRET_FILE);
-    let stored = store.write(&username, &text).is_ok()
-        && matches!(store.read(&username), Ok(Some(read)) if read.as_str() == text.as_str());
-    if stored {
-        // One copy at a time. A file that cannot be deleted only holds an older
-        // secret: readers try the store's first (see `read_device_vault_secrets`).
-        let _ = std::fs::remove_file(&file);
-        return Ok(());
+    if store.write(&username, &text).is_ok() && store_holds(store, &username, &text) {
+        return Ok(VaultSecretPlace::Store);
     }
-    // An entry left by an earlier vault would otherwise be tried first, for nothing.
-    let _ = store.remove(&username);
-    crate::durable::write_synced(&file, text.as_bytes())
-        .context("écriture du secret de l'appareil impossible (coffre OS indisponible)")
+    replace_vault_secret_file(data_dir, text.as_bytes())
+        .context("écriture du secret de l'appareil impossible (coffre OS indisponible)")?;
+    Ok(VaultSecretPlace::File)
 }
 
 /// The device secrets to try: the OS credential store's, then the fallback file's.
@@ -1057,13 +1109,67 @@ fn open_password_vault(
     Err(failure.unwrap_or_else(|| anyhow::anyhow!(vault::WRONG_PASSWORD)))
 }
 
+/// The device secret as it is stored, to put it back if the vault that was to replace
+/// its own cannot be written. What could not be read then is left alone: an entry that
+/// was there but out of reach must not be deleted.
+struct StoredVaultSecret {
+    in_store: Result<Option<Zeroizing<String>>>,
+    in_file: std::io::Result<Zeroizing<Vec<u8>>>,
+}
+
+impl StoredVaultSecret {
+    fn read(data_dir: &Path, store: &dyn secure_storage::KeyStore) -> Self {
+        let username = secure_storage::vault_secret_username(data_dir);
+        Self {
+            in_store: store.read(&username),
+            in_file: std::fs::read(data_dir.join(DEVICE_VAULT_SECRET_FILE)).map(Zeroizing::new),
+        }
+    }
+
+    fn put_back(&self, data_dir: &Path, store: &dyn secure_storage::KeyStore) {
+        // The file first: the store's secret may have to go there.
+        let no_file = match &self.in_file {
+            Ok(content) => {
+                let _ = replace_vault_secret_file(data_dir, content);
+                false
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = remove_if_present(&data_dir.join(DEVICE_VAULT_SECRET_FILE));
+                true
+            }
+            Err(_) => false,
+        };
+        let username = secure_storage::vault_secret_username(data_dir);
+        match &self.in_store {
+            Ok(Some(text)) => {
+                let back = store_holds(store, &username, text)
+                    || (store.write(&username, text).is_ok()
+                        && store_holds(store, &username, text));
+                // A store that no longer takes it: next to the vault, where the readers
+                // look too, rather than lost.
+                if !back && no_file {
+                    let _ = replace_vault_secret_file(data_dir, text.as_bytes());
+                }
+            }
+            Ok(None) => {
+                let _ = store.remove(&username);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
 /// Writes the password vault of `master_entropy`, with a NEW device secret. Only
 /// for a wallet that has no password vault yet (conversion) or whose vault is being
 /// replaced (creation, restore): the device secret of an existing vault is
 /// overwritten.
 ///
-/// The vault only takes its name once the secret, read back from where it was
-/// stored, opens it. A crash before that leaves the previous state (see `durable`).
+/// The vault is on the disk, under another name, before the secret changes: a full disk
+/// stops there, with nothing of the previous vault touched. It only takes its name once
+/// the secret, read back from where it was stored, opens it. If that fails, the previous
+/// vault keeps its place and gets its secret back. A power cut between the new secret and
+/// the new name leaves an old vault without its secret: only a restore replaces a vault,
+/// and its two shares are at hand to start again.
 fn write_password_vault(
     data_dir: &Path,
     store: &dyn secure_storage::KeyStore,
@@ -1072,16 +1178,32 @@ fn write_password_vault(
 ) -> Result<()> {
     let secret = vault::new_device_secret()?;
     let file = vault::seal_password(master_entropy, device_password, &secret)?;
-    write_device_vault_secret(data_dir, store, &secret)?;
-    let reopened = open_password_vault(data_dir, store, &file, device_password)
-        .context("vérification du nouveau coffre de l'appareil")?;
-    anyhow::ensure!(
-        reopened.as_slice() == master_entropy,
-        "vérification du nouveau coffre de l'appareil : contenu différent"
-    );
     let path = data_dir.join(DEVICE_PASSWORD_VAULT_FILE);
-    crate::durable::replace(&path, &path.with_extension("bin.tmp"), &file)
-        .context("écriture du coffre de l'appareil")
+    let temporary = temporary_of(&path);
+    crate::durable::prepare(&temporary, &file).context("écriture du coffre de l'appareil")?;
+    let previous = StoredVaultSecret::read(data_dir, store);
+    let written = (|| {
+        let place = write_device_vault_secret(data_dir, store, &secret)?;
+        let reopened = open_password_vault(data_dir, store, &file, device_password)
+            .context("vérification du nouveau coffre de l'appareil")?;
+        anyhow::ensure!(
+            reopened.as_slice() == master_entropy,
+            "vérification du nouveau coffre de l'appareil : contenu différent"
+        );
+        std::fs::rename(&temporary, &path).context("écriture du coffre de l'appareil")?;
+        Ok(place)
+    })();
+    match written {
+        Ok(place) => {
+            place.keep_only(data_dir, store);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&temporary);
+            previous.put_back(data_dir, store);
+            Err(e)
+        }
+    }
 }
 
 /// What the device password opens: the password vault, or the OpenPGP vault of a
@@ -1091,8 +1213,8 @@ enum PasswordPath {
     Legacy(Vec<u8>),
 }
 
-/// The password vault whenever there is one: an OpenPGP vault left next to it (a
-/// conversion interrupted before its last step) is never read again.
+/// The password vault whenever there is one: an OpenPGP vault left next to it (see
+/// `finish_password_upgrade`) does not unlock anything any more.
 fn read_password_path(data_dir: &Path) -> Result<PasswordPath> {
     match std::fs::read(data_dir.join(DEVICE_PASSWORD_VAULT_FILE)) {
         Ok(file) => Ok(PasswordPath::Vault(file)),
@@ -1116,6 +1238,11 @@ fn read_password_path(data_dir: &Path) -> Result<PasswordPath> {
 ///    for its identity alone (`keep_legacy_biometric_path`);
 /// 3. the OpenPGP vault is deleted.
 ///
+/// An OpenPGP vault that was already next to a password vault is deleted only if it
+/// holds this wallet. 2.20.2 or older, started again on the same folder, does not see
+/// the password vault and makes a new wallet there: that one is left where it is, for
+/// the version that made it.
+///
 /// The caller treats a failure as "later": the wallet is unlocked either way.
 fn finish_password_upgrade(
     data_dir: &Path,
@@ -1123,15 +1250,29 @@ fn finish_password_upgrade(
     master_entropy: &[u8],
     device_password: &str,
 ) -> Result<()> {
-    if !data_dir.join(DEVICE_PASSWORD_VAULT_FILE).exists() {
+    let converted_now = !data_dir.join(DEVICE_PASSWORD_VAULT_FILE).exists();
+    if converted_now {
         write_password_vault(data_dir, store, master_entropy, device_password)?;
     }
     let legacy = data_dir.join(DEVICE_VAULT_FILE);
-    if legacy.exists() {
+    if legacy.exists()
+        && (converted_now || legacy_vault_holds(data_dir, master_entropy, device_password))
+    {
         keep_legacy_biometric_path(data_dir, master_entropy)?;
         remove_if_present(&legacy).context("suppression de l'ancien coffre impossible")?;
     }
     Ok(())
+}
+
+/// Whether the OpenPGP vault opens with this password and holds `master_entropy`.
+fn legacy_vault_holds(data_dir: &Path, master_entropy: &[u8], device_password: &str) -> bool {
+    std::fs::read(data_dir.join(DEVICE_VAULT_FILE)).is_ok_and(|message| {
+        with_device_privkey_path(data_dir, |privkey_path| {
+            pgp_engine::decrypt_share(&message, privkey_path, device_password)
+        })
+        .map(Zeroizing::new)
+        .is_ok_and(|held| held.as_slice() == master_entropy)
+    })
 }
 
 /// Windows Hello was enabled up to 2.20.2 and has not been used since: the secret
@@ -1410,6 +1551,19 @@ pub fn check_restore(
     })
 }
 
+/// The restored vault is in place, and one of the files around it could not be written or
+/// deleted. The user must know that the new password is now the one that opens.
+pub const RESTORED_BUT_INCOMPLETE: &str = "le portefeuille est restauré et s'ouvre avec le nouveau mot de passe, mais un de ses fichiers n'a pas pu être mis à jour : recommencez la restauration";
+
+/// Whether this device now holds the restored wallet: only a file around its new vault can
+/// still be missing. After any other error, the wallet that was there still is.
+pub fn wallet_was_replaced<T>(restored: &Result<T>) -> bool {
+    match restored {
+        Ok(_) => true,
+        Err(e) => e.to_string() == RESTORED_BUT_INCOMPLETE,
+    }
+}
+
 /// Restores a wallet from 2 backup shares (any 2 of the 3) and recreates a local
 /// vault on THIS device with a new password. To use when the original device is
 /// lost.
@@ -1455,14 +1609,12 @@ fn restore_wallet_with(
         archived: false,
     };
     let addresses = derive_addresses(&recovered, default_profile.index)?;
+    let (device_pub, device_priv) = generate_pgp_identity("device", new_device_password)?;
+    let device_priv = Zeroizing::new(device_priv); // see the equivalent comment in create_wallet
+
     // The old wallet's state is wiped BEFORE writing the new vault: on failure, the
     // old one stays intact (see `remove_seed_bound_state`).
     remove_seed_bound_state(data_dir)?;
-    // Any profile label created beyond the default on the old device is lost (it is
-    // not part of the Shamir backup, which only protects the entropy). No consequence
-    // for the funds: the same addresses can still be derived at the same indexes from
-    // the recovered seed if the user recreates them with the same indexes.
-    save_profiles(data_dir, std::slice::from_ref(&default_profile))?;
 
     // Any biometric enrollment belonged to the OLD wallet (see this function's docs):
     // removed BEFORE the new vault is written, so that no interruption can leave it
@@ -1473,26 +1625,47 @@ fn restore_wallet_with(
         let _ = std::fs::remove_file(data_dir.join(file));
     }
 
-    let (device_pub, device_priv) = generate_pgp_identity("device", new_device_password)?;
-    let device_priv = Zeroizing::new(device_priv); // see the equivalent comment in create_wallet
-    std::fs::write(data_dir.join(DEVICE_PUBKEY_FILE), &device_pub)?;
-    write_device_privkey(data_dir, &device_priv)?;
+    // The vault first. If it cannot be written, the old wallet still opens, with its
+    // profiles: its vault, its device secret, and its private key, which a vault from
+    // 2.20.2 or older needs.
     write_password_vault(
         data_dir,
         active_key_store(),
         &recovered,
         new_device_password,
-    )?;
-    // The OpenPGP vault of the old wallet, if it had never been converted: the old
-    // password must not open anything here any more.
-    remove_if_present(&data_dir.join(DEVICE_VAULT_FILE))
-        .context("suppression de l'ancien coffre impossible")?;
+    )
+    .map_err(|e| {
+        anyhow::anyhow!("restauration impossible ({e}) : aucun portefeuille n'a été remplacé, fermez l'app puis recommencez")
+    })?;
 
     // Proving possession of 2 backup shares is a far stronger proof of identity than a
     // password; any anti-brute-force lock built up on the old password (before the
     // restore) has no reason to apply to the new vault, which was just created with a
     // different password.
     reset_unlock_attempts(data_dir);
+
+    // From here on this device holds the restored wallet. Each of these files is dealt
+    // with whatever became of the others, and a failure says where the user stands
+    // instead of passing for a restore that did not happen.
+    let around_the_vault = [
+        // The OpenPGP vault of the old wallet, if it had never been converted: the old
+        // password must not open anything here any more.
+        remove_if_present(&data_dir.join(DEVICE_VAULT_FILE))
+            .context("suppression de l'ancien coffre impossible"),
+        // Any profile label created beyond the default on the old device is lost (it is
+        // not part of the Shamir backup, which only protects the entropy). No consequence
+        // for the funds: the same addresses can still be derived at the same indexes from
+        // the recovered seed if the user recreates them with the same indexes.
+        save_profiles(data_dir, std::slice::from_ref(&default_profile)),
+        // Then the identity, which only the certificate and the messages use.
+        std::fs::write(data_dir.join(DEVICE_PUBKEY_FILE), &device_pub)
+            .context("écriture du certificat de l'appareil impossible"),
+        write_device_privkey(data_dir, &device_priv),
+    ];
+    around_the_vault
+        .into_iter()
+        .collect::<Result<()>>()
+        .context(RESTORED_BUT_INCOMPLETE)?;
 
     // `recovered` is wiped automatically at the end of the function (the `Zeroizing`
     // Drop), even on an early return from one of the `?` lines above.
@@ -1502,13 +1675,17 @@ fn restore_wallet_with(
 /// Local state tied to a seed (shielded Zcash database, Monero state), deleted when
 /// this device's wallet changes. Also the recipients already paid: otherwise the
 /// "new address" warning would disappear for a different wallet (at worst, a few
-/// extra warnings if the same wallet comes back).
+/// extra warnings if the same wallet comes back). And the connections to sites, which the
+/// next wallet would inherit: the app also disconnects them, unless WalletConnect could not
+/// start. And what a write cut short, or a damaged file set aside, may have left of them (see
+/// `durable`).
 ///
 /// Background syncs are stopped first (see `seed_state`). A file that cannot be
 /// deleted is an error: the reset or restore stops BEFORE touching the vault,
 /// instead of leaving the old wallet's data to the next one. (A file still open is
 /// in any case set aside at the next unlock:
-/// `zcash_shielded::forget_other_wallets`, Monero profile binding.)
+/// `zcash_shielded::forget_other_wallets`, Monero profile binding.) The connections come
+/// last: nothing could rebuild them if the wallet stays.
 fn remove_seed_bound_state(data_dir: &Path) -> Result<()> {
     crate::seed_state::wipe(|| {
         zcash_shielded::forget_known();
@@ -1519,14 +1696,29 @@ fn remove_seed_bound_state(data_dir: &Path) -> Result<()> {
             "zcash_shielded.sqlite-wal",
             "zcash_shielded.sqlite-shm",
             "monero_wallet.json",
+            "monero_wallet.tmp",
+            "monero_wallet.damaged",
+            // The next wallet can be older: with this date, its shielded ZEC and its Monero
+            // would only be looked for from there.
+            wallet_birthday::FILE,
             "sent_recipients.json",
+            "sent_recipients.json.tmp",
+            "sent_recipients.damaged",
+            "walletconnect.json",
+            "walletconnect.json.tmp",
+            "walletconnect.damaged",
         ] {
-            remove_with_retry(&data_dir.join(file)).map_err(|_| {
-                anyhow::anyhow!("effacement de {file} impossible : le fichier est encore ouvert (autre programme ?) — rien n'a été supprimé, fermez l'app puis recommencez")
-            })?;
+            erase(data_dir, file)?;
         }
-        wallet_birthday::forget(data_dir);
         Ok(())
+    })
+}
+
+/// Deletes a file that goes with the wallet, before the wallet itself. One that stays is an
+/// error, never ignored.
+fn erase(data_dir: &Path, file: &str) -> Result<()> {
+    remove_with_retry(&data_dir.join(file)).map_err(|_| {
+        anyhow::anyhow!("effacement de {file} impossible : le fichier est encore ouvert (autre programme ?) — aucun portefeuille n'a été effacé ni remplacé, fermez l'app puis recommencez")
     })
 }
 
@@ -1637,6 +1829,11 @@ fn reset_wallet_with(data_dir: &Path, sealer: &dyn SecretSealer) -> Result<()> {
     }
     remove_device_privkey(data_dir)?;
     remove_device_vault_secret(data_dir)?;
+    // What a write cut short by a crash may have left (see `write_password_vault`).
+    for file in [DEVICE_PASSWORD_VAULT_FILE, DEVICE_VAULT_SECRET_FILE] {
+        remove_if_present(&temporary_of(&data_dir.join(file)))
+            .with_context(|| format!("suppression de {file} impossible"))?;
+    }
     // Best-effort: a new vault must start with a clean failure counter.
     reset_unlock_attempts(data_dir);
     Ok(())
@@ -1954,9 +2151,18 @@ enum BiometricPath {
     Legacy(Vec<u8>),
 }
 
+/// Windows Hello has nothing of its own to open next to a password vault.
+pub const WINDOWS_HELLO_NOT_READY: &str = "Windows Hello n'est pas prêt pour ce portefeuille : ouvrez-le avec votre mot de passe. Si ce message revient, réactivez Windows Hello dans les paramètres.";
+
 /// The biometric vault whenever there is one; then the OpenPGP vault kept for
 /// Windows Hello alone (`keep_legacy_biometric_path`); then the OpenPGP vault of a
 /// wallet whose password path has not been converted either.
+///
+/// Next to a password vault, that last one is refused. It can be another wallet, made on
+/// the same folder by 2.20.2 or older, which does not see the password vault: Windows
+/// Hello would open one wallet and the password another. It can also be this wallet, its
+/// conversion cut short: the next unlock with the password completes it
+/// (`finish_password_upgrade`), and Windows Hello works again.
 fn read_biometric_path(data_dir: &Path) -> Result<BiometricPath> {
     let read = |file: &str| match std::fs::read(data_dir.join(file)) {
         Ok(content) => Ok(Some(content)),
@@ -1969,6 +2175,10 @@ fn read_biometric_path(data_dir: &Path) -> Result<BiometricPath> {
     if let Some(message) = read(LEGACY_BIOMETRIC_VAULT_FILE)? {
         return Ok(BiometricPath::Legacy(message));
     }
+    anyhow::ensure!(
+        !data_dir.join(DEVICE_PASSWORD_VAULT_FILE).exists(),
+        WINDOWS_HELLO_NOT_READY
+    );
     read(DEVICE_VAULT_FILE)?
         .map(BiometricPath::Legacy)
         .context("coffre local introuvable")
@@ -3013,8 +3223,12 @@ pub fn swap_gas_caps(network: &wallet_flow::EvmNetwork) -> (u64, u64) {
         Some(_) => (EVM_APPROVE_MAX_GAS_LIMIT, EVM_SWAP_MAX_GAS_LIMIT),
     }
 }
-/// Maximum wait for an approval to be confirmed before the deposit.
-const APPROVE_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+/// Maximum wait for an approval to be confirmed before the deposit, and the pause between two
+/// looks.
+const APPROVE_WAIT: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 50 } else { 180_000 });
+const APPROVE_PAUSE: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 10 } else { 3000 });
 
 /// THORChain swap from an ERC-20 token (USDC, USDT, DAI, VVV…): the router pulls
 /// the token itself, which first requires an approval (`approve`) for the EXACT
@@ -3249,8 +3463,16 @@ fn send_approvals(
             chain_id,
             data,
         };
-        let hash = rpc.send_raw_transaction(&tx.sign(signing_key)?)?;
-        wait_for_success(rpc, &hash)?;
+        // The answer was lost: waited for like any other, rather than told as if it were the
+        // swap itself that may have left.
+        let (hash, answered) = match rpc.send_raw_transaction(&tx.sign(signing_key)?) {
+            Ok(hash) => (hash, true),
+            Err(e) => match wallet_flow::maybe_sent_id(&e.to_string()) {
+                Some(hash) => (hash.to_string(), false),
+                None => return Err(e),
+            },
+        };
+        wait_for_success(rpc, &hash, answered)?;
         nonce += 1;
     }
     Ok(nonce)
@@ -3337,17 +3559,22 @@ pub fn evm_swap_fees(
 }
 
 /// Waits for a transaction to be mined and SUCCESSFUL (an approval before a
-/// deposit), for at most `APPROVE_WAIT`.
-fn wait_for_success(rpc: &eth_rpc::EthRpc, hash: &str) -> Result<()> {
+/// deposit), for at most `APPROVE_WAIT`. `answered`: the node took it; otherwise it may
+/// never have left.
+fn wait_for_success(rpc: &eth_rpc::EthRpc, hash: &str, answered: bool) -> Result<()> {
     let started = std::time::Instant::now();
     loop {
         match rpc.receipt_status(hash) {
             Ok(Some(true)) => return Ok(()),
-            Ok(Some(false)) => anyhow::bail!("l'autorisation du jeton a échoué on-chain ({hash}) — échange interrompu, rien d'autre n'a été envoyé"),
-            _ if started.elapsed() > APPROVE_WAIT => anyhow::bail!(
-                "autorisation envoyée ({hash}) mais pas encore confirmée par le réseau — relancez l'échange dans un instant (l'autorisation restera acquise)"
-            ),
-            _ => std::thread::sleep(std::time::Duration::from_secs(3)),
+            Ok(Some(false)) => anyhow::bail!("l'autorisation du jeton a échoué on-chain ({hash}) — échange interrompu avant son envoi"),
+            _ if started.elapsed() > APPROVE_WAIT => {
+                anyhow::ensure!(
+                    answered,
+                    "l'autorisation du jeton n'est peut-être pas partie ({hash}) — l'échange lui-même n'a pas été envoyé, relancez-le"
+                );
+                anyhow::bail!("autorisation envoyée ({hash}) mais pas encore confirmée par le réseau — relancez l'échange dans un instant (l'autorisation restera acquise)")
+            }
+            _ => std::thread::sleep(APPROVE_PAUSE),
         }
     }
 }
@@ -3648,8 +3875,8 @@ pub fn send_cow_eth_flow(
 /// Bridges that keep the recipient off-chain when the destination is not an EVM
 /// network (recorded on 2026-10-02: the contract's event only carries a marker):
 /// excluded upfront from an EVM network, otherwise every quote would fail
-/// verification. To an EVM network, the recipient is in `BridgeData`, so they stay
-/// allowed.
+/// verification. To an EVM network, the contract at least declares the recipient
+/// (`lifi::forces_receiver` tells more), so they stay allowed.
 const LIFI_HIDDEN_RECEIVER_BRIDGES: [&str; 1] = ["relaydepository"];
 /// Gas cap for a LI.FI call (a bridge with a prior swap: ~550,000 measured in
 /// simulation on Ethereum). Glamsterdam adds 47% to 86% to the routes measured on
@@ -3690,8 +3917,83 @@ fn lifi_initial_deny(from_network: &str, to_network: &str) -> Vec<String> {
     }
 }
 
+/// LI.FI quote for a new swap. From an EVM network, first among the bridges whose
+/// contract forces the recipient (`lifi::CHECKED_BRIDGES`; on the 15 pairs measured on
+/// 2026-12-27, usually the same amount received, and at times 1 to 3% less than with
+/// LI.FI's first choice); if LI.FI has nothing there, among all the others but `deny`.
+#[allow(clippy::too_many_arguments)]
+fn lifi_new_quote(
+    from_network: &'static str,
+    from: &lifi::LifiToken,
+    to_network: &'static str,
+    to: &lifi::LifiToken,
+    units: u128,
+    from_address: &str,
+    to_address: &str,
+    deny: &[String],
+) -> Result<lifi::LifiQuote> {
+    let ask = |deny: &[String], allow: &[&str]| {
+        lifi::quote(
+            from_network,
+            from,
+            to_network,
+            to,
+            units,
+            from_address,
+            to_address,
+            deny,
+            allow,
+        )
+    };
+    let checked_first = lifi::diamond(from_network).is_some() && to_network != "btc_mainnet";
+    lifi_usable_quote(checked_first, deny, ask)
+}
+
+/// The choice of the bridge, for `lifi_new_quote`. One that wants its fee on top of the
+/// amount (`lifi::FeeOnTop`) is set aside and the question asked again, at most
+/// `lifi::MAX_ROUTE_ATTEMPTS` times.
+fn lifi_usable_quote<Q>(
+    mut checked_first: bool,
+    deny: &[String],
+    ask: impl Fn(&[String], &[&str]) -> Result<Q>,
+) -> Result<Q> {
+    let mut deny = deny.to_vec();
+    let mut set_aside = 0;
+    loop {
+        let checked: Vec<&str> = lifi::CHECKED_BRIDGES
+            .into_iter()
+            .filter(|bridge| deny.iter().all(|d| d != bridge))
+            .collect();
+        checked_first &= !checked.is_empty();
+        let answer = if checked_first {
+            ask(&[], &checked)
+        } else {
+            ask(&deny, &[])
+        };
+        let error = match answer {
+            Ok(quote) => return Ok(quote),
+            Err(error) => error,
+        };
+        if checked_first && error.is::<lifi::Refused>() {
+            checked_first = false;
+            continue;
+        }
+        match error.downcast_ref::<lifi::FeeOnTop>() {
+            Some(lifi::FeeOnTop(bridge))
+                if set_aside < lifi::MAX_ROUTE_ATTEMPTS
+                    && !bridge.is_empty()
+                    && !deny.contains(bridge) =>
+            {
+                deny.push(bridge.clone());
+                set_aside += 1;
+            }
+            _ => return Err(error),
+        }
+    }
+}
+
 /// LI.FI quote for the preview (without verifying the transaction, which happens at
-/// confirmation): the same bridges excluded as for the send.
+/// confirmation): the same bridges as for the send.
 #[allow(clippy::too_many_arguments)]
 pub fn get_lifi_quote(
     from_network: &'static str,
@@ -3704,7 +4006,7 @@ pub fn get_lifi_quote(
 ) -> Result<lifi::LifiQuote> {
     lifi::Receiver::parse(to_network, to_address)?;
     let units = tokens::parse_amount(amount, from.decimals)?;
-    lifi::quote(
+    lifi_new_quote(
         from_network,
         from,
         to_network,
@@ -3713,15 +4015,14 @@ pub fn get_lifi_quote(
         from_address,
         to_address,
         &lifi_initial_deny(from_network, to_network),
-        None,
     )
 }
 
 /// Verifies the transaction of a LI.FI quote before signing (see
-/// `core/src/lifi.rs`). `Some(true)`: recipient verified; `Some(false)`: effects
-/// verified but the recipient is handled off-chain by the bridge (Solana source,
-/// stated in the confirmation dialog); `None`: a bridge that hides the recipient
-/// from an EVM network, to be excluded.
+/// `core/src/lifi.rs`). `Some(true)`: recipient verified; `Some(false)`: what leaves
+/// the wallet is verified, but only the bridge decides who receives (always from
+/// Solana and Bitcoin, stated in the confirmation dialog); `None`: a bridge that does
+/// not even declare the recipient from an EVM network, to be excluded.
 fn verify_lifi_quote(quote: &lifi::LifiQuote, receiver: &lifi::Receiver) -> Result<Option<bool>> {
     match &quote.tx {
         lifi::LifiTx::Evm { to, data, value } => {
@@ -3735,15 +4036,19 @@ fn verify_lifi_quote(quote: &lifi::LifiQuote, receiver: &lifi::Receiver) -> Resu
             let expected = lifi::Expected {
                 user: wallet_flow::parse_evm_address(&quote.from_address)?,
                 sell_token,
+                wrapped_native: wallet_flow::parse_evm_address(
+                    cow::wrapped_native(network.id).context("réseau EVM inconnu")?,
+                )?,
                 amount: quote.from_amount,
                 diamond: *to,
                 destination_chain: quote.to.chain,
                 receiver,
                 integrator: lifi::INTEGRATOR,
             };
+            let forced = lifi::forces_receiver(data, &expected)?;
             if !lifi::simulates(quote.from_network) {
                 lifi::verify_static(data, &expected)?;
-                return Ok(Some(true));
+                return Ok(Some(forced));
             }
             let diamond = derivation::format_address(to);
             let approve = sell_token.map(|_| erc20_approve_data(to, quote.from_amount));
@@ -3764,7 +4069,7 @@ fn verify_lifi_quote(quote: &lifi::LifiQuote, receiver: &lifi::Receiver) -> Resu
             });
             let simulated = eth_rpc::EthRpc::new(network.rpc).simulate_v1(&calls)?;
             Ok(match lifi::verify_simulation(&simulated, &expected)? {
-                lifi::Verification::Verified => Some(true),
+                lifi::Verification::Declared => Some(forced),
                 lifi::Verification::ReceiverHidden { .. } => None,
             })
         }
@@ -3880,7 +4185,7 @@ fn lifi_solana_limits(owner: [u8; 32], quote: &lifi::LifiQuote) -> Result<SwapEf
 /// A LI.FI quote whose transaction passed verification: a new quote without the
 /// offending bridge while the recipient is hidden (at most
 /// `lifi::MAX_ROUTE_ATTEMPTS` times). Returns the quote and whether the recipient
-/// was verified.
+/// was verified, or is the bridge's word.
 #[allow(clippy::too_many_arguments)]
 pub fn lifi_verified_quote(
     from_network: &'static str,
@@ -3896,7 +4201,7 @@ pub fn lifi_verified_quote(
     ensure_lifi_balance(from_network, from, units, from_address)?;
     let mut deny = lifi_initial_deny(from_network, to_network);
     for _ in 0..lifi::MAX_ROUTE_ATTEMPTS {
-        let quote = lifi::quote(
+        let quote = lifi_new_quote(
             from_network,
             from,
             to_network,
@@ -3905,7 +4210,6 @@ pub fn lifi_verified_quote(
             from_address,
             to_address,
             &deny,
-            None,
         )?;
         match verify_lifi_quote(&quote, &receiver)? {
             Some(verified) => return Ok((quote, verified)),
@@ -3985,7 +4289,7 @@ pub fn refresh_lifi_quote_matching(
         &shown.from_address,
         &shown.to_address,
         &[],
-        Some(&shown.tool),
+        &[&shown.tool],
     )?;
     anyhow::ensure!(
         quote.tool == shown.tool,
@@ -4274,13 +4578,13 @@ pub fn send_xmr(data_dir: &Path, device_password: &str, plan: monero::SendPlan) 
 /// the app's fixed birthday, for funds older than the wallet's creation on this
 /// device (a wallet imported some other way).
 pub fn rescan_private_funds(data_dir: &Path) -> Result<()> {
-    wallet_birthday::forget(data_dir);
+    erase(data_dir, wallet_birthday::FILE)?;
     monero::rescan_from_birthday(data_dir)?;
     zcash_shielded::request_rescan(data_dir)
 }
 
 /// Monero node chosen in Settings (`None`: the default public nodes).
-pub fn xmr_node(data_dir: &Path) -> Option<String> {
+pub fn xmr_node(data_dir: &Path) -> Result<Option<String>> {
     monero::custom_node(data_dir)
 }
 
@@ -4496,13 +4800,7 @@ pub fn send_zec(
         zcash::format_zec(plan.fee),
         zcash::format_zec(shown_fee)
     );
-    let chain = zcash::chain_info()?;
-    // Height announced by the server: never trusted to leave room for one more block.
-    let target = chain
-        .height
-        .checked_add(1)
-        .context("hauteur de chaîne Zcash hors limites")?;
-    let branch = zcash::branch_for(target, chain.branch_id)?;
+    let (target, branch) = zcash::next_block()?;
     let signed = zcash::build_signed(&plan, &key, &hash160, &recipient, target, branch)?;
     zcash::broadcast(&signed.raw, &signed.txid)
 }
@@ -4565,13 +4863,7 @@ pub fn send_swap_zec(
         zcash::format_zec(plan.fee),
         zcash::format_zec(shown_fee)
     );
-    let chain = zcash::chain_info()?;
-    // Height announced by the server: never trusted to leave room for one more block.
-    let target = chain
-        .height
-        .checked_add(1)
-        .context("hauteur de chaîne Zcash hors limites")?;
-    let branch = zcash::branch_for(target, chain.branch_id)?;
+    let (target, branch) = zcash::next_block()?;
     let signed = zcash::build_signed(&plan, &key, &hash160, &vault, target, branch)?;
     zcash::broadcast(&signed.raw, &signed.txid)
 }
@@ -8581,6 +8873,75 @@ mod tests {
         .is_ok());
     }
 
+    /// The bridge of a LI.FI swap: those whose contract forces the recipient first, the
+    /// others when LI.FI has nothing there, and never one that wants its fee on top.
+    #[test]
+    fn a_lifi_bridge_that_wants_more_than_the_amount_is_set_aside() {
+        let refused = || Err(lifi::Refused("No available quotes".into()).into());
+        let on_top = |bridge: &str| Err(lifi::FeeOnTop(bridge.into()).into());
+        // The answers of LI.FI in order; returned with the bridges each question denied and
+        // allowed.
+        let run = |checked_first: bool, answers: Vec<Result<&'static str>>| {
+            let answers = std::cell::RefCell::new(answers.into_iter());
+            let asked = std::cell::RefCell::new(Vec::new());
+            let deny = ["chainflip".to_string()];
+            let quote = lifi_usable_quote(checked_first, &deny, |deny, allow| {
+                asked
+                    .borrow_mut()
+                    .push(format!("-{} +{}", deny.join(","), allow.join(",")));
+                answers.borrow_mut().next().expect("une question de trop")
+            });
+            (quote.map_err(|e| e.to_string()), asked.into_inner())
+        };
+        let all = lifi::CHECKED_BRIDGES.join(",");
+        let without = |bridge: &str| {
+            let kept = lifi::CHECKED_BRIDGES.into_iter().filter(|b| *b != bridge);
+            kept.collect::<Vec<_>>().join(",")
+        };
+
+        let (quote, asked) = run(true, vec![Ok("across")]);
+        assert_eq!(quote.unwrap(), "across");
+        assert_eq!(asked, [format!("- +{all}")]);
+        // From Solana or Bitcoin, and towards Bitcoin, only the denied ones are left out.
+        let (quote, asked) = run(false, vec![Ok("near")]);
+        assert_eq!(quote.unwrap(), "near");
+        assert_eq!(asked, ["-chainflip +"]);
+
+        // A checked bridge that wants more: the other checked ones, then all the others.
+        let (quote, asked) = run(
+            true,
+            vec![on_top("mayan"), refused(), on_top("arbitrum"), Ok("near")],
+        );
+        assert_eq!(quote.unwrap(), "near");
+        assert_eq!(
+            asked,
+            [
+                format!("- +{all}"),
+                format!("- +{}", without("mayan")),
+                "-chainflip,mayan +".into(),
+                "-chainflip,mayan,arbitrum +".into(),
+            ]
+        );
+
+        // It ends: after a few of them, for one that comes back, and for one without a name.
+        let unusable = lifi::FeeOnTop(String::new()).to_string();
+        let many = ["a", "b", "c", "d"].map(on_top);
+        let (quote, asked) = run(false, many.into());
+        assert_eq!(quote.unwrap_err(), unusable);
+        assert_eq!(asked.len(), 1 + lifi::MAX_ROUTE_ATTEMPTS);
+        let (quote, asked) = run(false, vec![on_top("a"), on_top("a")]);
+        assert_eq!((quote.unwrap_err(), asked.len()), (unusable.clone(), 2));
+        let (quote, asked) = run(false, vec![on_top("")]);
+        assert_eq!((quote.unwrap_err(), asked.len()), (unusable, 1));
+
+        // LI.FI's own refusal and any other failure are said as they are.
+        let (quote, asked) = run(true, vec![refused(), refused()]);
+        assert_eq!(asked, [format!("- +{all}"), "-chainflip +".into()]);
+        assert!(quote.unwrap_err().contains("No available quotes"));
+        let (quote, asked) = run(true, vec![Err(anyhow::anyhow!("panne"))]);
+        assert_eq!((quote.unwrap_err().as_str(), asked.len()), ("panne", 1));
+    }
+
     /// Jupiter slippage (6001) recognized; other failures left as they are.
     #[test]
     fn jupiter_slippage_is_recognized() {
@@ -9016,6 +9377,84 @@ mod tests {
             "le profil actif ne doit pas avoir été supprimé"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The lists the user fills in, when their file is there but cannot be read (here a
+    /// folder has its name): shown as empty, never started again over the old one.
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_started_again() {
+        let dir = fresh_dir("unreadable_lists");
+        for file in [
+            PROFILES_FILE,
+            "address_book.json",
+            "external_wallets.json",
+            "hardware_accounts.json",
+            "custom_networks.json",
+            "sent_recipients.json",
+            "recipients.json",
+        ] {
+            std::fs::create_dir_all(dir.join(file)).unwrap();
+        }
+        assert_eq!(profile_indexes(&dir), [0]);
+        assert!(crate::address_book::list_entries(&dir).is_empty());
+        assert!(crate::external_wallets::list_wallets(&dir).is_empty());
+        assert!(crate::hardware::list_accounts(&dir).is_empty());
+        assert!(crate::custom_networks::list(&dir).is_empty());
+        assert!(crate::sent_recipients::addresses(&dir).is_empty());
+        assert!(crate::messaging::list_recipients(&dir).is_empty());
+
+        let address = "0xDad77910DbDFdE764fC21FCD4E74D71bBACA6D8D";
+        let (network, label) = ("evm_mainnet", "Alice");
+        let key = generate_pgp_identity(label, "mot de passe").unwrap().0;
+        let key = std::str::from_utf8(&key).unwrap();
+        let changes: [(&str, Result<()>); 16] = [
+            (
+                "address paid",
+                crate::sent_recipients::record_sent(&dir, network, address),
+            ),
+            (
+                "message key",
+                crate::messaging::add_recipient(&dir, label, key),
+            ),
+            (
+                "message key replaced",
+                crate::messaging::recipient_key_change(&dir, label, key).map(|_| ()),
+            ),
+            (
+                "no message key",
+                crate::messaging::remove_recipient(&dir, label),
+            ),
+            ("profile", create_profile(&dir, None, label).map(|_| ())),
+            ("archive", archive_profile(&dir, 0)),
+            ("unarchive", unarchive_profile(&dir, 0)),
+            (
+                "contact",
+                crate::address_book::add_entry(&dir, label, network, address).map(|_| ()),
+            ),
+            ("no contact", crate::address_book::remove_entry(&dir, 0)),
+            (
+                "wallet",
+                crate::external_wallets::add_wallet(&dir, label, network, address, None)
+                    .map(|_| ()),
+            ),
+            ("no wallet", crate::external_wallets::remove_wallet(&dir, 0)),
+            (
+                "group",
+                crate::external_wallets::create_group(&dir, label).map(|_| ()),
+            ),
+            (
+                "group renamed",
+                crate::external_wallets::rename_group(&dir, 0, label),
+            ),
+            ("no group", crate::external_wallets::delete_group(&dir, 0)),
+            ("no account", crate::hardware::remove_account(&dir, 0)),
+            ("no network", crate::custom_networks::remove(&dir, 777_001)),
+        ];
+        for (what, change) in changes {
+            let error = change.expect_err(what).to_string();
+            assert!(error.contains("rien n'a été changé"), "{what}: {error}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9534,10 +9973,16 @@ mod tests {
         let db = rusqlite::Connection::open(dir.join("zcash_shielded.sqlite")).unwrap();
         db.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);")
             .unwrap();
+        let connections = dir.join("walletconnect.json");
+        std::fs::write(&connections, b"{}").unwrap();
         let err = reset_wallet_with(&dir, &FakeSealer { fail_enroll: false })
             .expect_err("base ouverte : refus attendu");
         assert!(err.to_string().contains("zcash_shielded.sqlite"), "{err}");
         assert!(device_vault_exists(&dir), "coffre supprimé malgré l'échec");
+        assert!(
+            connections.exists(),
+            "the wallet stays, and so do its sites"
+        );
         drop(db);
         reset_wallet_with(&dir, &FakeSealer { fail_enroll: false })
             .expect("base refermée : réinitialisation");
@@ -9545,8 +9990,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// State tied to a seed (shielded Zcash, Monero, paid recipients) survives neither
-    /// a reset nor a restore.
+    /// State tied to a seed (connections to sites, shielded Zcash, Monero, paid recipients)
+    /// survives neither a reset nor a restore.
     #[test]
     fn wallet_change_removes_seed_bound_state() {
         let dir =
@@ -9554,9 +9999,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let files = [
+            "walletconnect.json",
+            "walletconnect.json.tmp",
+            "walletconnect.damaged",
             "zcash_shielded.sqlite",
             "monero_wallet.json",
+            "monero_wallet.tmp",
+            "monero_wallet.damaged",
+            wallet_birthday::FILE,
             "sent_recipients.json",
+            "sent_recipients.json.tmp",
+            "sent_recipients.damaged",
         ];
         let plant = || {
             files
@@ -9576,6 +10029,48 @@ mod tests {
             files.iter().all(|f| !dir.join(f).exists()),
             "restauration (même nettoyage)"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The creation date of the wallet that was there never stays with a restored one, which
+    /// can be older: its shielded ZEC and its Monero would only be looked for from that date.
+    /// A rescan from the beginning needs it gone as well.
+    #[test]
+    fn a_creation_date_that_cannot_be_erased_stops_a_restore_and_a_rescan() {
+        let source = fresh_dir("creation_date_source");
+        let created = create_wallet(&source, TEST_PASSWORD).unwrap();
+        let [b1, b2, _] = &created.backups[..] else {
+            panic!("3 parts attendues")
+        };
+        let dir = fresh_dir("creation_date_target");
+        let old = create_wallet(&dir, TEST_PASSWORD).unwrap().addresses.evm;
+        let restore = || {
+            restore_wallet_with(
+                &dir,
+                "un autre mot de passe, bien assez long aussi",
+                (&b1.encrypted_share, &b1.privkey_armored, &b1.passphrase),
+                (&b2.encrypted_share, &b2.privkey_armored, &b2.passphrase),
+                &FakeSealer { fail_enroll: false },
+            )
+            .map(|_| ())
+        };
+        // A folder in its place cannot be erased as a file.
+        let date = dir.join(wallet_birthday::FILE);
+        std::fs::remove_file(&date).unwrap();
+        std::fs::create_dir(&date).unwrap();
+        for refused in [restore(), rescan_private_funds(&dir)] {
+            let message = refused.expect_err("refus attendu").to_string();
+            assert!(message.contains(wallet_birthday::FILE), "{message}");
+        }
+        assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, old);
+        std::fs::remove_dir(&date).unwrap();
+        wallet_birthday::record_created(&dir).unwrap();
+        rescan_private_funds(&dir).expect("nouveau scan");
+        assert!(!date.exists());
+        wallet_birthday::record_created(&dir).unwrap();
+        restore().expect("restauration");
+        assert!(!date.exists());
+        let _ = std::fs::remove_dir_all(&source);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10549,6 +11044,63 @@ mod tests {
             1_000_000
         );
         assert!(data[36..52].iter().all(|&b| b == 0));
+    }
+
+    /// An approval whose answer was lost is waited for like any other, never told as if it
+    /// were the swap; one that is refused stops everything. When the wait ends, only one that
+    /// the node took is said to have been sent.
+    #[test]
+    fn an_approval_whose_answer_was_lost_is_waited_for() {
+        use std::sync::atomic::Ordering;
+        const GAS: &str = r#"{"jsonrpc":"2.0","id":1,"result":"0xb000"}"#;
+        const MINED: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"status":"0x1"}}"#;
+        const REVERTED: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"status":"0x0"}}"#;
+        const REFUSED: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"insufficient funds for gas"}}"#;
+        const TAKEN: &str = r#"{"jsonrpc":"2.0","id":1,"result":"0x01"}"#;
+        const PENDING: &str = r#"{"jsonrpc":"2.0","id":1,"result":null}"#;
+        let key = k256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
+        let approve = |then: Vec<(&'static str, &'static str)>| {
+            let mut answers = vec![("200 OK", GAS)];
+            answers.extend(then);
+            let (node, asked) = crate::btc_rpc::tests::local_answers(answers);
+            let next = send_approvals(
+                &eth_rpc::EthRpc::new(node),
+                &wallet_flow::ETHEREUM_MAINNET,
+                &key,
+                "0x0000000000000000000000000000000000000001",
+                1,
+                4,
+                &[1; 20],
+                &[2; 20],
+                &[10],
+                1,
+            )
+            .map_err(|e| e.to_string());
+            (next, asked.load(Ordering::SeqCst))
+        };
+        let lost = ("502 Bad Gateway", "upstream");
+        assert_eq!(approve(vec![lost, ("200 OK", MINED)]), (Ok(5), 3));
+        assert_eq!(
+            approve(vec![lost, ("200 OK", PENDING), ("200 OK", MINED)]),
+            (Ok(5), 4)
+        );
+        for (answer, said) in [
+            // Not "nothing else": a reset to zero may have left before.
+            (lost, "l'échange lui-même n'a pas été envoyé, relancez-le"),
+            (("200 OK", TAKEN), "autorisation envoyée"),
+        ] {
+            let error = approve(vec![answer, ("200 OK", PENDING)]).0.unwrap_err();
+            assert!(error.contains(said), "{error}");
+        }
+        let (error, asked) = approve(vec![lost, ("200 OK", REVERTED)]);
+        let error = error.unwrap_err();
+        assert!(error.contains("a échoué on-chain"), "{error}");
+        assert!(error.ends_with("interrompu avant son envoi"), "{error}");
+        assert_eq!(asked, 3);
+        let (error, asked) = approve(vec![("200 OK", REFUSED)]);
+        let error = error.unwrap_err();
+        assert!(error.starts_with("erreur RPC eth_sendRaw"), "{error}");
+        assert_eq!(asked, 2);
     }
 
     /// `approve(spender, amount)`: selector 0x095ea7b3, address then amount.
@@ -11742,6 +12294,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A restore made while the OS vault refuses to write leaves the new key in the file and
+    /// the old one in the vault: a message to either certificate is still read.
+    #[test]
+    fn the_key_of_the_file_is_tried_after_the_one_of_the_os_vault() {
+        use secure_storage::KeyStore;
+        let dir =
+            std::env::temp_dir().join(format!("pgp_wallet_two_keys_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old_password, new_password) = ("l'ancien mot de passe", "le nouveau mot de passe");
+        let (old_pub, old_priv) = generate_pgp_identity("device", old_password).unwrap();
+        let (new_pub, new_priv) = generate_pgp_identity("device", new_password).unwrap();
+        let store = secure_storage::InMemoryKeyStore::default();
+        store
+            .write(
+                &secure_storage::entry_username(&dir),
+                std::str::from_utf8(&old_priv).unwrap(),
+            )
+            .unwrap();
+        let message = |pubkey: &[u8]| {
+            encrypt_with_armored_pubkey(b"bonjour", &dir.join("tmp_pub.asc"), pubkey, None).unwrap()
+        };
+        let read = |pubkey: &[u8], password: &str| {
+            let message = message(pubkey);
+            with_device_privkey_path_in(&dir, &store, |path| {
+                pgp_engine::decrypt_share(&message, path, password)
+            })
+        };
+        assert_eq!(read(&old_pub, old_password).unwrap(), b"bonjour");
+        assert!(read(&new_pub, new_password).is_err(), "clé absente");
+        std::fs::write(dir.join(DEVICE_PRIVKEY_FILE), &new_priv).unwrap();
+        assert_eq!(read(&new_pub, new_password).unwrap(), b"bonjour");
+        assert_eq!(read(&old_pub, old_password).unwrap(), b"bonjour");
+        let error = read(&new_pub, "pas le bon mot de passe").unwrap_err();
+        assert!(!is_key_material_unavailable(&error), "{error:#}");
+        let left = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect::<Vec<_>>();
+        assert_eq!(left, [DEVICE_PRIVKEY_FILE], "aucun fichier temporaire");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The same bug as `reset_wallet_also_cleans_up_the_biometric_enrollment`, found in
     /// the same audit: `restore_wallet` replaces the "device" identity without ever
     /// invalidating a biometric enrollment that referred to the OLD identity (see the
@@ -12603,6 +13198,11 @@ mod tests {
         );
         assert!(!dir.join(DEVICE_PASSWORD_VAULT_FILE).exists());
         assert_eq!(std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap(), legacy);
+        // Nor is the device secret made for it left behind.
+        assert!(active_key_store()
+            .read(&secure_storage::vault_secret_username(&dir))
+            .unwrap()
+            .is_none());
 
         std::fs::remove_dir(&obstacle).unwrap();
         assert_eq!(
@@ -12643,6 +13243,85 @@ mod tests {
             password_vault,
             "le coffre du mot de passe n'est pas réécrit, ni son secret remplacé"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 2.20.2 started again on the folder of a converted wallet does not see the
+    /// password vault, and creates another wallet there. Its vault is not a leftover:
+    /// it stays, whether its password is the same or not.
+    #[test]
+    fn a_wallet_made_since_by_an_older_version_is_not_deleted() {
+        for other_password in [
+            TEST_PASSWORD,
+            "un autre mot de passe, bien assez long aussi",
+        ] {
+            let dir = fresh_dir("vault_v2_older_version_again");
+            let addresses = create_wallet(&dir, TEST_PASSWORD).unwrap().addresses;
+            let other = create_legacy_wallet(&dir, other_password);
+            let its_vault = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+
+            for _ in 0..2 {
+                assert_eq!(
+                    initial_addresses_for(&dir, TEST_PASSWORD).evm,
+                    addresses.evm
+                );
+            }
+            assert_eq!(
+                std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap(),
+                its_vault
+            );
+            // What that version needs to open it is still there.
+            assert_eq!(
+                read_with_the_device_key(&dir, &files_of(&dir), other_password),
+                vec![other]
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// That older version also enabled Windows Hello, for the wallet it made: here Windows
+    /// Hello would open that one, and the password this one. It says what to do instead,
+    /// and nothing is counted as a failed check. Enabled again with the password, it opens
+    /// this wallet.
+    #[test]
+    fn windows_hello_never_opens_another_wallet_than_the_password() {
+        let dir = fresh_dir("vault_v2_older_version_hello");
+        let sealer = FakeSealer { fail_enroll: false };
+        let evm = create_wallet(&dir, TEST_PASSWORD).unwrap().addresses.evm;
+        let other = create_legacy_wallet(&dir, "un autre mot de passe, bien assez long aussi");
+        enroll_legacy_biometric(&dir, &other, &sealer);
+        for _ in 0..2 {
+            let err = unlock_wallet_biometric_with(&dir, &sealer).err().unwrap();
+            assert_eq!(err.to_string(), WINDOWS_HELLO_NOT_READY);
+            assert_eq!(read_biometric_unlock_attempts(&dir).consecutive_failures, 0);
+            assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, evm);
+        }
+        enroll_biometric_unlock_with(&dir, TEST_PASSWORD, &sealer).expect("activation");
+        assert_eq!(biometric_evm(&dir), evm);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same files, but the old vault is this wallet's, its conversion cut short before
+    /// Windows Hello got a vault of its own: the password finishes it, and Windows Hello
+    /// works again without being enabled again.
+    #[test]
+    fn windows_hello_works_again_once_the_password_has_finished_the_conversion() {
+        let dir = fresh_dir("vault_v2_interrupted_hello");
+        let sealer = FakeSealer { fail_enroll: false };
+        let master_entropy = create_legacy_wallet(&dir, TEST_PASSWORD);
+        enroll_legacy_biometric(&dir, &master_entropy, &sealer);
+        let legacy = std::fs::read(dir.join(DEVICE_VAULT_FILE)).unwrap();
+        unlock_wallet(&dir, TEST_PASSWORD).unwrap();
+        std::fs::write(dir.join(DEVICE_VAULT_FILE), &legacy).unwrap();
+        std::fs::remove_file(dir.join(LEGACY_BIOMETRIC_VAULT_FILE)).unwrap();
+
+        let err = unlock_wallet_biometric_with(&dir, &sealer).err().unwrap();
+        assert_eq!(err.to_string(), WINDOWS_HELLO_NOT_READY);
+        let evm = evm_of(&master_entropy);
+        assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, evm);
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        assert_eq!(biometric_evm(&dir), evm);
+        assert!(dir.join(DEVICE_BIOMETRIC_VAULT_FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -12863,6 +13542,142 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Adds an account to the wallet of `dir`, as the interface would, without its password.
+    fn add_second_profile(dir: &Path) {
+        let mut profiles = load_profiles(dir);
+        profiles.push(Profile {
+            index: 3,
+            label: "Épargne".to_string(),
+            archived: false,
+        });
+        save_profiles(dir, &profiles).unwrap();
+        assert_eq!(profile_indexes(dir), [0, 3]);
+    }
+
+    fn profile_indexes(dir: &Path) -> Vec<u32> {
+        load_profiles(dir).iter().map(|p| p.index).collect()
+    }
+
+    /// A restore whose vault cannot be written: the wallet it was to replace still opens
+    /// with its password, from a password vault or from one of 2.20.2 or older, and still
+    /// has its accounts. Once the cause is gone, the same restore goes through.
+    #[test]
+    fn a_restore_that_fails_leaves_the_old_wallet_openable() {
+        let sealer = FakeSealer { fail_enroll: false };
+        let source = fresh_dir("vault_v2_failed_restore_source");
+        let created = create_wallet(&source, TEST_PASSWORD).unwrap();
+        let [b1, b2, _] = &created.backups[..] else {
+            panic!("3 parts attendues")
+        };
+        let new_password = "un autre mot de passe, bien assez long aussi";
+        for legacy in [false, true] {
+            let dir = fresh_dir("vault_v2_failed_restore_target");
+            let old = if legacy {
+                evm_of(&create_legacy_wallet(&dir, TEST_PASSWORD))
+            } else {
+                create_wallet(&dir, TEST_PASSWORD).unwrap().addresses.evm
+            };
+            add_second_profile(&dir);
+            let restore = || {
+                restore_wallet_with(
+                    &dir,
+                    new_password,
+                    (&b1.encrypted_share, &b1.privkey_armored, &b1.passphrase),
+                    (&b2.encrypted_share, &b2.privkey_armored, &b2.passphrase),
+                    &sealer,
+                )
+            };
+            // A folder where the vault's temporary file goes: it cannot be written.
+            let obstacle = dir
+                .join(DEVICE_PASSWORD_VAULT_FILE)
+                .with_extension("bin.tmp");
+            std::fs::create_dir(&obstacle).unwrap();
+            let failed = restore();
+            assert!(!wallet_was_replaced(&failed));
+            assert_eq!(
+                failed.err().unwrap().to_string(),
+                "restauration impossible (écriture du coffre de l'appareil) : aucun portefeuille n'a été remplacé, fermez l'app puis recommencez"
+            );
+            assert!(unlock_wallet(&dir, new_password).is_err());
+            assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, old);
+            assert_eq!(profile_indexes(&dir), [0, 3]);
+
+            std::fs::remove_dir(&obstacle).unwrap();
+            assert_eq!(initial_addresses_for(&dir, TEST_PASSWORD).evm, old);
+            restore().expect("restauration");
+            assert_eq!(profile_indexes(&dir), [0]);
+            assert_eq!(
+                initial_addresses_for(&dir, new_password).evm,
+                created.addresses.evm
+            );
+            assert!(unlock_wallet(&dir, TEST_PASSWORD).is_err());
+            // The messages go with the new identity and its password.
+            let pubkey = read_device_pubkey_armored(&dir).unwrap();
+            let message = crate::messaging::encrypt_message(&[pubkey], "bonjour").unwrap();
+            assert_eq!(
+                decrypt_incoming_message(&dir, new_password, &message).unwrap(),
+                "bonjour"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let _ = std::fs::remove_dir_all(&source);
+    }
+
+    /// The restored vault is in place, but a file next to it cannot be written: the error
+    /// says that this is now the restored wallet and which password opens it, the other
+    /// files did not wait for that one, and the same restore completes the work.
+    #[test]
+    fn a_restore_that_cannot_write_everything_says_which_wallet_is_there() {
+        let source = fresh_dir("vault_v2_incomplete_restore_source");
+        let created = create_wallet(&source, TEST_PASSWORD).unwrap();
+        let [b1, b2, _] = &created.backups[..] else {
+            panic!("3 parts attendues")
+        };
+        let new_password = "un autre mot de passe, bien assez long aussi";
+        let dir = fresh_dir("vault_v2_incomplete_restore_target");
+        create_legacy_wallet(&dir, TEST_PASSWORD);
+        add_second_profile(&dir);
+        let restore = || {
+            restore_wallet_with(
+                &dir,
+                new_password,
+                (&b1.encrypted_share, &b1.privkey_armored, &b1.passphrase),
+                (&b2.encrypted_share, &b2.privkey_armored, &b2.passphrase),
+                &FakeSealer { fail_enroll: false },
+            )
+        };
+        // A folder where the certificate goes: it cannot be written.
+        let certificate = dir.join(DEVICE_PUBKEY_FILE);
+        std::fs::remove_file(&certificate).unwrap();
+        std::fs::create_dir(&certificate).unwrap();
+        let incomplete = restore();
+        assert!(wallet_was_replaced(&incomplete));
+        assert_eq!(
+            incomplete.err().unwrap().to_string(),
+            RESTORED_BUT_INCOMPLETE
+        );
+        assert_eq!(
+            initial_addresses_for(&dir, new_password).evm,
+            created.addresses.evm
+        );
+        assert!(unlock_wallet(&dir, TEST_PASSWORD).is_err());
+        assert!(!dir.join(DEVICE_VAULT_FILE).exists());
+        assert_eq!(profile_indexes(&dir), [0]);
+
+        std::fs::remove_dir(&certificate).unwrap();
+        let complete = restore();
+        assert!(wallet_was_replaced(&complete));
+        complete.expect("restauration");
+        let pubkey = read_device_pubkey_armored(&dir).unwrap();
+        let message = crate::messaging::encrypt_message(&[pubkey], "bonjour").unwrap();
+        assert_eq!(
+            decrypt_incoming_message(&dir, new_password, &message).unwrap(),
+            "bonjour"
+        );
+        let _ = std::fs::remove_dir_all(&source);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A reset leaves none of the vault's files, nor its secret in the OS store, and
     /// the device takes a new wallet.
     #[test]
@@ -12871,8 +13686,15 @@ mod tests {
         let sealer = FakeSealer { fail_enroll: false };
         create_wallet(&dir, TEST_PASSWORD).unwrap();
         enroll_biometric_unlock_with(&dir, TEST_PASSWORD, &sealer).unwrap();
+        // What a write cut short by a crash leaves.
+        let cut_short = [DEVICE_PASSWORD_VAULT_FILE, DEVICE_VAULT_SECRET_FILE]
+            .map(|file| temporary_of(&dir.join(file)));
+        for file in &cut_short {
+            std::fs::write(file, "x").unwrap();
+        }
         reset_wallet_with(&dir, &sealer).expect("réinitialisation");
         assert!(!device_vault_exists(&dir));
+        assert!(cut_short.iter().all(|file| !file.exists()));
         for file in [
             DEVICE_PASSWORD_VAULT_FILE,
             DEVICE_VAULT_SECRET_FILE,
@@ -12946,6 +13768,145 @@ mod tests {
         }
     }
 
+    /// The secret of the vault being replaced goes back where it was. An OS store that
+    /// could not be read then is left as it is: what it holds may be that secret.
+    #[test]
+    fn what_could_not_be_read_is_not_deleted_when_the_secret_is_put_back() {
+        /// Answers `read` with an error, and counts what is asked of it next.
+        struct Unreadable(std::sync::atomic::AtomicUsize);
+        impl secure_storage::KeyStore for Unreadable {
+            fn write(&self, _username: &str, _secret: &str) -> Result<()> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+            fn read(&self, _username: &str) -> Result<Option<Zeroizing<String>>> {
+                Err(anyhow::anyhow!("coffre OS indisponible (simulé)"))
+            }
+            fn remove(&self, _username: &str) -> Result<()> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+        }
+        let dir = fresh_dir("vault_v2_put_back");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(DEVICE_VAULT_SECRET_FILE);
+
+        let store = Unreadable(Default::default());
+        std::fs::write(&file, "before").unwrap();
+        let previous = StoredVaultSecret::read(&dir, &store);
+        std::fs::write(&file, "after").unwrap();
+        previous.put_back(&dir, &store);
+        assert_eq!(std::fs::read(&file).unwrap(), b"before");
+        assert_eq!(store.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+        // Nothing was there: nothing stays.
+        std::fs::remove_file(&file).unwrap();
+        let memory = secure_storage::InMemoryKeyStore::default();
+        let store: &dyn secure_storage::KeyStore = &memory;
+        let username = secure_storage::vault_secret_username(&dir);
+        let previous = StoredVaultSecret::read(&dir, store);
+        std::fs::write(&file, "after").unwrap();
+        store.write(&username, "after").unwrap();
+        previous.put_back(&dir, store);
+        assert!(!file.exists() && store.read(&username).unwrap().is_none());
+
+        // In the store: back in the store.
+        store.write(&username, "before").unwrap();
+        let previous = StoredVaultSecret::read(&dir, store);
+        store.write(&username, "after").unwrap();
+        previous.put_back(&dir, store);
+        assert_eq!(store.read(&username).unwrap().unwrap().as_str(), "before");
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An OS store that reads and deletes, and takes nothing more after `writes_left`
+    /// writes (a full disk, a policy). `deletes` goes with each write: a file that is then
+    /// missing for the next step.
+    struct FullKeyStore<'a> {
+        held: &'a secure_storage::InMemoryKeyStore,
+        writes_left: std::sync::Mutex<usize>,
+        deletes: Option<std::path::PathBuf>,
+    }
+
+    impl secure_storage::KeyStore for FullKeyStore<'_> {
+        fn write(&self, username: &str, secret: &str) -> Result<()> {
+            let mut left = self.writes_left.lock().unwrap();
+            *left = left
+                .checked_sub(1)
+                .ok_or_else(|| anyhow::anyhow!("coffre OS plein (simulé)"))?;
+            if let Some(file) = &self.deletes {
+                let _ = std::fs::remove_file(file);
+            }
+            self.held.write(username, secret)
+        }
+        fn read(&self, username: &str) -> Result<Option<Zeroizing<String>>> {
+            self.held.read(username)
+        }
+        fn remove(&self, username: &str) -> Result<()> {
+            self.held.remove(username)
+        }
+    }
+
+    /// Whatever stops a new vault from taking the place of the old one, the old one still
+    /// opens: its secret is not deleted first, and goes back next to the vault when the
+    /// store does not take it any more. Once nothing is in the way, the new vault opens,
+    /// and one copy of its secret is left.
+    #[test]
+    fn a_vault_that_could_not_be_replaced_still_opens() {
+        let dir = fresh_dir("vault_v2_not_replaced");
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = secure_storage::InMemoryKeyStore::default();
+        let username = secure_storage::vault_secret_username(&dir);
+        let old = entropy::generate_master_entropy();
+        write_password_vault(&dir, &held, &old, TEST_PASSWORD).unwrap();
+        let vault = dir.join(DEVICE_PASSWORD_VAULT_FILE);
+        let secret_file = dir.join(DEVICE_VAULT_SECRET_FILE);
+        let opens = |store: &dyn secure_storage::KeyStore, password: &str| {
+            let file = std::fs::read(&vault).unwrap();
+            open_password_vault(&dir, store, &file, password).map(|seed| seed.to_vec())
+        };
+        let new = entropy::generate_master_entropy();
+        let new_password = "un autre mot de passe, bien assez long aussi";
+
+        // The store takes nothing, and the secret's file cannot be written either.
+        let full = FullKeyStore {
+            held: &held,
+            writes_left: 0.into(),
+            deletes: None,
+        };
+        let obstacle = temporary_of(&secret_file);
+        std::fs::create_dir(&obstacle).unwrap();
+        assert!(write_password_vault(&dir, &full, &new, new_password).is_err());
+        assert_eq!(opens(&full, TEST_PASSWORD).unwrap(), old);
+        assert!(!temporary_of(&vault).exists());
+        std::fs::remove_dir(&obstacle).unwrap();
+
+        // The store took the new secret, the vault did not get its name, and the store
+        // takes back the old secret, or takes nothing more.
+        for writes_left in [2, 1] {
+            let store = FullKeyStore {
+                held: &held,
+                writes_left: writes_left.into(),
+                deletes: Some(temporary_of(&vault)),
+            };
+            assert!(write_password_vault(&dir, &store, &new, new_password).is_err());
+            assert_eq!(opens(&store, TEST_PASSWORD).unwrap(), old, "{writes_left}");
+            assert!(opens(&store, new_password).is_err());
+            assert_eq!(secret_file.exists(), writes_left == 1);
+        }
+
+        // Nothing in the way, and still a store that takes nothing: in the file, alone.
+        write_password_vault(&dir, &full, &new, new_password).unwrap();
+        assert_eq!(opens(&full, new_password).unwrap(), new);
+        assert!(opens(&full, TEST_PASSWORD).is_err());
+        assert!(secret_file.exists());
+        assert!(secure_storage::KeyStore::read(&held, &username)
+            .unwrap()
+            .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Without an OS store the device secret goes to a file, and the vault is written
     /// and opened all the same: a wallet is never refused for that.
     #[test]
@@ -12997,15 +13958,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A new secret written to the store replaces the fallback file: one copy.
+    /// A new secret written to the store replaces the fallback file: one copy, once the
+    /// vault it opens is in place. Until then the earlier secret stays where it was.
     #[test]
     fn a_device_secret_stored_in_the_os_store_leaves_no_file() {
         let dir = fresh_dir("vault_v2_one_copy");
         std::fs::create_dir_all(&dir).unwrap();
         let store = secure_storage::InMemoryKeyStore::default();
-        write_device_vault_secret(&dir, &DownKeyStore, &[1u8; 32]).unwrap();
+        let place = write_device_vault_secret(&dir, &DownKeyStore, &[1u8; 32]).unwrap();
+        assert_eq!(place, VaultSecretPlace::File);
         assert!(dir.join(DEVICE_VAULT_SECRET_FILE).exists());
-        write_device_vault_secret(&dir, &store, &[2u8; 32]).unwrap();
+        let place = write_device_vault_secret(&dir, &store, &[2u8; 32]).unwrap();
+        assert_eq!(place, VaultSecretPlace::Store);
+        assert!(dir.join(DEVICE_VAULT_SECRET_FILE).exists());
+        place.keep_only(&dir, &store);
         assert!(!dir.join(DEVICE_VAULT_SECRET_FILE).exists());
         let secrets = read_device_vault_secrets(&dir, &store).unwrap();
         assert_eq!(secrets.len(), 1);

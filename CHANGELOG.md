@@ -5,6 +5,183 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
 
 ## [Unreleased]
 
+## [2.22.2] - 2026-12-28
+
+### Fixed
+- **LI.FI swaps from an EVM network: the arrival address is no longer said to be checked when only the bridge decides
+  it.** The wallet read that address in what LI.FI's contract announces. For some bridges the contract also makes sure
+  that the funds go there; for many others it only announces it, and the real destination is in a part of the
+  transaction that the wallet did not read. No swap is known to have gone wrong, but a dishonest answer from LI.FI could
+  have sent the funds elsewhere under the words "address checked by the app". The wallet now reads what the bridge is
+  given, including the token it takes and the address paid back when it cannot deliver, and only says "checked" when the
+  contract leaves no choice. Otherwise the confirmation says that only the bridge decides where the funds arrive.
+  "Checked" is about that address: the amount received, minimum included, is still LI.FI's word.
+- These swaps now go first through the bridges whose arrival address can be checked, and through the others when none of
+  the first serves the pair, as towards Bitcoin. Measured on 27 December on 15 pairs, for $20 to $10,000: the amount
+  received is usually the same, and at times 1 to 3% lower than with LI.FI's first choice.
+- LI.FI swaps: when the bridge proposed wants its fee on top of the amount, the wallet asks for another one. The swap
+  used to stop there with an error.
+- **ZEC: a payment refused by the network is no longer shown as sent.** A second payment made from a transparent address
+  before the first one was in a block could use the same funds. The network refused it, and the wallet took that answer
+  for "already received". It now says that an earlier payment still waits for its block. After any other refusal of a
+  transparent or ordinary shielded payment, it says that a server may still try it again, and to check the history
+  before starting over.
+- ZEC: shielded funds can no longer be sent to a `tex1…` address, which only takes transparent ZEC. The payment left in
+  two transactions, through a one-time address of the wallet. If the second one did not leave, the recipient had
+  nothing, and the app could neither show nor spend those funds, which still belong to the wallet's keys. The wallet now
+  says to pay such an address from the Zcash card.
+- ZEC: a shielded or FROST send is refused before it is confirmed when the network has moved to a version that the app
+  does not know. Transparent sends already had this check. The payment was built for the old version, could only be
+  refused, and its funds stayed locked until it expired. The check is now right in the last block before an upgrade as
+  well: there, it let through a payment that could only be refused, and stopped a transparent send that the app could
+  make. Zcash's next upgrade is targeted for January 2027.
+- ZEC: after a network upgrade, one transaction that the app cannot read no longer hides the whole history of a
+  transparent address. The others are listed, and a line says how many are missing.
+- **A payment is no longer called "refused" when it may still go through.** Starting over could have paid twice. An XRP
+  node keeps some of the payments it cannot apply at once and tries them again. NEAR's nodes answer "timeout", and can
+  answer "internal error", for a payment they did pass on. An XRP or Stellar server, or a node of a network such as Base
+  or Arbitrum, can lose the answer of the one it hands the payment to, and a TRON node can keep a payment that it finds
+  nobody to pass on to. The wallet now says that the payment may have been sent, with its identifier to check first.
+  When an XRP node answers that the payment fails for now, the wallet gives the reason and says that it can still go
+  through: only a validated ledger is final. A server that answers "timeout" or "service unavailable", as a gateway can
+  after it has handed the payment on, is read the same way on the other networks. So is a Bitcoin or TRON payment that a
+  second server refuses after the first one went silent. On EVM networks, "nonce too low" can be about the payment
+  itself, just taken by another server: the wallet now looks for it. Found, it is sent; otherwise the wallet says that
+  it may have been sent, and no longer that it was refused. An order for a CoW swap was said to be impossible to send
+  when its answer was lost, and could still be executed: the wallet now looks for it in CoW's order book. If it is not
+  there yet, the wallet says that CoW may have the order, with its link, and follows it.
+- **The outcome of a payment made in the app is now told.** Once a payment is leaving, Cancel, Reject and Close stay off
+  in the windows of a send, a shielded payment, a site's request and a FROST transfer: they stopped nothing, and only
+  hid what became of it. The window of a swap, of staking or of a payment by hardware wallet can still be closed, and a
+  message then tells the outcome, with the link to follow a LI.FI swap or a CoW order. That outcome used to be lost, or
+  written in the same window opened again for another payment. Clicking once more, with no password typed, no longer
+  puts an error in place of the line that says that the payment left. When a site's transaction leaves, the window
+  closes and the site tells the outcome.
+- **A swap that fails after it has left is now told as such.** Through CoW, LI.FI, NEAR Intents or Chainflip, one that
+  failed, expired or was refunded was announced in green, or not at all once its window was closed: a message then
+  says so, also when the computer slept for hours in between, which could end the tracking. (A success is not
+  announced when you have closed the window yourself.) A deposit that Chainflip sends back was even said to be
+  completed, because Chainflip uses the same word for it.
+- Swaps in two steps: when the first one fails, the second is no longer announced. When the app was opened again more
+  than three hours after the first step, it said that the funds had not arrived without looking, and never offered the
+  second step: it now looks first. A swap in two steps is also forgotten when its wallet is deleted or replaced, or
+  after a week without the funds of its first step: the next wallet, or funds received since from somebody else, could
+  be told as its arrival.
+- Swaps: "Continue" now sends the amount and the address that the review shows. When the quote took its time, a field
+  changed meanwhile was what left, and the review of a swap whose window had been closed could come up over the lock
+  screen, or for another swap. Only the confirmation of the system then showed the real payment.
+- Swaps through NEAR Intents and Chainflip: the deadline of the deposit is looked at again once you have confirmed. A
+  confirmation left open for hours could send it too late.
+- **Messages that the app never managed to show now appear.** Since the first version, the windows meant for them were
+  blocked by the app itself. Among them were the result of checking an address on a Ledger or Trezor, also when it
+  differs from the one saved, and a backup file that could not be saved. For the same reason, a profile was archived
+  without the question that comes first.
+- **The automatic lock also closes the windows left open**, and empties every password field. A send window could stay
+  over the lock screen and still be used, with the password typed in it. Some windows stay on purpose: a message, a
+  site's request, and those where closing could lose something (the passwords of a new backup kit, the check of your
+  backup drives, a USB drive being written, a FROST account, a payment that is leaving). A payment that ended while
+  nobody was at the computer, or a swap still on its way, goes on in a message, which says how it ended. What is not
+  saved yet of a new kit is still forgotten at the lock: make another kit. The lock also counts the time when the
+  computer slept: moving the mouse as it woke up could start the ten minutes again.
+- **A confirmation still open when the wallet locks now counts for no.** A payment, a new backup kit or a connection
+  to a site could still be confirmed on the lock screen, by whoever was there, and the passwords of the new kit were
+  then shown. The windows of the app close; a dialog of the system stays there, and its answer no longer counts.
+- Adding or removing a network: the app no longer reloads its page while a payment is leaving or a window is open.
+  What became of that payment was lost.
+- The app no longer freezes behind three of the system's dialogs: where to save a file of the backup kit, which file to
+  restore from, and whether to accept a contact's new key.
+- **XRP: a refused payment is no longer shown as sent.** When another payment had just taken the same number in the
+  account, from the same wallet on a second computer for example, the node refused this one but still remembered it, and
+  the wallet took that for "already received". It now looks in the validated ledgers for the payment that took that
+  number: yours is "sent" only if it is that one and it succeeded, and it may have been sent as long as there is none.
+- XRP history: a payment of yours that failed is now listed as failed, with the network fee it cost. It was missing.
+- **Activity: a list that the service refuses to give is no longer shown as "no transaction" (TRON, NEAR, XRP).** A
+  payment to check before starting over looked as if it had never left. TRON's public service refuses requests that come
+  too close together, and the wallet could make four at once (TRX and USDT, for the list and for the chart): it now
+  makes them one at a time. When the limit is reached all the same, it says so, with a link to the explorer.
+- Activity: a payment just made stays "Pending" until the list shows it, for up to an hour while the app stays open, and
+  also while the list cannot be read (except on a network that you added). An earlier payment, or one that had failed,
+  could take its place, and it was no longer shown. One that left while the wallet locked itself was not kept, or was
+  shown under another profile. A payment or a swap that may have been sent now stays there too, under these words.
+  Staking, a swap that has left, CoW orders and what a site asks for only show once the network lists them.
+- Activity: a token's payment just made is no longer shown in the list of the network's coin as well, where 100 USDT
+  appeared as "-100 TRX". One that failed stayed "Pending": it is now said "Failed", once the Activity tab has read the
+  list of the network's coin, which paid its fee. TRON's list left these failures out, and now has them. On Base and
+  Polygon, whose history service gives none, such a payment still stays "Pending", for up to an hour.
+- Activity: Refresh stays off until the lists have arrived. Each click asked for all of them again.
+- Portfolio chart: when a service had reached its limit, the note said that the network had no history. It now says that
+  the history was not read.
+- TRON: when the first node says that it is busy, the payment goes to the second one. It used to be called refused.
+- EVM networks: a payment that the node already has is shown as sent with Besu too, one of Ethereum's node programs. Its
+  words for that were taken for a refusal. One that a server turns away because its limit is reached is said to be
+  refused; it was said to be perhaps sent.
+- Swaps from an EVM network: when the answer to an approval is lost, the wallet waits for that approval, then goes on.
+  It used to stop there and say that a payment may have been sent, as if it were the swap. If the network never shows
+  the approval, the wallet says that the swap itself was not sent and can be started again.
+- WalletConnect: a site is no longer told that you rejected a transaction that left. It happened when the answer was
+  lost, and the site could have offered the same transaction again. Nothing is signed any more for a request that has
+  expired, and if it expires while the transaction leaves, the wallet says so. A request on screen when the wallet
+  locked itself could only be rejected: it can now be signed, with the password.
+- WalletConnect: deleting or replacing a wallet now forgets the sites for good. One that had been connected could still
+  ask the next wallet for a connection, for up to 30 days, and when WalletConnect could not start, the next wallet kept
+  the connections themselves.
+- Contacts, followed wallets, hardware accounts, added networks, profiles, addresses already paid and connections to
+  sites: when another program held one of these files for a moment, the wallet took it for an empty list, which the next
+  change then wrote over it. It now tries again for a third of a second, then refuses the change. The list can still
+  show empty until it is read again (the next time the app starts, for the added networks and the sites), but nothing is
+  lost. A damaged file is kept aside at the next change, except the connections to sites, which hold keys and have to be
+  made again. The keys of message recipients follow the same rule: a damaged file of them used to refuse every change
+  for good. No funds were at risk.
+- **Monero: a file damaged by a power cut no longer stops Monero for good.** Every action answered "unreadable Monero
+  state", "Rescan from the beginning" included. The file is now set aside and the scan starts again. When the address of
+  your own node cannot be read, the wallet says so and asks no other node: the public ones took its place and saw your
+  IP address. A payment that has left is no longer called failed when only its note on this computer cannot be written.
+- Monero: after a restore, a damaged file or "Rescan from the beginning", the scan finds what was received, and only the
+  next unlock can tell what was spent. Until then, the balance may count funds already spent, which the network refuses
+  in a new payment. The card now says so and asks to lock then unlock the wallet, and so does a send.
+- **Restoring over a wallet: if the new vault cannot be written (full disk, file held by an antivirus), the wallet that
+  was there still opens with its password, and keeps its profiles.** Its device secret was already replaced at that
+  point, so the old wallet could no longer be opened and the restore had to be started again. The message now says that
+  no wallet was replaced. What is tied to the old wallet is erased before the new vault is written: after such a
+  failure, Windows Hello has to be turned on again, the addresses already paid are called new once more, and shielded
+  ZEC and Monero are scanned again. The new vault is also read back from the disk before it takes the place of the old
+  one. If another file cannot be updated after that, the wallet says that it is restored and opens with the new
+  password, and to start the restore again to finish it.
+- Restore: the creation date of the wallet that was there now goes with it for certain, or the restore stops and says
+  why. Had another program held that small file just then, the app would have looked for the shielded ZEC and Monero of
+  the restored wallet from that date only, and older funds would have seemed missing until "Rescan from the beginning".
+- Restore on a new computer: the window that asks for your agreement no longer says that a wallet will be replaced.
+- Deleting or replacing a wallet: when the app was not closed in between, the next one could still see the THORChain
+  address and the last decrypted message of the old one, and for a time its transactions, its certificate, its
+  archived profiles or its amounts. They now go with the old wallet.
+- Wallet tab: when another profile is chosen, the amounts of the one before no longer stay on a card that was being
+  read, for as long as a slow server took to answer. In Bitcoin, an amount about to be received stayed until the other
+  profile could be read.
+- A wallet created by 2.20.2 or older in the same folder, next to one already converted by a newer version, is no longer
+  deleted at the next unlock. Windows Hello no longer opens it in place of the one the password opens.
+- FROST tab: each account is synced and shown on its own. An account that cannot be read used to hide the others and
+  could not be removed; it now has its card, with the reason and what can still be done. It no longer blocks a send from
+  the ordinary ZEC account to a shielded address either: only funds still in the older Orchard pool stay out of that
+  send.
+- FROST tab, on Mainnet: the old account of a recovery is now emptied straight to the ZEC account. It could only be
+  emptied into the new FROST account, which had to stay until then and be emptied too. Both can now be emptied and
+  removed in any order, and an old account left alone, because the new one was removed with 2.22.0 or older, can be
+  emptied again.
+- FROST tab: a transfer that the network already has is shown as sent. It was shown as a failure.
+- FROST tab: when an account cannot be removed because one of its files is in use, everything goes back in place. When
+  the network could not be read just before, the removal window says that the account may hold more than it shows.
+- Deleting or replacing a wallet that has a Mainnet FROST account: the window now says that the backup kit does not
+  contain that account, that it only opens with the wallet and the password that opened it last, and to empty it first.
+- Messages: after a restore made while the system's credential store was not available, a message encrypted to the new
+  certificate could not be read, because the wallet only tried the old key that the store still held.
+- Message tab: its introduction said that PGP also protects the wallet. Since 2.21.0, it encrypts the backup kit; the
+  vault on this computer no longer uses it.
+- Confirmation windows: with some texts (the whole kit on one USB drive, a custom network, a Monero node), the window
+  was a little too small and its last line was hidden, such as "Didn't ask for this? Click Cancel."
+- **English: every error message now has an English version.** About six hundred of them were still in French, among
+  them reasons why the wallet refuses to sign. The reason why a site cannot be connected through WalletConnect is
+  translated too, and a site whose request cannot be read or accepted gets the reason in English.
+
 ## [2.22.1] - 2026-12-26
 
 ### Fixed
@@ -628,7 +805,8 @@ The app is renamed "PGP Wallet".
 First working proof of concept: a non-custodial Bitcoin, Ethereum and Solana wallet whose master key is
 protected by 2-of-3 Shamir secret sharing and OpenPGP, with no seed phrase.
 
-[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.22.1...HEAD
+[Unreleased]: https://github.com/OpenPGP-Wallet/openpgp-wallet/compare/v2.22.2...HEAD
+[2.22.2]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.2
 [2.22.1]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.1
 [2.22.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.22.0
 [2.21.0]: https://github.com/OpenPGP-Wallet/openpgp-wallet/releases/tag/v2.21.0

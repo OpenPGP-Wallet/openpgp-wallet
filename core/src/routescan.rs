@@ -127,7 +127,7 @@ fn parse_tx_list(body: &str, address: &str) -> Result<Vec<EvmTx>> {
     result_list::<TxJson>(body)?
         .into_iter()
         .map(|tx| {
-            let value = number(&tx.value, "montant")?;
+            let value = number(&tx.value, "value")?;
             let sender = tx.from.to_lowercase() == address;
             let receiver = tx.to.to_lowercase() == address;
             let failed = tx.is_error == "1";
@@ -137,7 +137,7 @@ fn parse_tx_list(body: &str, address: &str) -> Result<Vec<EvmTx>> {
                 (false, false, _) => value,
             };
             let fee_wei = if sender {
-                number(&tx.gas_used, "gas")? * number(&tx.gas_price, "prix du gas")?
+                number(&tx.gas_used, "gasUsed")? * number(&tx.gas_price, "gasPrice")?
             } else {
                 0
             };
@@ -209,7 +209,7 @@ fn token_moves(
             transfer.contract_address.eq_ignore_ascii_case(contract),
             "Routescan a renvoyé un autre jeton que celui demandé"
         );
-        let value = number(&transfer.value, "montant de jeton")?;
+        let value = number(&transfer.value, "value")?;
         let delta = match (
             transfer.from.to_lowercase() == address,
             transfer.to.to_lowercase() == address,

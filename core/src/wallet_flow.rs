@@ -18,12 +18,28 @@ use std::io::{self, Write};
 /// transaction may have gone out. Never shown as refused or as a plain outage:
 /// sending again could pay a second time (next nonce or sequence, other UTXOs).
 /// Audit round 31.
-pub const MAYBE_SENT_PREFIX: &str = "connexion perdue pendant l'envoi : la transaction ";
-pub const MAYBE_SENT_SUFFIX: &str =
-    " est peut-être partie — vérifiez l'historique avant de renvoyer";
+const MAYBE_SENT_PREFIX: &str = "connexion perdue pendant l'envoi : la transaction ";
+const MAYBE_SENT_SUFFIX: &str = " est peut-être partie — vérifiez l'historique avant de renvoyer";
 
 pub fn maybe_sent(id: &str) -> anyhow::Error {
     anyhow!("{MAYBE_SENT_PREFIX}{id}{MAYBE_SENT_SUFFIX}")
+}
+
+/// The transaction that a [`maybe_sent`] message speaks of; `None` for any other message.
+pub fn maybe_sent_id(message: &str) -> Option<&str> {
+    message
+        .strip_prefix(MAYBE_SENT_PREFIX)?
+        .strip_suffix(MAYBE_SENT_SUFFIX)
+}
+
+/// Why a service refused, in its own words (a code, a message): those it gave, if any.
+pub(crate) fn reason(said: &[&str]) -> String {
+    let said: Vec<&str> = said.iter().copied().filter(|s| !s.is_empty()).collect();
+    if said.is_empty() {
+        "erreur inconnue".to_string()
+    } else {
+        said.join(" ")
+    }
 }
 
 /// Nothing could have gone out: the connection was never even established.
@@ -42,9 +58,12 @@ pub fn broadcast_failure(error: reqwest::Error, context: &'static str, id: &str)
 }
 
 /// HTTP server error in response to a broadcast: the transaction may have been
-/// relayed before the error (gateway, timeout), except for 503, service closed.
+/// relayed before the error (gateway, timeout). A 503 too: Envoy, a common gateway, answers
+/// one when its connection to the server is cut after the request went through (flags `UC`
+/// and `UR` of its documentation, read on 2026-12-28). And a 408: it is what NEAR's nodes
+/// answer after routing a transaction that is slow to execute (seen on 2026-12-27).
 pub fn server_error_may_have_sent(status: reqwest::StatusCode) -> bool {
-    status.is_server_error() && status != reqwest::StatusCode::SERVICE_UNAVAILABLE
+    status == reqwest::StatusCode::REQUEST_TIMEOUT || status.is_server_error()
 }
 
 pub fn prompt(message: &str) -> Result<String> {

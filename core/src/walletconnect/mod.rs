@@ -18,6 +18,7 @@ pub mod engine;
 mod relay;
 pub mod uri;
 
+use crate::durable;
 use anyhow::{anyhow, Context, Result};
 use engine::{Action, Engine, PendingRequest, PersistedState, Session, WcEvent};
 use std::path::{Path, PathBuf};
@@ -67,16 +68,23 @@ impl Inner {
         network
     }
 
-    /// Atomic write (temporary file, then rename): a power cut mid-write never leaves a
-    /// truncated file.
+    /// Whole or not at all, even after a power cut (see `durable`). The engine stays locked
+    /// meanwhile: the relay thread and a command never write the same temporary file at once.
     fn save(&self) -> Result<()> {
-        let content = serde_json::to_string_pretty(&self.engine().state)
-            .context("sérialisation de l'état WalletConnect")?;
-        let tmp = self.data_dir.join(format!("{STATE_FILE}.tmp"));
-        std::fs::write(&tmp, content).context("écriture de l'état WalletConnect")?;
-        std::fs::rename(&tmp, self.data_dir.join(STATE_FILE))
-            .context("écriture de l'état WalletConnect")
+        let path = self.data_dir.join(STATE_FILE);
+        let engine = self.engine();
+        durable::write_json(&path, &engine.state).context("écriture de l'état WalletConnect")
     }
+}
+
+/// The saved state. A file that is there but cannot be read for now is an error: started
+/// again from nothing and saved, it would lose every connection. A damaged one is not kept
+/// aside: it holds connection keys, and nothing the user could get back from it.
+fn saved_state(data_dir: &Path) -> Result<PersistedState> {
+    let path = data_dir.join(STATE_FILE);
+    let state = durable::json_to_change(&path)?;
+    let _ = std::fs::remove_file(path.with_extension("damaged"));
+    Ok(state)
 }
 
 /// Session as displayed (without any key).
@@ -98,12 +106,8 @@ impl WalletConnect {
     /// Loads the saved state and starts the relay thread (which only connects when
     /// there is a channel to listen to).
     pub fn start(data_dir: &Path, events: EventSink) -> Result<Self> {
-        let state: PersistedState = std::fs::read_to_string(data_dir.join(STATE_FILE))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
         let inner = Arc::new(Inner {
-            engine: Mutex::new(Engine::new(state)?),
+            engine: Mutex::new(Engine::new(saved_state(data_dir)?)?),
             data_dir: data_dir.to_path_buf(),
             events,
         });
@@ -174,18 +178,16 @@ impl WalletConnect {
         Ok(())
     }
 
-    /// Disconnects every session (wallet reset).
+    /// Forgets every site (wallet erased or replaced).
     pub fn disconnect_all(&self) {
-        let topics: Vec<String> = self
-            .inner
-            .engine()
-            .sessions()
-            .iter()
-            .map(|s| s.topic.clone())
-            .collect();
-        for topic in topics {
-            let _ = self.disconnect(&topic);
-        }
+        let actions = self.inner.engine().disconnect_all();
+        self.dispatch(actions);
+    }
+
+    /// Writes the connections again: a reset or a restore that stopped on the way may have
+    /// erased their file, while the wallet they belong to is still here.
+    pub fn save_again(&self) {
+        self.dispatch(vec![Action::Persist]);
     }
 
     pub fn sessions(&self) -> Vec<SessionView> {
@@ -217,5 +219,71 @@ impl WalletConnect {
             .proposal(id)
             .map(|p| p.peer.clone())
             .ok_or_else(|| anyhow!("proposition de connexion introuvable ou expirée"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Held by another program (a folder has its name), the connections are neither forgotten
+    /// nor written over; damaged, they are started again and no key is left behind.
+    #[test]
+    fn saved_connections_are_never_written_over_unread() {
+        let dir = std::env::temp_dir().join(format!("pgp_wallet_wc_state_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = || WalletConnect::start(&dir, Arc::new(|_| {}));
+        let path = dir.join(STATE_FILE);
+        std::fs::create_dir(&path).unwrap();
+        let error = start().map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("rien n'a été changé"), "{error}");
+        std::fs::remove_dir(&path).unwrap();
+
+        let first = start().unwrap().inner.engine().state.client_seed.clone();
+        assert_eq!(first.len(), 64);
+        assert_eq!(start().unwrap().inner.engine().state.client_seed, first);
+
+        std::fs::write(&path, &std::fs::read(&path).unwrap()[..40]).unwrap();
+        assert_ne!(start().unwrap().inner.engine().state.client_seed, first);
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [STATE_FILE]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After a reset the app still runs and still saves: it writes no key of a site again.
+    /// After a reset that failed, whose file was already erased, it writes them all.
+    #[test]
+    fn no_key_is_saved_again_once_every_site_is_forgotten() {
+        let dir = std::env::temp_dir().join(format!("pgp_wallet_wc_forget_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // No relay thread, so no network: its commands stay here.
+        let (commands, relay) = mpsc::channel();
+        let client = WalletConnect {
+            inner: Arc::new(Inner {
+                engine: Mutex::new(Engine::new(PersistedState::default()).unwrap()),
+                data_dir: dir.clone(),
+                events: Arc::new(|_| {}),
+            }),
+            commands: Mutex::new(commands),
+        };
+        let (channel, key) = ("ab".repeat(32), "cd".repeat(32));
+        let saved = || std::fs::read_to_string(dir.join(STATE_FILE)).unwrap();
+        client
+            .pair(&format!("wc:{channel}@2?relay-protocol=irn&symKey={key}"))
+            .unwrap();
+        let connected = saved();
+        assert!(connected.contains(&key));
+        std::fs::remove_file(dir.join(STATE_FILE)).unwrap();
+        client.save_again();
+        assert_eq!(saved(), connected);
+        client.disconnect_all();
+        assert!(!saved().contains(&key) && !saved().contains(&channel));
+        assert_eq!(relay.try_iter().last(), Some(Action::Unsubscribe(channel)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

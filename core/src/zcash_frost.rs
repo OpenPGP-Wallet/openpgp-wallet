@@ -49,14 +49,16 @@ use zcash_client_backend::fees::{
 };
 use zcash_client_backend::proposal::{Proposal, ShieldedInputs};
 use zcash_client_backend::proto::service::{
-    compact_tx_streamer_client::CompactTxStreamerClient, BlockId, ChainSpec, RawTransaction,
+    compact_tx_streamer_client::CompactTxStreamerClient, BlockId, ChainSpec, Empty, RawTransaction,
 };
 use zcash_client_backend::wallet::{Note, OvkPolicy, ReceivedNote};
 use zcash_client_backend::zip321::{Payment, TransactionRequest};
 use zcash_client_sqlite::{util::SystemClock, wallet::init::init_wallet_db, AccountUuid, WalletDb};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::builder::BundlePadding;
-use zcash_protocol::consensus::{BlockHeight, Network, NetworkType, NetworkUpgrade, Parameters};
+use zcash_protocol::consensus::{
+    BlockHeight, BranchId, Network, NetworkType, NetworkUpgrade, Parameters,
+};
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::ShieldedPool;
@@ -216,7 +218,16 @@ pub fn old_account(data_dir: &Path, net: Net) -> Result<Option<FrostAccount>> {
     account_slot(data_dir, net, Slot::Old)
 }
 
-fn account_slot(data_dir: &Path, net: Net, slot: Slot) -> Result<Option<FrostAccount>> {
+/// Whether there is an account in `slot`, readable or not: an account that cannot be
+/// read must still be listed, and removable.
+pub fn has_account(data_dir: &Path, net: Net, slot: Slot) -> bool {
+    net.slot_file(data_dir, slot, "json")
+        .try_exists()
+        .unwrap_or(true)
+}
+
+/// The account in `slot`, if any.
+pub fn account_slot(data_dir: &Path, net: Net, slot: Slot) -> Result<Option<FrostAccount>> {
     match std::fs::read(net.slot_file(data_dir, slot, "json")) {
         Ok(bytes) => Ok(Some(
             serde_json::from_slice(&bytes).context("compte FROST illisible")?,
@@ -257,8 +268,8 @@ pub fn holds_mainnet_address(data_dir: &Path, address: &str) -> Result<bool> {
 
 /// The viewing keys of every Mainnet FROST account this wallet created: the
 /// current and old slots, and the accounts set aside in [`REMOVED_DIR`]. A file
-/// that exists but cannot be read is an error rather than skipped, so a send is
-/// refused instead of risking Orchard funds going to one of them.
+/// that exists but cannot be read is an error rather than skipped: the recipient may
+/// be that account, and the send then leaves Orchard funds alone.
 fn mainnet_viewing_keys(data_dir: &Path) -> Result<Vec<String>> {
     let mut keys = Vec::new();
     for slot in [Slot::Current, Slot::Old] {
@@ -313,28 +324,14 @@ pub const REMOVED_DIR: &str = "zcash_frost_removed";
 /// back to this wallet. Returns that folder.
 ///
 /// The database moves first, since an open one (a sync running) is what can
-/// refuse to move, and the account file last: if a move fails, the account is
-/// still listed, and removing it again moves what is left.
+/// refuse to move, and the account file last. If a move fails, what was moved comes
+/// back: without its database or its seat, the account could no longer be emptied.
 ///
-/// Refused for an account another one still needs ([`check_removal`]).
+/// An old account does not need this one: on Mainnet it is moved out to the wallet's
+/// ordinary shielded account ([`move_out_prepare`]), on testnet another one can be
+/// created to sweep it into.
 pub fn remove(data_dir: &Path, net: Net) -> Result<PathBuf> {
-    check_removal(data_dir, net)?;
     remove_slot(data_dir, net, Slot::Current)
-}
-
-/// Shown when the account in use on Mainnet cannot be removed yet: the old
-/// account of a recovery can only be swept into it, and no other can replace it
-/// ([`NO_NEW_MAINNET_ACCOUNT`]).
-pub const OLD_ACCOUNT_FIRST: &str = "un ancien compte FROST est encore dans ce portefeuille, qui ne peut le vider que vers ce compte-ci : videz l'ancien compte et retirez-le d'abord. Si c'est impossible, le co-signataire et le membre 3 peuvent aussi le vider : « frost-zec qr sign-local » (voir le README de frost-zec)";
-
-/// Whether the account in use on `net` can be removed, checked before the user
-/// is asked: not on Mainnet while an old one is there ([`OLD_ACCOUNT_FIRST`]).
-/// On testnet, another account can be created to sweep the old one into.
-pub fn check_removal(data_dir: &Path, net: Net) -> Result<()> {
-    if net == Net::Main && old_account(data_dir, net)?.is_some() {
-        bail!(OLD_ACCOUNT_FIRST);
-    }
-    Ok(())
 }
 
 /// Sets the old account of a recovery aside, once it is swept, as [`remove`]
@@ -344,7 +341,7 @@ pub fn remove_old(data_dir: &Path, net: Net) -> Result<PathBuf> {
 }
 
 fn remove_slot(data_dir: &Path, net: Net, slot: Slot) -> Result<PathBuf> {
-    if account_slot(data_dir, net, slot)?.is_none() {
+    if !has_account(data_dir, net, slot) {
         bail!("aucun compte FROST sur ce réseau");
     }
     let seconds = std::time::SystemTime::now()
@@ -357,15 +354,21 @@ fn remove_slot(data_dir: &Path, net: Net, slot: Slot) -> Result<PathBuf> {
         if slot == Slot::Old { "-old" } else { "" }
     ));
     std::fs::create_dir_all(&folder).context("compte FROST : mise de côté impossible")?;
+    let mut moved = Vec::new();
     for extension in ["sqlite", "sqlite-wal", "sqlite-shm", "seat", "json"] {
         let from = net.slot_file(data_dir, slot, extension);
         let to = folder.join(from.file_name().context("nom de fichier")?);
         match std::fs::rename(&from, &to) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Ok(()) => moved.push((from, to)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                for (from, to) in moved {
+                    let _ = std::fs::rename(to, from);
+                }
+                let _ = std::fs::remove_dir(&folder);
                 return Err(e)
                     .context("compte FROST : mise de côté impossible, réessayez dans un instant");
             }
-            _ => {}
         }
     }
     Ok(folder)
@@ -808,6 +811,42 @@ async fn client(net: Net) -> Result<CompactTxStreamerClient<tonic::transport::Ch
     Err(last)
 }
 
+/// Refuses a transfer the network would refuse: its next block follows a version this
+/// software does not know, or another one than the transfer was prepared for (as for the
+/// other shielded sends). To call before the user confirms: the session with the co-signer
+/// would be for nothing, and the notes would stay locked until the transfer expires.
+pub fn check_network_version(prepared: &PreparedSend) -> Result<()> {
+    let pczt = pczt::Pczt::parse(&prepared.pczt).map_err(|e| anyhow!("PCZT : {e:?}"))?;
+    crate::zcash::check_prepared(branch_of(&pczt)?, next_branch(prepared.net)?)
+}
+
+/// Consensus branch of the next block of `net`, if this version knows it.
+fn next_branch(net: Net) -> Result<BranchId> {
+    let info = runtime()?
+        .block_on(async {
+            let mut request = tonic::Request::new(Empty {});
+            request.set_timeout(std::time::Duration::from_secs(15));
+            client(net)
+                .await?
+                .get_lightd_info(request)
+                .await
+                .map_err(|e| anyhow!("version du réseau Zcash illisible : {}", e.message()))
+        })?
+        .into_inner();
+    let chain = crate::zcash::ChainInfo::announced(
+        info.block_height,
+        &info.consensus_branch_id,
+        info.upgrade_height,
+    )?;
+    Ok(chain.next_block(&net.params())?.1)
+}
+
+/// The consensus branch a PCZT commits to.
+fn branch_of(pczt: &pczt::Pczt) -> Result<BranchId> {
+    BranchId::try_from(*pczt.global().consensus_branch_id())
+        .map_err(|_| anyhow!("PCZT : branche de consensus inconnue"))
+}
+
 /// The account birthday for a new FROST account on `net`: the tree state just
 /// before the current tip (the group's address did not exist before, so nothing
 /// earlier can belong to it). Fetched before the last setup step consumes
@@ -852,12 +891,8 @@ pub fn sync(data_dir: &Path, net: Net) -> Result<()> {
     sync_slot(data_dir, net, Slot::Current)
 }
 
-/// Syncs the old account a recovery sweeps on `net` (nothing if there is none).
-pub fn sync_old(data_dir: &Path, net: Net) -> Result<()> {
-    sync_slot(data_dir, net, Slot::Old)
-}
-
-fn sync_slot(data_dir: &Path, net: Net, slot: Slot) -> Result<()> {
+/// Syncs the account in `slot` up to the tip (nothing if there is none).
+pub fn sync_slot(data_dir: &Path, net: Net, slot: Slot) -> Result<()> {
     if account_slot(data_dir, net, slot)?.is_none() {
         return Ok(());
     }
@@ -879,12 +914,8 @@ pub fn balance(data_dir: &Path, net: Net) -> Result<ShieldedBalance> {
     balance_slot(data_dir, net, Slot::Current)
 }
 
-/// Balance of the old account a recovery sweeps on `net`.
-pub fn balance_old(data_dir: &Path, net: Net) -> Result<ShieldedBalance> {
-    balance_slot(data_dir, net, Slot::Old)
-}
-
-fn balance_slot(data_dir: &Path, net: Net, slot: Slot) -> Result<ShieldedBalance> {
+/// Balance of the account in `slot`.
+pub fn balance_slot(data_dir: &Path, net: Net, slot: Slot) -> Result<ShieldedBalance> {
     if account_slot(data_dir, net, slot)?.is_none() {
         return Ok(ShieldedBalance::default());
     }
@@ -1472,14 +1503,18 @@ pub const NO_OLD_ACCOUNT: &str = "aucun ancien compte à vider sur ce réseau";
 /// The sweep of a recovery: every spendable note of the old account, less the
 /// fee, to the new account's address, in several transfers when one session
 /// cannot sign them all ([`PreparedSend::remaining`]). Signed like any send, by
-/// the restored member 3 and the co-signer.
+/// the restored member 3 and the co-signer. Not on Mainnet, where nothing is paid
+/// into a FROST account any more: an old one is moved out ([`move_out_prepare`]).
 pub fn sweep_prepare(data_dir: &Path, net: Net) -> Result<PreparedSend> {
+    if net == Net::Main {
+        bail!(MAINNET_MOVE_OUT_ONLY);
+    }
     let current = account(data_dir, net)?.context("aucun compte FROST sur ce réseau")?;
     if !current.confirmed {
         bail!(NOT_CONFIRMED);
     }
     old_account(data_dir, net)?.context(NO_OLD_ACCOUNT)?;
-    if is_empty_and_synced(&balance_old(data_dir, net)?) {
+    if is_empty_and_synced(&balance_slot(data_dir, net, Slot::Old)?) {
         return Err(nothing_to_move(data_dir, net, Slot::Old, OLD_EMPTY));
     }
     let recipient = zcash_address::ZcashAddress::try_from_encoded(&current.address)
@@ -1514,33 +1549,28 @@ pub const MOVE_OUT_NOT_SPENDABLE: &str = "rien à transférer pour l'instant : l
 pub const MOVE_OUT_EMPTY: &str =
     "le compte FROST est vide : rien à transférer, vous pouvez le retirer du portefeuille";
 
-/// Moves a FROST account out: every spendable note of the current account,
-/// less the fee, to `to`, an ordinary shielded address (on Mainnet, the
-/// wallet's own shielded account: the caller checks it is), in several
-/// transfers when one session cannot sign them all
-/// ([`PreparedSend::remaining`]). Signed like any send, by this member and the
+/// Moves a FROST account out: every spendable note of the account in `slot`, less
+/// the fee, to `to`, an ordinary shielded address (on Mainnet, the wallet's own
+/// shielded account: the caller checks it is), in several transfers when one
+/// session cannot sign them all ([`PreparedSend::remaining`]). Signed like any
+/// send, by this member (member 3, restored, for an old account) and the
 /// co-signer.
-pub fn move_out_prepare(data_dir: &Path, net: Net, to: &str) -> Result<PreparedSend> {
-    if !account(data_dir, net)?
+pub fn move_out_prepare(data_dir: &Path, net: Net, slot: Slot, to: &str) -> Result<PreparedSend> {
+    if !account_slot(data_dir, net, slot)?
         .context("aucun compte FROST sur ce réseau")?
         .confirmed
     {
         bail!(NOT_CONFIRMED);
     }
     check_recipient(net, to)?;
-    if is_empty_and_synced(&balance(data_dir, net)?) {
-        return Err(nothing_to_move(
-            data_dir,
-            net,
-            Slot::Current,
-            MOVE_OUT_EMPTY,
-        ));
+    if is_empty_and_synced(&balance_slot(data_dir, net, slot)?) {
+        return Err(nothing_to_move(data_dir, net, slot, MOVE_OUT_EMPTY));
     }
     let (to, recipient) = crate::zcash::canonical_address(to)?;
     let (pczt, amount, fee, remaining) = prepare_max(
         data_dir,
         net,
-        Slot::Current,
+        slot,
         recipient,
         None,
         MOVE_OUT_NOT_SPENDABLE,
@@ -1548,7 +1578,7 @@ pub fn move_out_prepare(data_dir: &Path, net: Net, to: &str) -> Result<PreparedS
     )?;
     Ok(PreparedSend {
         net,
-        slot: Slot::Current,
+        slot,
         pczt,
         summary: SpendSummary {
             amount,
@@ -2026,9 +2056,7 @@ pub fn send_sign(data_dir: &Path, pending: PendingSignature, reply: &Reply) -> R
 /// Orchard-protocol proofs for the Ironwood bundle, with the circuit of the
 /// PCZT's consensus branch.
 fn prove(pczt: pczt::Pczt) -> Result<pczt::Pczt> {
-    let branch =
-        zcash_protocol::consensus::BranchId::try_from(*pczt.global().consensus_branch_id())
-            .map_err(|_| anyhow!("PCZT : branche de consensus inconnue"))?;
+    let branch = branch_of(&pczt)?;
     let mut prover =
         pczt::roles::prover::Prover::new(pczt).map_err(|e| anyhow!("PCZT invalide ({e})"))?;
     if prover.requires_ironwood_proof() || prover.requires_orchard_proof() {
@@ -2069,7 +2097,7 @@ pub fn send_broadcast(signed: SignedSend) -> Result<String> {
             .await
             .map_err(|e| anyhow!("diffusion impossible : {}", e.message()))?
             .into_inner();
-        if response.error_code != 0 {
+        if response.error_code != 0 && !crate::zcash::already_known(&response.error_message) {
             bail!(
                 "transaction refusée par le serveur : {}",
                 response.error_message
@@ -2205,7 +2233,7 @@ mod tests {
             .unwrap()
         };
         write(&existing);
-        let refused = move_out_prepare(&dir, Net::Main, "u1-anything")
+        let refused = move_out_prepare(&dir, Net::Main, Slot::Current, "u1-anything")
             .err()
             .unwrap();
         assert_eq!(refused.to_string(), NOT_CONFIRMED);
@@ -2215,13 +2243,15 @@ mod tests {
         let transparent =
             zcash_address::ZcashAddress::from_transparent_p2pkh(NetworkType::Main, [7; 20])
                 .encode();
-        let refused = move_out_prepare(&dir, Net::Main, &transparent)
+        let refused = move_out_prepare(&dir, Net::Main, Slot::Current, &transparent)
             .err()
             .unwrap();
         assert_eq!(refused.to_string(), RECIPIENT_TRANSPARENT);
         // A testnet FROST group's address (see the test above).
         let testnet = "utest14z46743rm6rdlnev2za09q5vftu7gn5phg9nfk9yjxgmgtmrfc8w0r8gp328tl63pdaee4th50h6qjjkqxnaf63m0dap4a2ytu2kaess";
-        let refused = move_out_prepare(&dir, Net::Main, testnet).err().unwrap();
+        let refused = move_out_prepare(&dir, Net::Main, Slot::Current, testnet)
+            .err()
+            .unwrap();
         assert_eq!(
             refused.to_string(),
             "cette adresse est sur un autre réseau Zcash"
@@ -2279,10 +2309,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// On Mainnet the account in use stays while a recovery's old one is there:
-    /// nothing else can empty that one. On testnet it can go first.
+    /// The account in use and a recovery's old one can be removed in any order: each
+    /// is emptied on its own, and the other stays.
     #[test]
-    fn an_account_an_old_one_is_emptied_into_stays() {
+    fn an_account_can_go_while_an_old_one_is_there() {
         let dir = temp_dir("old-first");
         for net in [Net::Main, Net::Test] {
             let group = &group_on(net.network_type()).0;
@@ -2290,18 +2320,69 @@ mod tests {
                 write_account(&net.slot_file(&dir, slot, "json"), group);
             }
         }
-        assert_eq!(
-            remove(&dir, Net::Main).unwrap_err().to_string(),
-            OLD_ACCOUNT_FIRST
-        );
-        assert!(account(&dir, Net::Main).unwrap().is_some());
-        remove(&dir, Net::Test).unwrap();
-        assert!(old_account(&dir, Net::Test).unwrap().is_some());
-
-        // Once the old one is out, the other can follow.
-        remove_old(&dir, Net::Main).unwrap();
         remove(&dir, Net::Main).unwrap();
         assert!(account(&dir, Net::Main).unwrap().is_none());
+        assert!(old_account(&dir, Net::Main).unwrap().is_some());
+
+        remove_old(&dir, Net::Test).unwrap();
+        assert!(old_account(&dir, Net::Test).unwrap().is_none());
+        assert!(account(&dir, Net::Test).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The account file is damaged: the account is still listed, and can be removed.
+    #[test]
+    fn an_unreadable_account_can_be_removed() {
+        let dir = temp_dir("unreadable");
+        std::fs::write(Net::Main.file(&dir, "json"), b"{").unwrap();
+        std::fs::write(Net::Main.file(&dir, "seat"), b"sealed seat").unwrap();
+        assert!(account(&dir, Net::Main).is_err());
+        assert!(has_account(&dir, Net::Main, Slot::Current));
+
+        let folder = remove(&dir, Net::Main).unwrap();
+        assert_eq!(
+            std::fs::read(folder.join("zcash_frost_main.seat")).unwrap(),
+            b"sealed seat"
+        );
+        assert!(!has_account(&dir, Net::Main, Slot::Current));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The seat is held by another program (antivirus, backup): the removal says so and
+    /// everything is where it was. The account can still be emptied, or removed later.
+    #[cfg(windows)]
+    #[test]
+    fn a_removal_that_fails_puts_everything_back() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("remove-fails");
+        write_account(
+            &Net::Main.file(&dir, "json"),
+            &group_on(NetworkType::Main).0,
+        );
+        std::fs::write(Net::Main.file(&dir, "seat"), b"sealed seat").unwrap();
+        std::fs::write(Net::Main.file(&dir, "sqlite"), b"scan data").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(Net::Main.file(&dir, "seat"))
+            .unwrap();
+        assert!(remove(&dir, Net::Main).is_err());
+        assert!(account(&dir, Net::Main).unwrap().is_some());
+        assert_eq!(
+            std::fs::read(Net::Main.file(&dir, "sqlite")).unwrap(),
+            b"scan data"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.join(REMOVED_DIR)).unwrap().count(),
+            0,
+            "no folder left for an account that is still here"
+        );
+        drop(held);
+        let folder = remove(&dir, Net::Main).unwrap();
+        for name in ["json", "seat", "sqlite"] {
+            assert!(folder.join(format!("zcash_frost_main.{name}")).exists());
+            assert!(!Net::Main.file(&dir, name).exists());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3188,7 +3269,7 @@ mod tests {
         let to = ordinary_address();
 
         // The four largest first: all they hold, less the fee, and no change.
-        let first = move_out_prepare(&dir, Net::Main, &to).unwrap();
+        let first = move_out_prepare(&dir, Net::Main, Slot::Current, &to).unwrap();
         assert_eq!((first.summary.amount, first.summary.fee), (216_000, 4_000));
         assert_eq!(first.summary.recipient, to);
         let left = Remaining {
@@ -3206,7 +3287,7 @@ mod tests {
 
         // The other two at once: they need no new confirmation.
         assert_eq!(spendable(), 30_000);
-        let second = move_out_prepare(&dir, Net::Main, &to).unwrap();
+        let second = move_out_prepare(&dir, Net::Main, Slot::Current, &to).unwrap();
         assert_eq!((second.summary.amount, second.summary.fee), (28_000, 2_000));
         assert_eq!(second.remaining, None);
         let approved = approve(&dir, &second, &cosigner);
@@ -3219,7 +3300,7 @@ mod tests {
         // account is not said to be removable.
         let waiting = || transfer_waiting(&dir, Net::Main, Slot::Current).unwrap();
         let refused = || {
-            let refused = move_out_prepare(&dir, Net::Main, &to);
+            let refused = move_out_prepare(&dir, Net::Main, Slot::Current, &to);
             refused.err().unwrap().to_string()
         };
         assert!(waiting());
@@ -3263,15 +3344,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// On Mainnet a recovery's old account goes to the ordinary account too, and never
+    /// into the new FROST one, whether that one is there or not, and can be read or not.
+    #[test]
+    fn an_old_account_is_moved_out_on_mainnet() {
+        let dir = temp_dir("old-out");
+        let cosigner = stored_account(&dir, Net::Main, Slot::Old);
+        fund(&dir, Net::Main, Slot::Old, &[40_000, 30_000], &[]);
+        std::fs::write(Net::Main.file(&dir, "json"), b"{").unwrap();
+        let to = ordinary_address();
+        let prepared = move_out_prepare(&dir, Net::Main, Slot::Old, &to).unwrap();
+        assert_eq!(prepared.slot, Slot::Old);
+        assert_eq!(
+            (prepared.summary.amount, prepared.summary.fee),
+            (68_000, 2_000)
+        );
+        let approved = approve(&dir, &prepared, &cosigner);
+        let paid: Vec<u64> = approved.report.payments.iter().map(|p| p.zat).collect();
+        assert_eq!(paid, [68_000]);
+        send_sign(&dir, approved.pending, &approved.reply).unwrap();
+        assert!(transfer_waiting(&dir, Net::Main, Slot::Old).unwrap());
+
+        // With a new account there that can be read, each still goes out on its own.
+        std::fs::remove_file(Net::Main.file(&dir, "json")).unwrap();
+        stored_account(&dir, Net::Main, Slot::Current);
+        fund(&dir, Net::Main, Slot::Current, &[9_000], &[]);
+        let refused = sweep_prepare(&dir, Net::Main).err().unwrap();
+        assert_eq!(refused.to_string(), MAINNET_MOVE_OUT_ONLY);
+        let prepared = move_out_prepare(&dir, Net::Main, Slot::Current, &to).unwrap();
+        assert_eq!(prepared.summary.amount, 7_000);
+        let refused = move_out_prepare(&dir, Net::Main, Slot::Old, &to);
+        assert_eq!(refused.err().unwrap().to_string(), LAST_TRANSFER_WAITING);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// REAL servers of both networks: this version knows the branch in force.
+    /// `cargo test -- --ignored real_network_versions --nocapture`
+    #[test]
+    #[ignore]
+    fn real_network_versions_are_known() {
+        for net in [Net::Main, Net::Test] {
+            println!("{:08x}", u32::from(next_branch(net).unwrap()));
+        }
+    }
+
     #[test]
     fn four_notes_or_fewer_move_out_together() {
         let dir = temp_dir("few-notes");
         let cosigner = stored_account(&dir, Net::Main, Slot::Current);
         let notes = [10_000, 1_500, 30_000, 20_000];
         fund(&dir, Net::Main, Slot::Current, &notes, &[]);
-        let all = move_out_prepare(&dir, Net::Main, &ordinary_address()).unwrap();
+        let all = move_out_prepare(&dir, Net::Main, Slot::Current, &ordinary_address()).unwrap();
         assert_eq!((all.summary.amount, all.summary.fee), (57_500, 4_000));
         assert_eq!(all.remaining, None);
+        // What the version check compares with the network's next block.
+        let pczt = pczt::Pczt::parse(&all.pczt).unwrap();
+        assert_eq!(branch_of(&pczt).unwrap(), BranchId::Nu8);
         assert_eq!(approve(&dir, &all, &cosigner).spends, 4);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3282,7 +3410,7 @@ mod tests {
             let dir = temp_dir("dust");
             stored_account(&dir, Net::Main, Slot::Current);
             fund(&dir, Net::Main, Slot::Current, notes, unconfirmed);
-            let refused = move_out_prepare(&dir, Net::Main, &ordinary_address());
+            let refused = move_out_prepare(&dir, Net::Main, Slot::Current, &ordinary_address());
             let _ = std::fs::remove_dir_all(&dir);
             refused.err().unwrap().to_string()
         };
@@ -3297,12 +3425,13 @@ mod tests {
         let cosigner = stored_account(&dir, Net::Main, Slot::Current);
         let notes = [9_000, 9_000, 9_000, 9_000, 1_500];
         fund(&dir, Net::Main, Slot::Current, &notes, &[]);
-        let transfer = move_out_prepare(&dir, Net::Main, &ordinary_address()).unwrap();
+        let transfer =
+            move_out_prepare(&dir, Net::Main, Slot::Current, &ordinary_address()).unwrap();
         assert_eq!(transfer.remaining, None);
         let approved = approve(&dir, &transfer, &cosigner);
         send_sign(&dir, approved.pending, &approved.reply).unwrap();
         let refused = || {
-            let refused = move_out_prepare(&dir, Net::Main, &ordinary_address());
+            let refused = move_out_prepare(&dir, Net::Main, Slot::Current, &ordinary_address());
             refused.err().unwrap().to_string()
         };
         assert_eq!(refused(), LAST_TRANSFER_WAITING);

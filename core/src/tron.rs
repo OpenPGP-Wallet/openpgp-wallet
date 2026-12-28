@@ -23,13 +23,27 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use k256::ecdsa::SigningKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Public nodes of the `/wallet` API, in order: PublicNode, then TronGrid (without
 /// a key: 3 requests per second, suspended for 5 s beyond that, read on
 /// 2026-10-04). The history (`/v1`) only exists at TronGrid.
 const NODES: [&str; 2] = ["https://tron-rpc.publicnode.com", "https://api.trongrid.io"];
 const TRONGRID: &str = "https://api.trongrid.io";
+/// Read on 2026-12-28: six history requests in a row are answered one second apart; at two per
+/// second, the third is refused (429), and so are all those of the next five seconds.
+static TRONGRID_TURNS: Turns = Turns::new(Duration::from_millis(1200), Duration::from_secs(6));
+/// TronGrid still refuses after that wait.
+pub const HISTORY_LIMITED: &str = crate::blockscout::BLOCKSCOUT_LIMITED;
+/// What a node says of itself, not of the transaction it is given (java-tron,
+/// `Wallet.broadcastTransaction`).
+const NODE_STATES: [&str; 4] = [
+    "SERVER_BUSY",
+    "NO_CONNECTION",
+    "NOT_ENOUGH_EFFECTIVE_CONNECTION",
+    "BLOCK_UNSOLIDIFIED",
+];
 pub const DECIMALS: u8 = 6;
 const ADDRESS_PREFIX: u8 = 0x41;
 /// Activating a non-existent account with a transfer: 1 TRX
@@ -76,7 +90,7 @@ fn post(path: &str, body: Value) -> Result<Value> {
                 "nœud Tron : {}",
                 value["Error"]
                     .as_str()
-                    .unwrap_or("erreur")
+                    .unwrap_or("erreur inconnue")
                     .chars()
                     .take(120)
                     .collect::<String>()
@@ -621,28 +635,84 @@ pub fn send_trc20(
     broadcast(&sign(&raw, key)?)
 }
 
+pub fn explorer_address_url(address: &str) -> String {
+    format!("https://tronscan.org/#/address/{}", address.trim())
+}
+
+/// Turns of the requests to a service that limits them: TRX and USDT are read at the same
+/// time, for the activity and for the chart.
+struct Turns {
+    next: Mutex<Option<Instant>>,
+    /// Least time between two requests.
+    spacing: Duration,
+    /// Wait after a refusal.
+    pause: Duration,
+}
+
+impl Turns {
+    const fn new(spacing: Duration, pause: Duration) -> Self {
+        Self {
+            next: Mutex::new(None),
+            spacing,
+            pause,
+        }
+    }
+
+    /// Waits for the next free turn, at least `after` from now.
+    fn wait(&self, after: Duration) {
+        let now = Instant::now();
+        let turn = {
+            let mut next = self.next.lock().unwrap_or_else(|p| p.into_inner());
+            let turn = next.map_or(now, |next| next.max(now)).max(now + after);
+            *next = Some(turn + self.spacing);
+            turn
+        };
+        std::thread::sleep(turn - now);
+    }
+}
+
+/// Transactions listed by TronGrid, asked once more if it has just had too many requests. A
+/// refusal is an error, never an empty list: after an uncertain payment, the user looks for
+/// it there.
+fn listed(turns: &Turns, base: &str, path: &str) -> Result<Vec<Value>> {
+    let ask = |after| {
+        turns.wait(after);
+        client()
+            .get(format!("{base}{path}"))
+            .send()
+            .context("nœud Tron injoignable")
+    };
+    let mut response = ask(Duration::ZERO)?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        response = ask(turns.pause)?;
+    }
+    let status = response.status();
+    ensure!(
+        status != reqwest::StatusCode::TOO_MANY_REQUESTS,
+        HISTORY_LIMITED
+    );
+    ensure!(status.is_success(), "nœud Tron : réponse {status}");
+    let mut reply: Value = response
+        .json_limited()
+        .context("réponse du nœud Tron illisible")?;
+    match reply.get_mut("data").map(Value::take) {
+        Some(Value::Array(list)) => Ok(list),
+        _ => bail!("réponse du nœud Tron illisible"),
+    }
+}
+
 /// Transfers of a TRC-20 token for the address, newest first.
 pub fn trc20_history(address: &str, contract: &str, limit: usize) -> Result<Vec<history::TxEntry>> {
     parse_address(address)?;
     parse_address(contract)?;
-    let url = format!(
-        "{TRONGRID}/v1/accounts/{}/transactions/trc20?limit={}&contract_address={}",
+    let path = format!(
+        "/v1/accounts/{}/transactions/trc20?limit={}&contract_address={}",
         address.trim(),
         limit.clamp(1, 50),
         contract.trim()
     );
-    let reply: Value = client()
-        .get(url)
-        .send()
-        .context("nœud Tron injoignable")?
-        .json_limited()
-        .context("réponse du nœud Tron illisible")?;
     let mut entries = Vec::new();
-    for tx in reply["data"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-    {
+    for tx in &listed(&TRONGRID_TURNS, TRONGRID, &path)? {
         let (Some(id), Some(value)) = (
             tx["transaction_id"].as_str(),
             tx["value"].as_str().and_then(|v| v.parse::<i128>().ok()),
@@ -694,15 +764,20 @@ pub fn send_trx(key: &SigningKey, to: &Address, amount: u64) -> Result<String> {
     broadcast(&signed)
 }
 
-/// Broadcasts (moving to the next node if one does not answer). Without a clear
+/// Broadcasts (moving to the next node if one does not answer or is busy). Without a clear
 /// answer from any of them, it is "maybe sent" (see `wallet_flow::maybe_sent`);
 /// already received (`DUP_TRANSACTION_ERROR`, by a previous node that never
-/// answered): the same transaction, already sent. Never "refused".
+/// answered): the same transaction, already sent. Never "refused": a refusal that comes
+/// after such a node is uncertain too.
 pub fn broadcast(signed: &Signed) -> Result<String> {
+    broadcast_to(&NODES, signed)
+}
+
+fn broadcast_to(nodes: &[&str], signed: &Signed) -> Result<String> {
     let body = json!({ "transaction": hex::encode(&signed.bytes) });
     let mut uncertain = false;
     let mut last = anyhow!("nœud Tron injoignable");
-    for node in NODES {
+    for node in nodes {
         let reply: Value = match client()
             .post(format!("{node}/wallet/broadcasthex"))
             .json(&body)
@@ -732,14 +807,27 @@ pub fn broadcast(signed: &Signed) -> Result<String> {
                 "nœud Tron : {}",
                 reply["Error"]
                     .as_str()
-                    .unwrap_or("erreur")
+                    .unwrap_or("erreur inconnue")
                     .chars()
                     .take(120)
                     .collect::<String>()
             );
             continue;
         }
-        return broadcast_outcome(&reply, &signed.txid);
+        let refusal = match broadcast_outcome(&reply, &signed.txid) {
+            Ok(txid) => return Ok(txid),
+            Err(refusal) => refusal,
+        };
+        if NODE_STATES.iter().any(|state| reply["code"] == *state) {
+            // It kept the transaction and found nobody to pass it on to.
+            uncertain |= refusal.to_string().contains("P2P broadcast failed");
+            last = refusal;
+            continue;
+        }
+        if uncertain {
+            break;
+        }
+        return Err(refusal);
     }
     Err(if uncertain {
         crate::wallet_flow::maybe_sent(&signed.txid)
@@ -752,7 +840,7 @@ fn broadcast_outcome(reply: &Value, txid: &str) -> Result<String> {
     if reply["result"].as_bool() == Some(true) {
         return Ok(txid.to_string());
     }
-    let code = reply["code"].as_str().unwrap_or("ERREUR");
+    let code = reply["code"].as_str().unwrap_or("");
     if code == "DUP_TRANSACTION_ERROR" {
         return Ok(txid.to_string());
     }
@@ -766,7 +854,10 @@ fn broadcast_outcome(reply: &Value, txid: &str) -> Result<String> {
         })
         .unwrap_or_default();
     let message: String = message.chars().take(200).collect();
-    bail!("transaction Tron refusée : {code} {message}")
+    bail!(
+        "transaction Tron refusée : {}",
+        crate::wallet_flow::reason(&[code, &message])
+    )
 }
 
 // --- History --------------------------------------------------------------------
@@ -777,68 +868,64 @@ fn hex_address(text: &str) -> Option<String> {
     Some(encode_address(&address))
 }
 
-/// TRX transfers of the address, newest first.
+/// TRX transfers of the address, newest first, and its contract calls that failed.
 pub fn history(address: &str, limit: usize) -> Result<Vec<history::TxEntry>> {
     parse_address(address)?;
-    let url = format!(
-        "{TRONGRID}/v1/accounts/{}/transactions?limit={}",
+    let path = format!(
+        "/v1/accounts/{}/transactions?limit={}",
         address.trim(),
         limit.clamp(1, 50)
     );
-    let reply: Value = client()
-        .get(url)
-        .send()
-        .context("nœud Tron injoignable")?
-        .json_limited()
-        .context("réponse du nœud Tron illisible")?;
-    let mut entries = Vec::new();
-    for tx in reply["data"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-    {
-        let contract = &tx["raw_data"]["contract"][0];
-        if contract["type"].as_str() != Some("TransferContract") {
-            continue;
-        }
-        let value = &contract["parameter"]["value"];
-        let (Some(id), Some(amount)) = (tx["txID"].as_str(), value["amount"].as_u64()) else {
-            continue;
-        };
-        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        let from = value["owner_address"].as_str().and_then(hex_address);
-        let to = value["to_address"].as_str().and_then(hex_address);
-        let fee = tx["ret"][0]["fee"].as_u64().unwrap_or(0);
-        let outgoing = from.as_deref() == Some(address.trim());
-        let incoming = to.as_deref() == Some(address.trim());
-        let net: i128 = match (outgoing, incoming) {
-            (true, false) => -(i128::from(amount) + i128::from(fee)),
-            (false, true) => i128::from(amount),
-            _ => -i128::from(fee),
-        };
-        let failed = tx["ret"][0]["contractRet"]
-            .as_str()
-            .is_some_and(|r| r != "SUCCESS");
-        entries.push(history::TxEntry {
-            id: id.to_string(),
-            timestamp_unix: tx["block_timestamp"].as_i64().map(|ms| ms / 1000),
-            status: if failed {
-                history::TxStatus::Failed
-            } else {
-                history::TxStatus::Confirmed
-            },
-            net_amount_minor: Some(net),
-            fee_minor: 0,
-            kind: if net > 0 {
-                history::TxKind::Received
-            } else {
-                history::TxKind::Sent
-            },
-        });
+    let list = listed(&TRONGRID_TURNS, TRONGRID, &path)?;
+    Ok(list
+        .iter()
+        .filter_map(|tx| history_entry(tx, address.trim()))
+        .collect())
+}
+
+fn history_entry(tx: &Value, address: &str) -> Option<history::TxEntry> {
+    use history::{TxKind, TxStatus};
+    let id = tx["txID"].as_str()?;
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
     }
-    Ok(entries)
+    let contract = &tx["raw_data"]["contract"][0];
+    let value = &contract["parameter"]["value"];
+    let is_ours = |field: &str| {
+        let party = value[field].as_str().and_then(hex_address);
+        party.as_deref() == Some(address)
+    };
+    let (outgoing, incoming) = (is_ours("owner_address"), is_ours("to_address"));
+    let fee = i128::from(tx["ret"][0]["fee"].as_u64().unwrap_or(0));
+    let failed = tx["ret"][0]["contractRet"]
+        .as_str()
+        .is_some_and(|r| r != "SUCCESS");
+    let (net, fee_on_top, kind) = match contract["type"].as_str()? {
+        "TransferContract" => {
+            let amount = i128::from(value["amount"].as_u64()?);
+            match (outgoing, incoming) {
+                (true, false) => (-(amount + fee), 0, TxKind::Sent),
+                (false, true) => (amount, 0, TxKind::Received),
+                _ => (-fee, 0, TxKind::Sent),
+            }
+        }
+        // Such as a token transfer that ran out of energy: nothing moved, its fee was paid in
+        // TRX, and the token's own list never has it.
+        "TriggerSmartContract" if failed && outgoing => (0, fee, TxKind::Other),
+        _ => return None,
+    };
+    Some(history::TxEntry {
+        id: id.to_string(),
+        timestamp_unix: tx["block_timestamp"].as_i64().map(|ms| ms / 1000),
+        status: if failed {
+            TxStatus::Failed
+        } else {
+            TxStatus::Confirmed
+        },
+        net_amount_minor: Some(net),
+        fee_minor: fee_on_top,
+        kind,
+    })
 }
 
 #[cfg(test)]
@@ -847,6 +934,214 @@ mod tests {
 
     /// Already received by a previous node: the same one, already sent; a clear
     /// refusal: refused.
+    #[test]
+    fn a_refusal_after_a_silent_node_is_uncertain() {
+        use crate::btc_rpc::tests::local_server;
+        const REFUSED: &str = r#"{"code":"CONTRACT_VALIDATE_ERROR","txid":"ab","message":"Validate TransferContract error, balance is not sufficient."}"#;
+        const BUSY: &str = r#"{"code":"SERVER_BUSY","txid":"ab","message":"Server busy."}"#;
+        const ALONE: &str = r#"{"code":"NOT_ENOUGH_EFFECTIVE_CONNECTION","txid":"ab","message":"P2P broadcast failed."}"#;
+        let signed = Signed {
+            bytes: vec![1],
+            txid: "ab".into(),
+        };
+        let send = |first: (&'static str, &'static str)| {
+            let nodes = [
+                local_server(first.0, first.1).0,
+                local_server("200 OK", REFUSED).0,
+            ];
+            broadcast_to(&nodes, &signed).unwrap_err().to_string()
+        };
+        // The first node broke off after receiving the transaction, or its answer cannot be
+        // read: the second one may only refuse because it is already done.
+        for unclear in [
+            ("502 Bad Gateway", ""),
+            ("503 Service Unavailable", ""),
+            ("408 Request Timeout", ""),
+            ("200 OK", "<html>"),
+            ("200 OK", ALONE),
+        ] {
+            let error = send(unclear);
+            assert_eq!(
+                error,
+                crate::wallet_flow::maybe_sent("ab").to_string(),
+                "{unclear:?}"
+            );
+        }
+        // What must not change: a node that did not take the request leaves the refusal as is.
+        for busy in [
+            ("429 Too Many Requests", ""),
+            ("200 OK", r#"{"Error":"rate exceeded"}"#),
+            ("200 OK", BUSY),
+        ] {
+            let error = send(busy);
+            assert!(
+                error.contains("balance is not sufficient"),
+                "{busy:?}: {error}"
+            );
+        }
+        // A node that speaks of itself leaves the transaction to the next one; if they all do,
+        // the last one's words are shown.
+        for state in [
+            "SERVER_BUSY",
+            "NO_CONNECTION",
+            "NOT_ENOUGH_EFFECTIVE_CONNECTION",
+            "BLOCK_UNSOLIDIFIED",
+        ] {
+            let body = format!(r#"{{"code":"{state}","txid":"ab","message":"Not now."}}"#);
+            let first: &'static str = Box::leak(body.into_boxed_str());
+            let nodes = |second| {
+                [
+                    local_server("200 OK", first).0,
+                    local_server("200 OK", second).0,
+                ]
+            };
+            assert_eq!(
+                broadcast_to(&nodes(r#"{"result":true,"txid":"ab"}"#), &signed).unwrap(),
+                "ab"
+            );
+            assert_eq!(
+                broadcast_to(&nodes(first), &signed)
+                    .unwrap_err()
+                    .to_string(),
+                format!("transaction Tron refusée : {state} Not now.")
+            );
+        }
+    }
+
+    /// Requests made at the same time go one after the other, and wait after a refusal.
+    #[test]
+    fn requests_take_turns() {
+        const SPACING: Duration = Duration::from_millis(60);
+        let turns = Turns::new(SPACING, SPACING * 4);
+        let started = Instant::now();
+        let mut at: Vec<Duration> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..3)
+                .map(|_| {
+                    scope.spawn(|| {
+                        turns.wait(Duration::ZERO);
+                        started.elapsed()
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        at.sort();
+        assert!(at[0] < SPACING, "the first one does not wait: {at:?}");
+        assert!(at[1] >= SPACING && at[2] >= SPACING * 2, "{at:?}");
+        let refused = Instant::now();
+        turns.wait(turns.pause);
+        assert!(refused.elapsed() >= turns.pause);
+        turns.wait(Duration::ZERO);
+        assert!(refused.elapsed() >= turns.pause + SPACING);
+    }
+
+    /// The answers of TronGrid, those seen on 2026-12-28: a list (empty for an address never
+    /// used), or a refusal when it is asked too fast.
+    #[test]
+    fn a_refused_history_is_not_an_empty_one() {
+        use crate::btc_rpc::tests::{local_answers, local_server};
+        use std::sync::atomic::Ordering;
+        const LIMITED: &str = r#"{"Error":"request credit rate exceeded the allowed_credit(300 credits/s), and the query server is suspended for 5 s."}"#;
+        const ONE: &str = r#"{"data":[{}],"success":true}"#;
+        const PAUSE: Duration = Duration::from_millis(80);
+        let read = |(base, hits): (&str, std::sync::Arc<std::sync::atomic::AtomicUsize>)| {
+            let turns = Turns::new(Duration::ZERO, PAUSE);
+            let started = Instant::now();
+            let list = listed(&turns, base, "/v1/accounts/T/transactions")
+                .map(|list| list.len())
+                .map_err(|e| e.to_string());
+            let hits = hits.load(Ordering::SeqCst);
+            assert!(hits == 1 || started.elapsed() >= PAUSE, "asked too soon");
+            (list, hits)
+        };
+        let ask = |status, body| read(local_server(status, body));
+        assert_eq!(ask("200 OK", r#"{"data":[],"success":true}"#), (Ok(0), 1));
+        assert_eq!(ask("200 OK", ONE), (Ok(1), 1));
+        let limited = ("429 Too Many Requests", LIMITED);
+        assert_eq!(
+            read(local_answers(vec![limited, ("200 OK", ONE)])),
+            (Ok(1), 2)
+        );
+        assert_eq!(
+            ask(limited.0, limited.1),
+            (Err(HISTORY_LIMITED.to_string()), 2)
+        );
+        assert_eq!(
+            ask("503 Service Unavailable", "{}"),
+            (Err("nœud Tron : réponse 503 Service Unavailable".into()), 1)
+        );
+        for unreadable in [LIMITED, r#"{"success":false}"#, "[]", "<html>"] {
+            assert_eq!(
+                ask("200 OK", unreadable),
+                (Err("réponse du nœud Tron illisible".into()), 1),
+                "{unreadable}"
+            );
+        }
+    }
+
+    /// The TRX list also has the calls that failed, as TronGrid gives them (shape read on
+    /// 2026-12-28): a token transfer that failed is in no other list, and cost its fee.
+    #[test]
+    fn a_failed_token_transfer_is_listed_with_the_trx() {
+        const ME: &str = "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH";
+        let (me, other) = (
+            "41c8599111f29c1e1e061265b4af93ea1f274ad78a",
+            "41a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+        );
+        let listed = |kind: &str, owner: &str, to: Option<&str>, result: &str, fee: u64| {
+            let mut value = json!({ "owner_address": owner });
+            match to {
+                Some(to) => value["to_address"] = json!(to),
+                None => value["contract_address"] = json!(other),
+            }
+            if kind == "TransferContract" {
+                value["amount"] = json!(5_000_000);
+            }
+            let tx = json!({
+                "txID": "ab".repeat(32),
+                "ret": [{ "contractRet": result, "fee": fee }],
+                "block_timestamp": 1_798_000_000_000i64,
+                "raw_data": { "contract": [{ "type": kind, "parameter": { "value": value } }] },
+            });
+            history_entry(&tx, ME).map(|e| {
+                let failed = matches!(e.status, history::TxStatus::Failed);
+                (e.kind, failed, e.net_amount_minor, e.fee_minor)
+            })
+        };
+        const CALL: &str = "TriggerSmartContract";
+        assert_eq!(
+            listed(CALL, me, None, "OUT_OF_ENERGY", 13_000_000),
+            Some((history::TxKind::Other, true, Some(0), 13_000_000))
+        );
+        assert_eq!(
+            listed(CALL, me, None, "SUCCESS", 13_000_000),
+            None,
+            "in the token's list"
+        );
+        assert_eq!(
+            listed(CALL, other, None, "OUT_OF_ENERGY", 13_000_000),
+            None,
+            "someone else's"
+        );
+        let coin = |owner, to| listed("TransferContract", owner, Some(to), "SUCCESS", 268_000);
+        assert_eq!(
+            coin(me, other),
+            Some((history::TxKind::Sent, false, Some(-5_268_000), 0))
+        );
+        assert_eq!(
+            coin(other, me),
+            Some((history::TxKind::Received, false, Some(5_000_000), 0))
+        );
+        assert_eq!(
+            coin(me, me),
+            Some((history::TxKind::Sent, false, Some(-268_000), 0))
+        );
+        assert_eq!(
+            listed("TransferAssetContract", other, Some(me), "SUCCESS", 0),
+            None
+        );
+    }
+
     #[test]
     fn a_duplicate_broadcast_counts_as_sent() {
         assert_eq!(
@@ -868,6 +1163,12 @@ mod tests {
         .unwrap_err()
         .to_string()
         .starts_with("transaction Tron refusée : SIGERROR"));
+        assert_eq!(
+            broadcast_outcome(&json!({ "result": false }), "ab")
+                .unwrap_err()
+                .to_string(),
+            "transaction Tron refusée : erreur inconnue"
+        );
     }
 
     #[test]
@@ -1085,5 +1386,42 @@ mod tests {
         assert!(!account_exists(&encode_address(&address_of(&key))).unwrap());
         let entries = history(owner, 10).unwrap();
         println!("{} virements TRX récents", entries.len());
+    }
+
+    /// Real network: four lists asked at the same moment, as the Activity panel and the
+    /// value chart do. Without the turns, the service refuses the third. An address never
+    /// used has empty lists, not an error.
+    /// `cargo test -- --ignored real_tron_lists --nocapture`
+    #[test]
+    #[ignore]
+    fn real_tron_lists_asked_at_once() {
+        let owner = "TNXoiAJ3dct8Fjg4M9fkLFh9S2v9TXc32G";
+        let usdt = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
+        let start = Instant::now();
+        let lists = std::thread::scope(|scope| {
+            let asked: Vec<_> = (0..4)
+                .map(|index| {
+                    scope.spawn(move || {
+                        let found = if index % 2 == 0 {
+                            history(owner, 5).map(|list| list.len())
+                        } else {
+                            trc20_history(owner, usdt, 5).map(|list| list.len())
+                        };
+                        (index, start.elapsed(), found)
+                    })
+                })
+                .collect();
+            asked
+                .into_iter()
+                .map(|list| list.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for (index, after, found) in lists {
+            println!("liste {index} après {after:?} : {found:?}");
+            assert!(found.unwrap() > 0);
+        }
+        let unused = encode_address(&address_of(&SigningKey::from_slice(&[0x5a; 32]).unwrap()));
+        assert!(history(&unused, 5).unwrap().is_empty());
+        assert!(trc20_history(&unused, usdt, 5).unwrap().is_empty());
     }
 }

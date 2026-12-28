@@ -89,6 +89,11 @@ async function start() {
   }
   refreshOk();
   root.classList.remove("hidden");
+  // Measured in the app's own font, which only starts to load once a text uses it: in the one
+  // that stands in for it, a paragraph can take one line less, and the end of the window was
+  // cut. The window opens all the same if the font does not come.
+  root.getBoundingClientRect();
+  await Promise.race([document.fonts.ready, new Promise((done) => setTimeout(done, 500))]);
   await invoke("secure_confirm_ready", { theme, height: Math.ceil(root.getBoundingClientRect().height) + 2 });
   // "Cancel" by default; the phrase, if it has to be typed.
   (phrase !== null ? input : cancel).focus();

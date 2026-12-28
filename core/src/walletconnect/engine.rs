@@ -430,8 +430,10 @@ impl Engine {
         &self.state.sessions
     }
 
+    /// A request the site still waits for. Its time is compared with the clock here:
+    /// `drop_expired` only runs now and then, and not at all while the relay is out of reach.
     pub fn pending_request(&self, id: u64) -> Option<&PendingRequest> {
-        self.requests.get(&id)
+        self.requests.get(&id).filter(|r| r.expiry > now())
     }
 
     pub fn session(&self, topic: &str) -> Option<&Session> {
@@ -439,7 +441,7 @@ impl Engine {
     }
 
     pub fn proposal(&self, id: u64) -> Option<&PendingProposal> {
-        self.proposals.get(&id)
+        self.proposals.get(&id).filter(|p| p.expiry > now())
     }
 
     /// Removes expired pairings, sessions, proposals and requests.
@@ -890,6 +892,7 @@ impl Engine {
         let proposal = self
             .proposals
             .remove(&proposal_id)
+            .filter(|p| p.expiry > now())
             .ok_or_else(|| anyhow!("proposition de connexion introuvable ou expirée"))?;
         let params = proposal
             .namespaces
@@ -999,19 +1002,44 @@ impl Engine {
     /// Disconnection initiated by the user.
     pub fn disconnect(&mut self, topic: &str) -> Result<Vec<Action>> {
         anyhow::ensure!(self.session(topic).is_some(), "connexion introuvable");
+        let goodbye = self.goodbye(topic)?;
+        self.remove_session(topic);
+        Ok(vec![
+            goodbye,
+            Action::Unsubscribe(topic.to_string()),
+            Action::Persist,
+            Action::Emit(WcEvent::SessionsChanged),
+        ])
+    }
+
+    /// The wallet is erased or replaced: every site is told, and none keeps a way to reach the
+    /// next wallet. Without its session, a pairing would still be one for up to 30 days.
+    pub fn disconnect_all(&mut self) -> Vec<Action> {
+        let mut actions: Vec<Action> = self
+            .sessions()
+            .iter()
+            .filter_map(|s| self.goodbye(&s.topic).ok())
+            .collect();
+        actions.extend(self.topics().into_iter().map(Action::Unsubscribe));
+        // Only the identity at the relay stays: no message to a site holds it.
+        self.state = PersistedState {
+            client_seed: std::mem::take(&mut self.state.client_seed),
+            ..Default::default()
+        };
+        self.proposals.clear();
+        self.requests.clear();
+        actions.extend([Action::Persist, Action::Emit(WcEvent::SessionsChanged)]);
+        actions
+    }
+
+    /// Tells a site that its connection is over.
+    fn goodbye(&self, topic: &str) -> Result<Action> {
         let delete = json!({
             "id": payload_id(), "jsonrpc": "2.0", "method": "wc_sessionDelete",
             "params": {"code": USER_DISCONNECTED.0, "message": USER_DISCONNECTED.1}
         })
         .to_string();
-        let publish = self.publish(topic, &delete, ONE_DAY, TAG_SESSION_DELETE_REQ)?;
-        self.remove_session(topic);
-        Ok(vec![
-            publish,
-            Action::Unsubscribe(topic.to_string()),
-            Action::Persist,
-            Action::Emit(WcEvent::SessionsChanged),
-        ])
+        self.publish(topic, &delete, ONE_DAY, TAG_SESSION_DELETE_REQ)
     }
 }
 
@@ -1385,6 +1413,84 @@ mod tests {
             .is_empty());
         assert!(restarted
             .handle_incoming(&other.pairing_topic.clone(), &proposal)
+            .is_empty());
+    }
+
+    /// The site no longer waits: nothing to sign for it, nor to connect, even before the
+    /// clean-up. It is still told what became of its request.
+    #[test]
+    fn a_request_out_of_time_is_no_longer_pending() {
+        let mut engine = Engine::new(PersistedState::default()).unwrap();
+        let (_, topic, key) = connect(&mut engine, [0x43; 32], 1);
+        engine.handle_incoming(&topic, &sign_request(&key, 7, None));
+        assert!(engine.pending_request(7).is_some());
+        engine.requests.get_mut(&7).unwrap().expiry = now();
+        assert!(engine.pending_request(7).is_none());
+        assert_eq!(
+            published(&engine.respond(7, Ok(json!("0x"))).unwrap()).len(),
+            1
+        );
+
+        let site = FakeDapp::new();
+        engine.pair(&site.uri()).unwrap();
+        let propose = |engine: &mut Engine, id| {
+            engine.handle_incoming(
+                &site.pairing_topic,
+                &site.propose(
+                    id,
+                    json!({}),
+                    json!({"eip155": {"chains": ["eip155:1"], "methods": [], "events": []}}),
+                ),
+            );
+            assert!(engine.proposal(id).is_some());
+        };
+        propose(&mut engine, 8);
+        engine.proposals.get_mut(&8).unwrap().expiry = now();
+        assert!(engine.proposal(8).is_none());
+        let connected = engine.sessions().len();
+        assert!(engine.approve(8, 0, &account()).is_err());
+        assert_eq!(engine.sessions().len(), connected);
+        propose(&mut engine, 9);
+        assert!(engine.approve(9, 0, &account()).is_ok());
+    }
+
+    /// The wallet is erased or replaced: the sites are told, and nothing is left through which
+    /// one of them could reach the next wallet, on the disk or in memory.
+    #[test]
+    fn nothing_of_the_connections_is_left_to_the_next_wallet() {
+        let mut engine = Engine::new(PersistedState::default()).unwrap();
+        let (site, topic, key) = connect(&mut engine, [0x42; 32], 1);
+        connect(&mut engine, [0x43; 32], 2);
+        let propose = |id| {
+            let optional = json!({"eip155": {"chains": ["eip155:1"], "methods": [], "events": []}});
+            site.propose(id, json!({}), optional)
+        };
+        engine.handle_incoming(&topic, &sign_request(&key, 3, None));
+        engine.handle_incoming(&site.pairing_topic, &propose(4));
+        assert!(engine.pending_request(3).is_some() && engine.proposal(4).is_some());
+        let channels = engine.topics();
+        assert_eq!(channels.len(), 4, "a pairing and a session for each site");
+        let identity = PersistedState {
+            client_seed: engine.state.client_seed.clone(),
+            ..Default::default()
+        };
+
+        let actions = engine.disconnect_all();
+        let told = published(&actions);
+        assert_eq!(told.len(), 2);
+        assert_eq!(told[0].0, topic);
+        assert_eq!(site.open(&key, &told[0].1)["method"], "wc_sessionDelete");
+        for channel in channels {
+            assert!(actions.contains(&Action::Unsubscribe(channel)));
+        }
+        assert!(actions.contains(&Action::Persist));
+        assert_eq!(
+            serde_json::to_value(&engine.state).unwrap(),
+            serde_json::to_value(&identity).unwrap()
+        );
+        assert!(engine.pending_request(3).is_none() && engine.proposal(4).is_none());
+        assert!(engine
+            .handle_incoming(&site.pairing_topic, &propose(5))
             .is_empty());
     }
 

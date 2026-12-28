@@ -10,8 +10,8 @@
 //! balance is unknown: the chart then starts at that point (`since`) instead of
 //! inventing a value.
 //!
-//! Network with no usable history source (BNB Chain without a NodeReal key): the
-//! current balance is counted over the whole period, and the crypto is flagged
+//! History that cannot be used (BNB Chain without a NodeReal key, a shared free tier used
+//! up): the current balance is counted over the whole period, and the crypto is flagged
 //! (`constant`) so the UI can say so.
 
 use crate::history::{self, EvmCursor, TxEntry, TxStatus};
@@ -48,7 +48,7 @@ pub struct PortfolioHistory {
     pub loading: bool,
     /// Transactions read so far, across all addresses.
     pub transactions_read: usize,
-    /// Cryptos held on a network with no history, counted at their current balance over
+    /// Cryptos held whose history could not be used, counted at their current balance over
     /// the whole period (symbols, deduplicated).
     pub constant: Vec<String>,
     /// Cryptos for which an address could not be read at all (service overloaded or
@@ -1060,6 +1060,22 @@ mod tests {
         );
         // Address not read yet (neither data nor failure): pending.
         assert!(gather(&[(key("sol_mainnet"), eth)], &map).missing);
+    }
+
+    /// A refused history flattens the curve only where all the users of the app share a quota
+    /// (NodeReal, Alchemy). Elsewhere it is an error, and the curve already drawn stays.
+    #[test]
+    fn only_a_shared_quota_flattens_the_curve() {
+        let flat =
+            |network: &str, token| spec(network, token).unwrap().unwrap().uses_shared_quota();
+        for network in ["base_mainnet", "bsc_mainnet", "polygon_mainnet"] {
+            assert!(flat(network, None), "{network}");
+        }
+        assert!(flat("base_mainnet", Some("usdc")));
+        for network in ["tron_mainnet", "xrp_mainnet", "near_mainnet", "evm_mainnet"] {
+            assert!(!flat(network, None), "{network}");
+        }
+        assert!(!flat("tron_mainnet", Some("usdt")));
     }
 
     #[test]

@@ -240,7 +240,7 @@ impl SolRpc {
         });
 
         let mut attempt = 0;
-        let resp: Value = loop {
+        let (status, resp): (_, Value) = loop {
             wait_for_slot(&self.endpoint, method);
             let response = self
                 .client
@@ -257,7 +257,8 @@ impl SolRpc {
             };
             let announced_limit = header("x-ratelimit-method-limit").map(|limit| limit as usize);
             let retry_after = header("retry-after").map(Duration::from_secs);
-            let too_many = response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
+            let status = response.status();
+            let too_many = status == reqwest::StatusCode::TOO_MANY_REQUESTS;
             let parsed: Result<Value> = response
                 .json_limited()
                 .with_context(|| format!("réponse RPC {method} illisible"));
@@ -280,7 +281,7 @@ impl SolRpc {
                 .or_default()
                 .record(method, announced_limit, refused_for, Instant::now());
             if !too_many {
-                break parsed?;
+                break (status, parsed?);
             }
             if attempt == MAX_RETRIES {
                 return Err(anyhow!(RATE_LIMITED_ERROR));
@@ -289,7 +290,14 @@ impl SolRpc {
         };
 
         if let Some(err) = resp.get("error") {
-            return Err(anyhow!("erreur RPC {method} : {err}"));
+            // The node's own refusals come with HTTP 200 (seen on 2026-12-28). With a server
+            // error, the words are a gateway's: said apart (see `send_transaction`).
+            let gateway = if crate::wallet_flow::server_error_may_have_sent(status) {
+                format!(" (HTTP {status})")
+            } else {
+                String::new()
+            };
+            return Err(anyhow!("erreur RPC {method}{gateway} : {err}"));
         }
         resp.get("result")
             .cloned()
@@ -361,7 +369,7 @@ impl SolRpc {
                     || text.contains("already been processed")
                 {
                     Ok(signature)
-                } else if text.starts_with("erreur RPC sendTransaction")
+                } else if text.starts_with("erreur RPC sendTransaction : ")
                     || text == RATE_LIMITED_ERROR
                     || e.chain()
                         .find_map(|c| c.downcast_ref::<reqwest::Error>())
@@ -984,6 +992,40 @@ pub struct SolTx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the node's refusal is told as a refusal: a gateway may have handed the payment on
+    /// before its own error, even when it words it like a node.
+    #[test]
+    fn a_gateway_s_error_is_never_reported_as_a_refusal() {
+        const GATEWAY: &str =
+            r#"{"jsonrpc":"2.0","error":{"code":503,"message":"Service unavailable"},"id":"1"}"#;
+        const REFUSED: &str = r#"{"jsonrpc":"2.0","error":{"code":-32602,"message":"failed to deserialize transaction"},"id":1}"#;
+        const EXPIRED: &str = r#"{"jsonrpc":"2.0","error":{"code":-32002,"message":"Transaction simulation failed: Blockhash not found","data":{"err":"BlockhashNotFound"}},"id":1}"#;
+        const ALREADY: &str = r#"{"jsonrpc":"2.0","error":{"code":-32002,"message":"Transaction simulation failed: This transaction has already been processed","data":{"err":"AlreadyProcessed"}},"id":1}"#;
+        let raw = [&[1][..], &[7; 64], &[0; 8]].concat();
+        let signature = bs58::encode([7; 64]).into_string();
+        let send = |status, body| {
+            let (url, _) = crate::btc_rpc::tests::local_server(status, body);
+            let sent = SolRpc::new(url).send_transaction(&raw);
+            sent.map_err(|e| e.to_string())
+        };
+        let maybe = Err(crate::wallet_flow::maybe_sent(&signature).to_string());
+        for (status, body) in [
+            ("503 Service Unavailable", GATEWAY),
+            ("504 Gateway Timeout", GATEWAY),
+            ("408 Request Timeout", GATEWAY),
+            ("502 Bad Gateway", "<html>"),
+            ("200 OK", "<html>"),
+        ] {
+            assert_eq!(send(status, body), maybe, "{status} {body}");
+        }
+        // What must not change: the node's own words.
+        let refused = send("200 OK", REFUSED).unwrap_err();
+        assert!(refused.contains("failed to deserialize"), "{refused}");
+        assert_eq!(send("200 OK", EXPIRED), Err(BLOCKHASH_EXPIRED_ERROR.into()));
+        assert_eq!(send("200 OK", ALREADY), Ok(signature));
+        assert_eq!(send("200 OK", r#"{"result":"ab"}"#), Ok("ab".into()));
+    }
 
     // A real log line seen when a Jupiter swap simulation failed (rent/wrapping
     // SOL<->wSOL underestimated): checks that the exact pattern returned by the Solana

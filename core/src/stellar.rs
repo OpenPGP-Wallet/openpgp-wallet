@@ -583,13 +583,16 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
     if status == reqwest::StatusCode::GATEWAY_TIMEOUT {
         bail!("réseau Stellar lent : transaction {} envoyée mais pas encore confirmée — vérifiez l'historique avant de renvoyer", signed.hash);
     }
-    // Unreadable answer after acceptance, or a gateway error: maybe sent (see
-    // `wallet_flow::maybe_sent`).
+    // A gateway's error, or Horizon's own: with a readable body, it answers 500 when it lost
+    // its node's answer, and even for an accepted transaction it cannot show (its source,
+    // read on 2026-12-28). It gives the network's refusals with 400.
+    if crate::wallet_flow::server_error_may_have_sent(status) {
+        return Err(crate::wallet_flow::maybe_sent(&signed.hash));
+    }
     let value: Value = match response.json_limited() {
         Ok(value) => value,
-        Err(_) if status.is_success() || crate::wallet_flow::server_error_may_have_sent(status) => {
-            return Err(crate::wallet_flow::maybe_sent(&signed.hash))
-        }
+        // Accepted, with an unreadable answer.
+        Err(_) if status.is_success() => return Err(crate::wallet_flow::maybe_sent(&signed.hash)),
         Err(_) => bail!("serveur Stellar : réponse {status}"),
     };
     if status.is_success() {
@@ -799,6 +802,63 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    /// Answers of Horizon to a transaction, as its source writes them (2026-12-28): an error
+    /// of the server says nothing of the transaction, a refusal of the network is one.
+    #[test]
+    fn a_server_error_is_never_reported_as_a_refusal() {
+        use crate::btc_rpc::tests::local_server;
+        const SERVER_ERROR: &str = r#"{"type":"https://stellar.org/horizon-errors/server_error","title":"Internal Server Error","status":500,"detail":"An error occurred while processing this request."}"#;
+        const FAILED: &str = r#"{"type":"https://stellar.org/horizon-errors/transaction_failed","title":"Transaction Failed","status":400,"extras":{"result_codes":{"transaction":"tx_failed","operations":["op_underfunded"]}}}"#;
+        const CLOSED: &str = r#"{"type":"https://stellar.org/horizon-errors/server_over_capacity","title":"Server Over Capacity","status":503}"#;
+        let signed = Signed {
+            envelope: vec![1],
+            hash: "ab".into(),
+        };
+        let send = |status, body| {
+            let net = Network {
+                horizon: local_server(status, body).0,
+                passphrase: "",
+            };
+            submit(&net, &signed).map_err(|e| e.to_string())
+        };
+        for (status, body) in [
+            ("500 Internal Server Error", SERVER_ERROR),
+            ("502 Bad Gateway", "<html>"),
+            // Horizon's own, which sends nothing on, is not told from a gateway's.
+            ("503 Service Unavailable", CLOSED),
+            ("200 OK", "<html>"),
+            ("200 OK", r#"{"hash":"cd","successful":true}"#),
+        ] {
+            assert_eq!(
+                send(status, body),
+                Err(crate::wallet_flow::maybe_sent("ab").to_string()),
+                "{status} {body}"
+            );
+        }
+        // What must not change.
+        assert_eq!(
+            send("200 OK", r#"{"hash":"ab","successful":true}"#),
+            Ok("ab".into())
+        );
+        for (status, body, expected) in [
+            (
+                "400 Bad Request",
+                FAILED,
+                "transaction Stellar refusée : tx_failed op_underfunded",
+            ),
+            (
+                "429 Too Many Requests",
+                "<html>",
+                "serveur Stellar : réponse 429 Too Many Requests",
+            ),
+        ] {
+            assert_eq!(send(status, body), Err(expected.into()));
+        }
+        assert!(send("504 Gateway Timeout", "{}")
+            .unwrap_err()
+            .starts_with("réseau Stellar lent"));
     }
 
     #[test]

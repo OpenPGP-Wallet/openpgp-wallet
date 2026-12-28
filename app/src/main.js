@@ -568,9 +568,11 @@ const I18N = {
       "Ce mot de passe est trop faible ou trop prévisible — essayez un mélange de lettres, chiffres et symboles.",
     "common.passwordsMismatch": "Les deux mots de passe ne correspondent pas.",
     "common.passwordRequired": "Mot de passe requis.",
+    "common.togglePassword": "Afficher ou masquer le mot de passe",
     "errors.network": "Connexion au réseau impossible pour l'instant : vérifiez votre connexion Internet, puis réessayez dans un moment.",
     "errors.rejected": "Le réseau a refusé la demande. Vérifiez le montant et votre solde, puis réessayez ; si cela persiste, réessayez plus tard.",
     "errors.details": "Détail technique : {detail}",
+    "errors.earlier": "À propos d'une opération lancée plus tôt :",
     "common.saveFailed": "Échec de l'enregistrement : {err}",
     "common.error": "Erreur : {err}",
     "common.copyFailed": "Copie impossible : {err}",
@@ -682,6 +684,7 @@ const I18N = {
     "coinHistory.title": "Historique {name}",
     "wallet.history": "Historique",
     "wallet.xmrSyncing": "Synchronisation Monero en cours…",
+    "wallet.xmrToCheck": "Ce solde compte peut-être des fonds déjà dépensés : verrouillez le portefeuille, puis déverrouillez-le pour finir l'analyse.",
     "wallet.xmrLocked": "dont {amount} XMR en attente (10 confirmations, ≈ 20 min)",
     "coin.zecsName": "Zcash protégé",
     "shielded.shieldAction": "Protéger",
@@ -777,6 +780,7 @@ const I18N = {
     "wallet.receiveBtc": "Recevoir BTC",
     "wallet.receiveSol": "Recevoir SOL",
     "wallet.newProfile": "+ Nouveau profil",
+    "wallet.profileLocked": "{label} (déverrouillez pour voir l'adresse)",
     "wallet.archiveProfile": "Archiver ce profil",
     "wallet.cannotArchiveLastProfile": "Impossible d'archiver le dernier profil actif restant.",
     "wallet.archiveConfirm":
@@ -842,7 +846,7 @@ const I18N = {
     "assets.hint": "Cochez les cryptos à afficher. Une crypto sur laquelle des fonds arrivent s'affiche d'elle-même.",
     "assets.done": "Terminé",
     "assets.autoShown": "{symbol} affiché : des fonds ont été détectés.",
-    "charts.constantBalance": "Sans historique sur leur réseau : {list} — solde actuel compté sur toute la période.",
+    "charts.constantBalance": "Historique non lu : {list} — solde actuel compté sur toute la période.",
     "charts.unavailable": "{list} : données momentanément illisibles, la courbe sera complétée plus tard.",
     "settings.currency": "Devise d'affichage",
     "settings.usd": "Dollar ($)",
@@ -876,9 +880,12 @@ const I18N = {
     "wallet.historyAddressUnavailable":
       "Adresse pas encore disponible pour ce profil — déverrouillez le portefeuille une fois pour la faire apparaître.",
     "wallet.historyEmpty": "Aucune transaction pour cette adresse.",
+    "wallet.historyUnreadable":
+      "{count} transaction(s) de cette adresse ne peuvent pas être lues par cette version de l'application : mettez-la à jour pour les voir.",
     "wallet.historyViewLink": "Voir ↗",
     "wallet.historyConfirmed": "Confirmée",
     "wallet.historyPending": "En attente",
+    "wallet.historyMaybeSent": "Peut-être partie",
     "wallet.historyFailed": "Échouée",
     "wallet.feeCalculating": "Calcul des frais…",
     "wallet.feeAddressUnavailable": "Adresse indisponible.",
@@ -894,7 +901,7 @@ const I18N = {
     "wallet.balanceError": "erreur",
     "message.title": "Chiffrer un message",
     "message.subtitle":
-      "Chiffrez un message pour que seul son destinataire puisse le lire — l'usage d'origine de PGP, la technologie qui protège aussi votre portefeuille.",
+      "Chiffrez un message pour que seul son destinataire puisse le lire — l'usage d'origine de PGP, la technologie qui chiffre aussi votre kit de sauvegarde.",
     "message.recipientsTitle": "Destinataires",
     "message.addRecipient": "Ajouter un destinataire",
     "message.name": "Nom",
@@ -1137,7 +1144,7 @@ const I18N = {
     "swap.twoStepHint":
       "Pas de route directe : l'échange se fait en 2 étapes. 1) {from} → {via} ({first}), reçu sur votre propre adresse. 2) Dès que {via} est arrivé, l'app vous propose {via} → {to} ({second}), avec une seconde confirmation.",
     "swap.previewRoute": "Étape 1 sur 2 : vers {via} ({first}). Ensuite, {via} → {to} ({second}) vous sera proposé dès l'arrivée de {via}.",
-    "swap.routeStep1Sent": "Étape 1 envoyée : l'étape 2 vous sera proposée dès l'arrivée de {via}.",
+    "swap.routeStep1Sent": "L'étape 2 vous sera proposée dès l'arrivée de {via}.",
     "swap.routeWaiting": "Échange en 2 étapes vers {to} : en attente de l'arrivée de {via} (étape 1). Entre deux réseaux, cela peut prendre jusqu'à une heure.",
     "swap.routeReady": "Étape 1 terminée : +{amount} {via} reçus. Étape 2 prête : {via} → {to}.",
     "swap.routeReadyToast": "{via} reçu : l'étape 2 de votre échange est prête.",
@@ -1166,6 +1173,7 @@ const I18N = {
     "swap.previewCostHigh":
       "Coût élevé pour cet échange : vérifiez le montant. Sur un petit montant, les frais fixes du réseau pèsent lourd.",
     "swap.cowOrderSent": "Ordre envoyé à CoW — en attente d'exécution (au plus {minutes} min).",
+    "swap.cowOrderMaybe": "Connexion perdue pendant l'envoi : CoW a peut-être l'ordre, et peut l'exécuter pendant {minutes} min au plus. Vérifiez-le avant d'en passer un autre.",
     "swap.cowOrderFilled": "Ordre exécuté : les fonds sont arrivés.",
     "swap.cowOrderExpired": "Ordre expiré sans être exécuté : rien n'a été échangé.",
     "swap.cowOrderCancelled": "Ordre annulé : rien n'a été échangé.",
@@ -1284,6 +1292,8 @@ const I18N = {
     "frost.oldTitleMain": "Ancien compte (Mainnet) — à vider",
     "frost.oldTitleTest": "Ancien compte (réseau de test) — à vider",
     "frost.oldHint": "Compte récupéré avec le membre 3. Transférez tout vers le nouveau compte, puis retirez-le.",
+    "frost.oldMainHint": "Compte récupéré avec le membre 3. Transférez tout vers votre compte ZEC ordinaire, puis retirez-le.",
+    "frost.unreadable": "Ce compte ne peut pas être lu : {error}. Fermez puis rouvrez l'application. Si cela continue, le co-signataire et la sauvegarde (membre 3) peuvent toujours le vider : « frost-zec qr sign-local » (voir le README de frost-zec). Le retirer met ses fichiers de côté, rien n'est effacé.",
     "frost.sweep": "Tout transférer vers le nouveau compte…",
     "frost.sweepTitle": "Transférer l'ancien compte",
     "frost.sweepStep2": "{amount} {unit} vers le nouveau compte (frais {fee} {unit}). Entrez votre mot de passe pour créer la demande de signature.",
@@ -1402,9 +1412,11 @@ const I18N = {
     "common.passwordTooWeak": "This password is too weak or too predictable — try mixing letters, digits and symbols.",
     "common.passwordsMismatch": "The two passwords don't match.",
     "common.passwordRequired": "Password required.",
+    "common.togglePassword": "Show or hide the password",
     "errors.network": "Can't reach the network right now: check your Internet connection, then try again in a moment.",
     "errors.rejected": "The network refused the request. Check the amount and your balance, then try again; if it persists, try again later.",
     "errors.details": "Technical detail: {detail}",
+    "errors.earlier": "About an operation you started earlier:",
     "common.saveFailed": "Save failed: {err}",
     "common.error": "Error: {err}",
     "common.copyFailed": "Copy failed: {err}",
@@ -1516,6 +1528,7 @@ const I18N = {
     "coinHistory.title": "{name} history",
     "wallet.history": "History",
     "wallet.xmrSyncing": "Monero sync in progress…",
+    "wallet.xmrToCheck": "This balance may include funds already spent: lock the wallet, then unlock it to finish the scan.",
     "wallet.xmrLocked": "incl. {amount} XMR pending (10 confirmations, ≈ 20 min)",
     "coin.zecsName": "Shielded Zcash",
     "shielded.shieldAction": "Shield",
@@ -1611,6 +1624,7 @@ const I18N = {
     "wallet.receiveBtc": "Receive BTC",
     "wallet.receiveSol": "Receive SOL",
     "wallet.newProfile": "+ New profile",
+    "wallet.profileLocked": "{label} (unlock to see the address)",
     "wallet.archiveProfile": "Archive this profile",
     "wallet.cannotArchiveLastProfile": "Cannot archive the last remaining active profile.",
     "wallet.archiveConfirm":
@@ -1676,7 +1690,7 @@ const I18N = {
     "assets.hint": "Tick the cryptos to show. A crypto that receives funds shows up by itself.",
     "assets.done": "Done",
     "assets.autoShown": "{symbol} shown: funds detected.",
-    "charts.constantBalance": "No history on their network: {list} — current balance counted over the whole period.",
+    "charts.constantBalance": "History not read: {list} — current balance counted over the whole period.",
     "charts.unavailable": "{list}: data temporarily unreadable, the chart will be completed later.",
     "settings.currency": "Display currency",
     "settings.usd": "US dollar ($)",
@@ -1710,9 +1724,12 @@ const I18N = {
     "wallet.historyAddressUnavailable":
       "Address not available yet for this profile — unlock the wallet once to make it appear.",
     "wallet.historyEmpty": "No transaction for this address.",
+    "wallet.historyUnreadable":
+      "{count} transaction(s) of this address cannot be read by this version of the app: update it to see them.",
     "wallet.historyViewLink": "View ↗",
     "wallet.historyConfirmed": "Confirmed",
     "wallet.historyPending": "Pending",
+    "wallet.historyMaybeSent": "May have been sent",
     "wallet.historyFailed": "Failed",
     "wallet.feeCalculating": "Calculating fees…",
     "wallet.feeAddressUnavailable": "Address unavailable.",
@@ -1728,7 +1745,7 @@ const I18N = {
     "wallet.balanceError": "error",
     "message.title": "Encrypt a message",
     "message.subtitle":
-      "Encrypt a message so only its recipient can read it — the original purpose of PGP, the technology that also protects your wallet.",
+      "Encrypt a message so only its recipient can read it — the original purpose of PGP, the technology that also encrypts your backup kit.",
     "message.recipientsTitle": "Recipients",
     "message.addRecipient": "Add a recipient",
     "message.name": "Name",
@@ -1971,7 +1988,7 @@ const I18N = {
     "swap.twoStepHint":
       "No direct route: the swap takes 2 steps. 1) {from} → {via} ({first}), received on your own address. 2) As soon as the {via} arrives, the app offers {via} → {to} ({second}), with a second confirmation.",
     "swap.previewRoute": "Step 1 of 2: to {via} ({first}). Then {via} → {to} ({second}) will be offered as soon as the {via} arrives.",
-    "swap.routeStep1Sent": "Step 1 sent: step 2 will be offered as soon as the {via} arrives.",
+    "swap.routeStep1Sent": "Step 2 will be offered as soon as the {via} arrives.",
     "swap.routeWaiting": "2-step swap to {to}: waiting for the {via} to arrive (step 1). Across networks this can take up to an hour.",
     "swap.routeReady": "Step 1 done: +{amount} {via} received. Step 2 ready: {via} → {to}.",
     "swap.routeReadyToast": "{via} received: step 2 of your swap is ready.",
@@ -1997,6 +2014,7 @@ const I18N = {
     "swap.previewCostTitle": "Gap between the value sent and the value received at market price, fees included",
     "swap.previewCostHigh": "High cost for this swap: check the amount. On a small amount, fixed network fees weigh heavily.",
     "swap.cowOrderSent": "Order sent to CoW — waiting for execution (at most {minutes} min).",
+    "swap.cowOrderMaybe": "Connection lost while sending: CoW may have the order, and can execute it for at most {minutes} min. Check it before placing another one.",
     "swap.cowOrderFilled": "Order executed: the funds have arrived.",
     "swap.cowOrderExpired": "Order expired without being executed: nothing was swapped.",
     "swap.cowOrderCancelled": "Order cancelled: nothing was swapped.",
@@ -2115,6 +2133,8 @@ const I18N = {
     "frost.oldTitleMain": "Old account (Mainnet) — to empty",
     "frost.oldTitleTest": "Old account (testnet) — to empty",
     "frost.oldHint": "Account recovered with member 3. Move everything to the new account, then remove it.",
+    "frost.oldMainHint": "Account recovered with member 3. Move everything to your ordinary ZEC account, then remove it.",
+    "frost.unreadable": "This account cannot be read: {error}. Close the app and open it again. If it goes on, the co-signer and the backup (member 3) can still empty it: “frost-zec qr sign-local” (see frost-zec's README). Removing it sets its files aside, nothing is deleted.",
     "frost.sweep": "Move everything to the new account…",
     "frost.sweepTitle": "Move the old account",
     "frost.sweepStep2": "{amount} {unit} to the new account (fee {fee} {unit}). Enter your password to create the signing request.",
@@ -2274,6 +2294,7 @@ document.querySelectorAll(".lang-btn").forEach((btn) => {
     // call the backend again): redrawn straight away in the new language. The other
     // dynamic lists (history, fees, backup kit...) will switch language the next time
     // they are shown.
+    renderProfileSelect();
     renderRecipientList();
     renderAffiliateNames();
     renderStakeChips();
@@ -2494,7 +2515,8 @@ function enhancePasswordField(input) {
   eye.type = "button";
   eye.className = "pw-eye";
   eye.tabIndex = -1;
-  eye.setAttribute("aria-label", "Afficher ou masquer le mot de passe");
+  eye.dataset.i18nAriaLabel = "common.togglePassword";
+  eye.setAttribute("aria-label", t("common.togglePassword"));
   eye.innerHTML = ICON_EYE;
   wrap.appendChild(eye);
 
@@ -2514,17 +2536,35 @@ document.querySelectorAll('input[type="password"]').forEach(enhancePasswordField
 // password, network calls for a send), so without visual feedback the app looks
 // frozen, and a double click can trigger two operations in parallel (e.g. two
 // overlapping sends).
+let actionsRunning = 0; // looked at before the page reloads (see `reloadAfterNetworkChange`)
+
 function withBusyButton(button, action) {
   return async (...args) => {
     if (button.disabled) return; // already running: ignore a second click
     const originalText = button.textContent;
     button.disabled = true;
     button.textContent = t("common.busy");
+    actionsRunning += 1;
     try {
       await action(...args);
     } finally {
+      actionsRunning -= 1;
       button.disabled = false;
       button.textContent = originalText;
+    }
+  };
+}
+
+// The way out of a window (`exit`: its Cancel or Reject button) stays closed while a payment
+// leaves: it would stop nothing, and would hide that the payment left. Cancelling is for the
+// native dialog and the countdown.
+function withoutExit(exit, action) {
+  return async (...args) => {
+    exit.disabled = true;
+    try {
+      await action(...args);
+    } finally {
+      exit.disabled = false;
     }
   };
 }
@@ -2575,7 +2615,9 @@ function showView(name) {
   for (const [key, el] of Object.entries(views)) {
     el.classList.toggle("hidden", key !== name);
   }
-  if (name === "dashboard") updateBackupReminder();
+  if (name !== "dashboard") return;
+  updateBackupReminder();
+  restartAutoLock();
 }
 
 // A background event (sync, monitoring) arriving outside the dashboard (locked,
@@ -2615,6 +2657,116 @@ function hideError(el) {
   el.classList.add("hidden");
 }
 
+// --- Messages and questions of the page ----------------------------------------
+//
+// Drawn by the page: the browser's own alert() and confirm() never open here. The dialog
+// plugin replaces them with calls that this page is not allowed to make, and confirm()
+// then answers "yes" to everything (a promise). Audit round 36.
+const noticeModal = document.getElementById("notice-modal");
+const noticeAcceptBtn = document.getElementById("notice-accept");
+const noticeCloseBtn = document.getElementById("notice-close");
+let lastNotice = Promise.resolve();
+let answerNotice = null;
+
+// Shows `message`, after the ones still waiting to be read. A question is given `action`,
+// the label of the button that goes on: resolves to `true` if it was clicked, to `false`
+// for any other way out.
+function showNotice(message, action = null) {
+  lastNotice = lastNotice.then(() => new Promise((resolve) => {
+    const focused = document.activeElement;
+    answerNotice = (accepted) => {
+      answerNotice = null;
+      noticeModal.classList.add("hidden");
+      focused?.focus({ preventScroll: true });
+      resolve(accepted);
+    };
+    // Words, or nodes of the page; never innerHTML: an error can carry text from the network.
+    document.getElementById("notice-text").replaceChildren(message);
+    noticeAcceptBtn.textContent = action ?? "";
+    noticeAcceptBtn.classList.toggle("hidden", !action);
+    noticeCloseBtn.textContent = t(action ? "common.cancel" : "common.close");
+    noticeModal.classList.remove("hidden");
+    // An Enter key never accepts by accident. A message can come up at any time: the keys stay
+    // with the countdown in front, or with the field being filled in.
+    if (!sendCountdown && !focused?.matches("input, textarea")) noticeCloseBtn.focus();
+  }));
+  return lastNotice;
+}
+
+// The outcome of a payment that can take minutes (a swap, a stake, a hardware wallet), whose
+// window can be closed meanwhile, then opened again for another one: a message then tells it. A
+// payment believed lost would be made again.
+//
+// Each opening has its own `lines` (identifiers) for the outcome: a payment still leaving keeps
+// the ones it had, which are no longer in the page. In the same window, the outcome of a payment
+// goes when the next one really starts, not at the click: "password required" in its place would
+// look like a payment that did not leave.
+function openPaymentWindow(modal, ...lines) {
+  for (const id of lines) {
+    const line = document.getElementById(id);
+    line.replaceWith(line.cloneNode());
+  }
+  modal.classList.remove("hidden");
+}
+
+const outcomeIsSeen = (modal, el) => el.isConnected && !modal.classList.contains("hidden");
+
+// The line itself goes in a message: its link still opens the order or the transfer, and what
+// becomes of it still changes the words. An error no longer has its window to say what it is about.
+function moveToNotice(el) {
+  const line = document.createDocumentFragment();
+  if (el.classList.contains("error")) {
+    line.append(Object.assign(document.createElement("span"), { className: "muted notice-about", textContent: t("errors.earlier") }));
+  }
+  line.append(...el.childNodes);
+  showNotice(line);
+}
+
+// On screen, but perhaps nobody is there to read it: the next move of the user takes the mark off
+// (see `resetAutoLockTimer`), and the lock keeps a line that still has it (see `closeWindows`).
+const markUnread = (el) => {
+  el.dataset.unread = "";
+};
+
+function showPaymentDone(modal, el) {
+  if (outcomeIsSeen(modal, el)) markUnread(el);
+  else moveToNotice(el);
+}
+
+function showPaymentError(modal, el, message) {
+  showError(el, message);
+  if (outcomeIsSeen(modal, el)) markUnread(el);
+  else moveToNotice(el);
+}
+
+// What happens to a payment long after its window was closed: `line` (the nodes just written)
+// goes in a message, unless it is on screen, or in a message that still waits for its turn.
+function tellIfUnseen(...line) {
+  const root = line[0].getRootNode();
+  if (root instanceof DocumentFragment || (root === document && !line[0].closest(".hidden"))) return;
+  const message = document.createDocumentFragment();
+  message.append(...line);
+  showNotice(message);
+}
+
+noticeAcceptBtn.addEventListener("click", () => answerNotice?.(true));
+noticeCloseBtn.addEventListener("click", () => answerNotice?.(false));
+// Heard before the windows behind, which stay open; the countdown of a send is in front.
+document.addEventListener("keydown", (e) => {
+  if (!answerNotice || sendCountdown || !["Escape", "Enter", " "].includes(e.key)) return;
+  // Nobody for a minute: the message may have come meanwhile. The key that brings the user back, or
+  // wakes the screen up, does not close it unread, even held down.
+  if (e.repeat || Date.now() - lastActivityReset > 60 * 1000) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    resetAutoLockTimer();
+    return;
+  }
+  if (e.key !== "Escape") return;
+  e.stopImmediatePropagation();
+  answerNotice(false);
+}, true);
+
 let copyToastHideTimeout = null;
 let copyToastCleanupTimeout = null;
 
@@ -2643,7 +2795,7 @@ async function copyText(text, successMessage) {
     await navigator.clipboard.writeText(text);
     showCopyToast(successMessage || t("common.copied"));
   } catch (e) {
-    alert(t("common.copyFailed", { err: e }));
+    showNotice(t("common.copyFailed", { err: e }));
   }
 }
 
@@ -2823,7 +2975,7 @@ function renderBackupList(backups, containerId = "backup-list") {
         // `false`: "Save as" dialog cancelled, nothing saved.
         if (await saveBackupFile(backup, "share")) markDownloaded(button, "share");
       } catch (err) {
-        alert(t("common.saveFailed", { err }));
+        showNotice(t("common.saveFailed", { err }));
       }
     });
     item.querySelector('[data-kind="privkey"]').addEventListener("click", async (e) => {
@@ -2831,7 +2983,7 @@ function renderBackupList(backups, containerId = "backup-list") {
       try {
         if (await saveBackupFile(backup, "privkey")) markDownloaded(button, "privkey");
       } catch (err) {
-        alert(t("common.saveFailed", { err }));
+        showNotice(t("common.saveFailed", { err }));
       }
     });
     container.appendChild(item);
@@ -2972,7 +3124,7 @@ resetWalletBtn.addEventListener("click", withBusyButton(resetWalletBtn, async ()
     await invoke("reset_wallet");
     profilesCache = [];
     currentProfileIndex = 0;
-    writePendingSwaps([]);
+    forgetOldWallet();
     showView("onboarding");
   } catch (e) {
     showError(document.getElementById("unlock-error"), String(e));
@@ -2985,12 +3137,12 @@ resetWalletDashboardBtn.addEventListener("click", withBusyButton(resetWalletDash
     await invoke("reset_wallet");
     profilesCache = [];
     currentProfileIndex = 0;
-    writePendingSwaps([]);
+    forgetOldWallet();
     stopBalanceAutoRefresh();
     stopBalanceWatch();
     showView("onboarding");
   } catch (e) {
-    alert(t("common.error", { err: e }));
+    showNotice(t("common.error", { err: e }));
   }
 }));
 
@@ -3110,6 +3262,11 @@ regenerateBackupConfirmBtn.addEventListener("click", withBusyButton(regenerateBa
 
   try {
     const backups = await invoke("regenerate_backup_kit", { password });
+    // Locked while the kit was being made: not shown to whoever is there now.
+    if (!dashboardShown()) {
+      await invoke("forget_pending_kit");
+      return;
+    }
     markBackupChecked();
     document.getElementById("regenerate-backup-password-modal").classList.add("hidden");
     renderBackupList(backups, "regenerate-backup-list");
@@ -3190,12 +3347,12 @@ async function registerAffiliateName(chain) {
   const errorEl = document.getElementById("affiliate-names-error");
   const successEl = document.getElementById("affiliate-names-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
   const passwordEl = document.getElementById("affiliate-password");
   if (!passwordEl.value) {
     showError(errorEl, t("common.passwordRequired"));
     return;
   }
+  successEl.classList.add("hidden");
   try {
     const tx = await invoke("register_affiliate_name", { password: passwordEl.value, chain });
     successEl.textContent = t("settings.affiliateDone", { tx });
@@ -3219,9 +3376,16 @@ function renderXmrNode(node) {
 }
 
 function loadXmrNode() {
+  const errorEl = document.getElementById("xmr-node-error");
+  hideError(errorEl);
   invoke("xmr_node")
     .then(renderXmrNode)
-    .catch((e) => console.error(e));
+    // The saved address cannot be read, and no node is used until it is chosen again.
+    .catch((e) => {
+      document.getElementById("xmr-node-status").textContent = "";
+      document.getElementById("xmr-node-reset").classList.remove("hidden");
+      showError(errorEl, String(e));
+    });
 }
 
 async function saveXmrNode(url) {
@@ -3303,8 +3467,31 @@ thorAddressConfirmBtn.addEventListener("click", withBusyButton(thorAddressConfir
   }
 }));
 
+// Locked: the windows close too, as their own button would do it. They show addresses and
+// amounts, and a password typed there would still send. Left open: what closing could lose
+// (the passwords of a new kit, a drive being written, a shared account being set up) and what waits for
+// an answer, or to be read. A question of the page is answered by no (see `showNotice`). A
+// payment that is leaving keeps its window open (see `withoutExit`). What became of a payment
+// since the last move of the user has not been read: it stays, in a message. So does a swap still
+// on its way: how it ends will be written there.
+const OPEN_WHEN_LOCKED = ["regenerate-backup-result-modal", "usb-modal", "backup-check-modal", "frost-modal", "wc-proposal-modal", "wc-request-modal", "send-countdown-modal", "notice-modal"];
+
+function closeWindows() {
+  for (const modal of document.querySelectorAll(".modal-overlay:not(.hidden)")) {
+    const question = modal === noticeModal && !noticeAcceptBtn.classList.contains("hidden");
+    if (OPEN_WHEN_LOCKED.includes(modal.id) && !question) continue;
+    const kept = question ? [] : [...modal.querySelectorAll("p:not(.hidden)")].filter((line) => "unread" in line.dataset || line.querySelector("[data-on-its-way]"));
+    modal.querySelector('[id$="-cancel"], [id$="-close"], [id$="-close-x"], [id$="-back"]')?.click();
+    if (modal.classList.contains("hidden")) kept.forEach(moveToNotice);
+  }
+  // Every password field, shown in clear or not (see `enhancePasswordField`).
+  document.querySelectorAll("[data-pw-enhanced]").forEach((input) => {
+    input.value = "";
+  });
+}
+
 function lockWallet() {
-  if (coinHistoryOpen()) closeCoinHistory();
+  closeWindows();
   // Rust side: view keys and remembered addresses forgotten.
   invoke("lock_session").catch((e) => console.error(e));
   profilesCache = [];
@@ -3329,20 +3516,31 @@ const AUTO_LOCK_MS = 10 * 60 * 1000; // 10 minutes of inactivity
 let autoLockTimer = null;
 let lastActivityReset = 0;
 
-function resetAutoLockTimer() {
-  // Throttle: "mousemove"/"scroll" can fire hundreds of times per second, and
-  // recreating a setTimeout each time is pointless work for a 10-minute delay.
-  // One-second precision is plenty and avoids that churn during any mouse movement.
-  const now = Date.now();
-  if (now - lastActivityReset < 1000) return;
-  lastActivityReset = now;
-  if (autoLockTimer) clearTimeout(autoLockTimer);
-  autoLockTimer = setTimeout(() => {
-    if (!views.dashboard.classList.contains("hidden")) lockWallet();
-  }, AUTO_LOCK_MS);
+function autoLock() {
+  if (!views.dashboard.classList.contains("hidden")) lockWallet();
 }
 
-["mousemove", "keydown", "mousedown", "scroll"].forEach((evt) => {
+function restartAutoLock() {
+  lastActivityReset = Date.now();
+  clearTimeout(autoLockTimer);
+  autoLockTimer = setTimeout(autoLock, AUTO_LOCK_MS);
+}
+
+function resetAutoLockTimer() {
+  // Throttle: "mousemove"/"wheel" can fire hundreds of times per second, and
+  // recreating a setTimeout each time is pointless work for a 10-minute delay.
+  // One-second precision is plenty and avoids that churn during any mouse movement.
+  const idle = Date.now() - lastActivityReset;
+  if (idle >= 0 && idle < 1000) return;
+  // The time was over, and its timer had not run yet: the computer slept.
+  if (idle > AUTO_LOCK_MS) autoLock();
+  restartAutoLock();
+  // Somebody is there: what is on screen is read, except behind a message.
+  if (!answerNotice) document.querySelectorAll("[data-unread]").forEach((line) => delete line.dataset.unread);
+}
+
+// What only a user does: the page can scroll by itself, when a line above comes or goes.
+["mousemove", "keydown", "mousedown", "wheel", "touchstart"].forEach((evt) => {
   document.addEventListener(evt, resetAutoLockTimer, { passive: true });
 });
 resetAutoLockTimer();
@@ -3352,11 +3550,14 @@ resetAutoLockTimer();
 // Adding: checks and the chain ID verified by Rust (the RPC must answer for that
 // chain). Adding or removing: the session is locked, then the UI reloads, which
 // rebuilds the cards with the new list.
-function reloadAfterNetworkChange() {
+function reloadAfterNetworkChange(delay = 1500) {
   setTimeout(async () => {
+    // A payment still leaving, its outcome or a new kit still on screen would be lost with the page:
+    // the reload then comes as soon as the last window closes, before the user does something else.
+    if (actionsRunning || document.querySelector(".modal-overlay:not(.hidden)")) return reloadAfterNetworkChange(200);
     await invoke("lock_session").catch((e) => console.error(e));
     location.reload();
-  }, 1500);
+  }, delay);
 }
 
 function renderCustomNetworks() {
@@ -3543,7 +3744,7 @@ restoreSubmitBtn.addEventListener("click", withBusyButton(restoreSubmitBtn, asyn
 
     stopUsbRestore(true);
     clearRestoreFiles();
-    writePendingSwaps([]);
+    forgetOldWallet();
     renderDashboardAddresses(singleProfileList(addresses));
     showView("dashboard");
     refreshAllBalances();
@@ -3872,7 +4073,7 @@ restoreUsbSubmitBtn.addEventListener("click", withBusyButton(restoreUsbSubmitBtn
     const addresses = await invoke("restore_wallet_from_usb", { newPassword, kit: usbRestoreChoice });
     markBackupChecked();
     stopUsbRestore(true);
-    writePendingSwaps([]);
+    forgetOldWallet();
     renderDashboardAddresses(singleProfileList(addresses));
     showView("dashboard");
     refreshAllBalances();
@@ -4639,7 +4840,7 @@ function renderProfileSelect() {
   profilesCache.forEach((p) => {
     const option = document.createElement("option");
     option.value = String(p.index);
-    option.textContent = p.addresses ? p.label : `${p.label} (déverrouillez pour voir l'adresse)`;
+    option.textContent = p.addresses ? p.label : t("wallet.profileLocked", { label: p.label });
     select.appendChild(option);
   });
   select.value = String(currentProfileIndex);
@@ -4706,9 +4907,38 @@ function renderCardAddresses() {
   loadPortfolioChart();
 }
 
+// The wallet was deleted or replaced: what the page keeps of it, or still shows, goes with it.
+// The lists of the other tabs are read again when they are opened.
+function forgetOldWallet() {
+  writePendingSwaps([]);
+  savePendingRoute(null);
+  const thorAddress = document.getElementById("thor-address-display");
+  thorAddress.textContent = "";
+  thorAddress.classList.add("hidden");
+  document.getElementById("clear-encrypted").click();
+  document.getElementById("clear-decrypted").click();
+  for (const id of ["cert-userid", "cert-fingerprint", "cert-keyid"]) document.getElementById(id).textContent = "";
+  document.getElementById("cert-armored").value = "";
+  document.getElementById("archived-profiles-list").replaceChildren();
+  portfolioView.summaryEl.replaceChildren();
+  portfolioView.chartEl.replaceChildren();
+  portfolioView.noteEl.textContent = "";
+  document.querySelector('.nav-tab[data-tab="wallet"]').click();
+}
+
+// First address of each profile of the wallet that was open last.
+let lastWallet = new Map();
+
 function renderDashboardAddresses(profiles) {
   profilesCache = profiles;
   currentProfileIndex = profiles[0] ? profiles[0].index : 0;
+  // Another wallet than the last one, or than the one whose swap in two steps is awaited: its
+  // deletion or its replacement ended with an error, once it was gone.
+  const known = profiles.filter((p) => p.addresses);
+  const other = known.some((p) => lastWallet.has(p.index) && lastWallet.get(p.index) !== p.addresses.evm);
+  const owner = pendingRoute && known.find((p) => p.index === pendingRoute.profileIndex);
+  if (other || (owner && !hasAddress(owner, pendingRoute.address))) forgetOldWallet();
+  lastWallet = new Map(known.map((p) => [p.index, p.addresses.evm]));
   renderProfileSelect();
   renderCardAddresses();
 }
@@ -4771,13 +5001,13 @@ addProfileConfirmBtn.addEventListener("click", withBusyButton(addProfileConfirmB
 const archiveProfileBtn = document.getElementById("archive-profile-btn");
 archiveProfileBtn.addEventListener("click", withBusyButton(archiveProfileBtn, async () => {
   if (profilesCache.length <= 1) {
-    alert(t("wallet.cannotArchiveLastProfile"));
+    showNotice(t("wallet.cannotArchiveLastProfile"));
     return;
   }
   const profile = currentProfile();
   if (!profile) return;
 
-  const sure = confirm(t("wallet.archiveConfirm", { label: profile.label }));
+  const sure = await showNotice(t("wallet.archiveConfirm", { label: profile.label }), t("wallet.archiveProfile"));
   if (!sure) return;
 
   try {
@@ -4788,7 +5018,7 @@ archiveProfileBtn.addEventListener("click", withBusyButton(archiveProfileBtn, as
     renderCardAddresses();
     refreshAllBalances();
   } catch (e) {
-    alert(t("common.error", { err: e }));
+    showNotice(t("common.error", { err: e }));
   }
 }));
 
@@ -4824,9 +5054,10 @@ async function loadArchivedProfiles() {
           currentProfileIndex = profile.index;
           renderProfileSelect();
           renderCardAddresses();
+          refreshAllBalances();
           loadArchivedProfiles();
         } catch (e) {
-          alert(t("common.error", { err: e }));
+          showNotice(t("common.error", { err: e }));
         }
       });
 
@@ -4908,6 +5139,8 @@ function balanceKey(card) {
   return `${network}|${addressForCoin(card.dataset.coin, network)}`;
 }
 
+const hasAddress = (profile, address) => Object.values(profile.addresses ?? {}).includes(address);
+
 // Quantity shown without needless zeros after the point ("0.24000000" → "0.24",
 // "5000.000000" → "5000"). Nothing is rounded: Rust has already truncated to the
 // number of decimals shown, only trailing zeros go. Readings of the displayed text
@@ -4944,6 +5177,19 @@ function stockBalance(coin, address) {
 }
 
 async function refreshBalance(card) {
+  const key = balanceKey(card);
+  const balanceEl = card.querySelector('[data-field="balance"]');
+  // Another network or profile than at the last read: what the card says no longer means
+  // anything. It goes at once, even while that read is still on its way.
+  if (card.dataset.readKey !== key) {
+    card.dataset.readKey = key;
+    card.dataset.balanceKey = "";
+    balanceEl.textContent = "…";
+    card.querySelector('[data-field="pending"]')?.classList.remove("visible");
+    const statusEl = card.querySelector('[data-field="coin-status"]');
+    if (statusEl) statusEl.textContent = "";
+    updateFiatValue(card);
+  }
   // Per-card lock, shared between the manual click ("Refresh" button) and the
   // automatic refresh (setInterval, every 60 s): without it, a network call taking
   // longer than 15 s (common with free public endpoints) would be overlapped by the
@@ -4957,17 +5203,14 @@ async function refreshBalance(card) {
   }
   card.dataset.refreshing = "1";
   card.dataset.refreshAgain = "";
-  const key = balanceKey(card);
   try {
     const coin = card.dataset.coin;
     const network = networkForCard(card);
     const address = addressForCoin(coin, network);
-    const balanceEl = card.querySelector('[data-field="balance"]');
     // A balance already shown for this network and this address: it stays during the
     // read, and after a transient failure. Replacing it with "…" on every periodic
     // refresh made every balance flicker and, in list view, moved every row (column
-    // fitted to "…"). Different network or profile: the old balance no longer means
-    // anything.
+    // fitted to "…").
     const shown = card.dataset.balanceKey === key;
     if (!shown) balanceEl.textContent = "…";
     // The balance and the "pending transaction" indicator are two independent calls
@@ -5008,18 +5251,23 @@ async function refreshBalance(card) {
 //
 // Balance kept by the background sync on the Rust side (blocks scanned with the
 // view key, see core/src/monero.rs): the card rereads the local state after each
-// pass, and shows the part still locked (10 confirmations).
+// pass, and shows the part still locked (10 confirmations). After a restore, only
+// an unlock can tell what was spent.
 
 async function refreshXmrStatus(card) {
   const statusEl = card.querySelector('[data-field="coin-status"]');
   if (!statusEl) return;
   try {
     const status = await invoke("xmr_status", { profileIndex: currentProfileIndex });
+    const inDoubt = status.synced && status.to_check;
+    statusEl.classList.toggle("balance-in-doubt", inDoubt);
     statusEl.textContent = !status.synced
       ? t("wallet.xmrSyncing")
-      : Number.parseFloat(status.locked) > 0
-        ? t("wallet.xmrLocked", { amount: status.locked })
-        : "";
+      : inDoubt
+        ? t("wallet.xmrToCheck")
+        : Number.parseFloat(status.locked) > 0
+          ? t("wallet.xmrLocked", { amount: status.locked })
+          : "";
   } catch (e) {
     console.error(e);
     statusEl.textContent = "";
@@ -5162,16 +5410,16 @@ shieldedMaxBtn.addEventListener("click", withBusyButton(shieldedMaxBtn, async ()
 }));
 
 const shieldedConfirmBtn = document.getElementById("shielded-confirm");
-shieldedConfirmBtn.addEventListener("click", withBusyButton(shieldedConfirmBtn, async () => {
+shieldedConfirmBtn.addEventListener("click", withBusyButton(shieldedConfirmBtn, withoutExit(document.getElementById("shielded-cancel"), async () => {
   const errorEl = document.getElementById("shielded-error");
   const successEl = document.getElementById("shielded-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
   const passwordEl = document.getElementById("shielded-password");
   if (!passwordEl.value) {
     showError(errorEl, t("common.passwordRequired"));
     return;
   }
+  successEl.classList.add("hidden");
   try {
     const txid = shieldedMode === "shield"
       ? await invoke("zec_shield", { password: passwordEl.value, profileIndex: currentProfileIndex })
@@ -5185,11 +5433,11 @@ shieldedConfirmBtn.addEventListener("click", withBusyButton(shieldedConfirmBtn, 
     showSentTransaction(successEl, "zec_shielded", txid);
     refreshZcashCards();
   } catch (e) {
-    showError(errorEl, String(e));
+    showPaymentError(document.getElementById("shielded-modal"), errorEl, String(e));
   } finally {
     passwordEl.value = "";
   }
-}));
+})));
 
 window.__TAURI__.event.listen("zec-shielded-synced", () => {
   const card = document.querySelector('.wallet-card[data-coin="zecs"]');
@@ -5338,11 +5586,13 @@ window.__TAURI__.event.listen("balance-changed", (event) => {
 async function checkPendingTx(card, address, network) {
   const badge = card.querySelector('[data-field="pending"]');
   if (!badge || !address) return;
+  const key = balanceKey(card);
   try {
     const pending = await invoke("has_pending_tx", { network, address });
     // Bitcoin: an unconfirmed receipt is NOT counted in the balance (its sender can
     // still cancel it); its amount is shown here.
     const incoming = pending && network.startsWith("btc") ? await invoke("get_btc_pending_incoming", { network, address }) : null;
+    if (balanceKey(card) !== key) return; // network or profile changed in the meantime
     const text = incoming ? t("wallet.pendingIncoming", { amount: incoming }) : t("wallet.pendingBadge");
     if (badge.textContent !== text) badge.textContent = text;
     badge.classList.toggle("visible", pending);
@@ -5350,7 +5600,6 @@ async function checkPendingTx(card, address, network) {
     // as it appears, through an INCREASE of the pending total; a decrease (receipt
     // confirmed, moved into the balance) is not a new receipt. Nothing on first
     // display, nor after a profile or network change.
-    const key = balanceKey(card);
     const seen = card._pendingIncoming;
     const increase = incoming && seen && seen.key === key ? balanceIncrease(seen.amount || "0", incoming) : null;
     if (increase) showCopyToast(t("wallet.receivedPending", { amount: increase }), 5000);
@@ -5389,7 +5638,7 @@ document.querySelectorAll(".wallet-card").forEach((card) => {
     button.addEventListener("click", () => {
       const address = addressForCoin(card.dataset.coin, networkForCard(card));
       if (!address) {
-        alert(t("wallet.historyAddressUnavailable"));
+        showNotice(t("wallet.historyAddressUnavailable"));
         return;
       }
       copyText(address, t("wallet.addressCopied"));
@@ -5561,7 +5810,7 @@ function renderQrNetworkHint(network) {
 async function openQrModal(card) {
   const address = addressForCoin(card.dataset.coin, networkForCard(card));
   if (!address) {
-    alert(t("wallet.historyAddressUnavailable"));
+    showNotice(t("wallet.historyAddressUnavailable"));
     return;
   }
   qrCard = card;
@@ -5580,7 +5829,7 @@ async function openQrModal(card) {
     renderQrNetworkHint(networkForCard(card));
     qrModal.classList.remove("hidden");
   } catch (e) {
-    alert(t("wallet.qrError", { err: e }));
+    showNotice(t("wallet.qrError", { err: e }));
   }
 }
 
@@ -5625,44 +5874,77 @@ function normalizeTxId(id) {
   return String(id).toLowerCase().replace(/^0x/, "");
 }
 
-function rememberRecentSend(coin, network, id, amount) {
-  const address = addressForCoin(coin, network);
+// `address`: the one it left from, read before (a wallet locked since then has none, and another
+// profile can be open). `uncertain`: it may never have left (see `maybeSentId`).
+function rememberRecentSend(coin, network, address, id, amount, uncertain = false) {
   if (!address || typeof id !== "string" || !id) return;
-  const send = { coin, network, address, id, amount, at: Date.now(), explorerUrl: null };
+  const send = { coin, network, address, id, amount, uncertain, at: Date.now(), explorerUrl: null };
   recentSends.push(send);
   invoke("tx_explorer_url", { network, tx: id }).then((url) => { send.explorerUrl = url; }).catch(() => {});
 }
 
-// Sends for `network`/`address` still missing from `entries`, newest first. Listed
-// = same identifier; otherwise (TAO: the history designates a transaction by block
-// and position, not by its hash) each send newer than the oldest one expected,
-// with an unknown identifier, stands in for it, oldest to newest.
-function recentSendsAwaiting(network, address, entries) {
+// The messages about a payment that left, or may have, and that no history lists yet: every one
+// that sends the user to the history (a Rust test compares them), in both languages.
+const MAYBE_SENT = [
+  /transaction (\S+) est peut-être partie/,
+  /transaction (\S+) may have gone through/,
+  /transaction (\S+) envoyée mais pas encore confirmée/,
+  /transaction (\S+) sent but not confirmed yet/,
+  /transaction Zcash envoyée \((\S+)\) mais/,
+  /Zcash transaction sent \((\S+)\) but/,
+  /\(identifiant (\S+)\)$/,
+  /\(ID (\S+)\)$/,
+];
+
+// The transaction of such a message, `null` for any other one.
+function maybeSentId(message) {
+  return MAYBE_SENT.map((form) => message.match(form)?.[1]).find(Boolean) ?? null;
+}
+
+// Sends of `coin` for `network`/`address` still missing from `entries`, newest first (a
+// network's coin and its tokens share the address, never a send). Listed = same identifier.
+// TAO's history designates a transaction by block and position, not by its hash: there, a
+// send stands in, once, for the one made closest to it, of the same amount if there is one.
+// Not on the other networks: a payment that failed, or an earlier one, would hide the one
+// just made.
+const taoStandIns = new Set();
+
+function recentSendsAwaiting(coin, network, address, entries) {
   const now = Date.now();
-  const ids = new Set(entries.map((tx) => normalizeTxId(tx.id)));
+  const listed = new Map(entries.map((tx) => [normalizeTxId(tx.id), tx]));
   const mine = recentSends.filter((send) => send.network === network && send.address === address && now - send.at < RECENT_SEND_MAX_AGE_MS);
-  const known = new Set(mine.map((send) => normalizeTxId(send.id)));
-  let waiting = mine.filter((send) => !ids.has(normalizeTxId(send.id))).sort((a, b) => a.at - b.at);
-  if (waiting.length) {
-    const since = waiting[0].at / 1000 - 120;
-    const newer = entries.filter((tx) => tx.kind === "sent" && !known.has(normalizeTxId(tx.id)) && tx.timestamp_unix != null && tx.timestamp_unix >= since).length;
-    waiting = waiting.slice(newer);
+  // A token transfer that failed is listed with the network's coin, which paid the fee, and
+  // never with the token.
+  for (const send of mine) {
+    if (listed.get(normalizeTxId(send.id))?.status === "failed") send.failed = true;
+  }
+  let waiting = mine.filter((send) => send.coin === coin && !listed.has(normalizeTxId(send.id))).sort((a, b) => b.at - a.at);
+  if (network === "tao_mainnet") {
+    for (const tx of [...entries].reverse()) {
+      if (tx.kind !== "sent" || tx.timestamp_unix == null || taoStandIns.has(tx.id)) continue;
+      const gap = (send) => Math.abs(send.at / 1000 - tx.timestamp_unix);
+      const near = waiting.filter((send) => send.at / 1000 - 120 <= tx.timestamp_unix).sort((a, b) => gap(a) - gap(b));
+      const stoodFor = near.find((send) => Number(send.amount) === Math.abs(Number(tx.amount))) ?? near[0];
+      if (!stoodFor) continue;
+      taoStandIns.add(tx.id);
+      waiting = waiting.filter((send) => send !== stoodFor);
+    }
   }
   for (let i = recentSends.length - 1; i >= 0; i--) {
     const send = recentSends[i];
-    const forget = now - send.at >= RECENT_SEND_MAX_AGE_MS || (send.network === network && send.address === address && !waiting.includes(send));
-    if (forget) recentSends.splice(i, 1);
+    const here = send.coin === coin && send.network === network && send.address === address;
+    if (now - send.at >= RECENT_SEND_MAX_AGE_MS || (here && !waiting.includes(send))) recentSends.splice(i, 1);
   }
-  return waiting.reverse();
+  return waiting;
 }
 
-// History row for a pending send, in the same format as the others.
+// History row for a send the history does not list, in the same format as the others.
 function recentSendEntry(send) {
   const price = TEST_NETWORKS.includes(send.network) ? null : priceForCoin(send.coin);
   return {
     id: send.id,
     timestamp_unix: Math.floor(send.at / 1000),
-    status: "pending",
+    status: send.failed ? "failed" : send.uncertain ? "uncertain" : "pending",
     kind: "sent",
     amount: `-${send.amount}`,
     usd_value: price != null ? Number(send.amount) * price : null,
@@ -5684,6 +5966,7 @@ function recheckHistoryLater(container, reload) {
 function historyStatusLabel(status) {
   if (status === "confirmed") return t("wallet.historyConfirmed");
   if (status === "pending") return t("wallet.historyPending");
+  if (status === "uncertain") return t("wallet.historyMaybeSent");
   if (status === "failed") return t("wallet.historyFailed");
   return status;
 }
@@ -5775,7 +6058,7 @@ function buildHistoryRow(tx, symbol, decimals) {
   link.className = "history-link";
   link.textContent = t("wallet.historyViewLink");
   link.addEventListener("click", () => {
-    invoke("open_external_link", { url: tx.explorer_url }).catch((e) => alert(t("wallet.linkError", { err: e })));
+    invoke("open_external_link", { url: tx.explorer_url }).catch((e) => showNotice(t("wallet.linkError", { err: e })));
   });
   right.appendChild(amountBox);
   if (tx.explorer_url) right.appendChild(link);
@@ -5809,6 +6092,14 @@ async function renderHistory(coin, container, networkEl) {
     container.innerHTML = `<p class="muted">${t("wallet.historyAddressUnavailable")}</p>`;
     return;
   }
+  const { symbol, decimals, custom } = ASSET_BY_COIN[coin] ?? {};
+  // Sends of this session that `entries` does not list (yet), looked for again a little later.
+  const showWaiting = (entries) => {
+    const waiting = recentSendsAwaiting(coin, network, address, entries);
+    // Amount as entered, never cut.
+    waiting.forEach((send) => container.appendChild(buildHistoryRow(recentSendEntry(send), symbol)));
+    if (waiting.some((send) => !send.failed)) recheckHistoryLater(container, () => renderHistory(coin, container, networkEl));
+  };
   try {
     // Tokens (Rust registry): a dedicated command; the UI only sends the token
     // identifier and the network (contract or mint read on the Rust side).
@@ -5821,20 +6112,17 @@ async function renderHistory(coin, container, networkEl) {
     // network's explorer.
     if (result.explorer_url) {
       container.replaceChildren(historyExplorerOnly(result.explorer_url, result.reason));
+      // Only a limit passes: with no source at all, they would stay "Pending" for an hour.
+      if (result.reason) showWaiting([]);
       return;
     }
     const entries = result.entries;
-    const waiting = recentSendsAwaiting(network, address, entries);
     container.innerHTML = "";
-    if (entries.length === 0 && waiting.length === 0) {
-      container.innerHTML = `<p class="muted">${t("wallet.historyEmpty")}</p>`;
-      return;
-    }
-    // Amount of a pending send: as entered, never cut.
-    const { symbol, decimals } = ASSET_BY_COIN[coin] ?? {};
-    waiting.forEach((send) => container.appendChild(buildHistoryRow(recentSendEntry(send), symbol)));
+    // Said first: a list with transactions left out must not pass for complete.
+    if (result.unreadable) container.append(mutedParagraph(t("wallet.historyUnreadable", { count: result.unreadable })));
+    showWaiting(entries);
     entries.forEach((tx) => container.appendChild(buildHistoryRow(tx, symbol, decimals)));
-    if (waiting.length) recheckHistoryLater(container, () => renderHistory(coin, container, networkEl));
+    if (!container.childElementCount) container.append(mutedParagraph(t("wallet.historyEmpty")));
   } catch (e) {
     if (!current()) return;
     // textContent, never innerHTML: the error message comes from Rust, which copies
@@ -5842,6 +6130,8 @@ async function renderHistory(coin, container, networkEl) {
     // slipped HTML into it (fake form, phishing link) straight into the wallet's
     // interface.
     container.replaceChildren(mutedParagraph(String(e)));
+    // A network added by the user may have no history at all.
+    if (!custom) showWaiting([]);
   }
 }
 
@@ -5860,7 +6150,7 @@ function historyExplorerOnly(url, reason) {
   open.className = "secondary";
   open.textContent = t("wallet.historyOpenExplorer");
   open.addEventListener("click", () => {
-    invoke("open_external_link", { url }).catch((e) => alert(t("wallet.linkError", { err: e })));
+    invoke("open_external_link", { url }).catch((e) => showNotice(t("wallet.linkError", { err: e })));
   });
   box.append(mutedParagraph(t(reason === "limited" ? "wallet.historyLimited" : "wallet.historyExplorerOnly")));
   box.append(open);
@@ -5868,10 +6158,13 @@ function historyExplorerOnly(url, reason) {
 }
 
 function loadAllHistory() {
-  HISTORY_COINS.filter(isAssetVisible).forEach(loadHistorySection);
+  return Promise.all(HISTORY_COINS.filter(isAssetVisible).map(loadHistorySection));
 }
 
-document.getElementById("refresh-history-btn").addEventListener("click", loadAllHistory);
+// Off until the lists are there: each click would queue as many requests again, and TronGrid
+// takes one a second.
+const refreshHistoryBtn = document.getElementById("refresh-history-btn");
+refreshHistoryBtn.addEventListener("click", withThrottledButton(refreshHistoryBtn, REFRESH_COOLDOWN_MS, loadAllHistory));
 
 // "Receive" menu: one entry per crypto shown, USDC included (the receive window
 // states its card's network, to be chosen when sending).
@@ -6461,6 +6754,7 @@ setTimeout(() => applyCardOrder(), 0);
 
 const coinHistoryModal = document.getElementById("coin-history-modal");
 let coinHistoryCoin = null;
+let endCoinHistoryLoad = null;
 
 function coinHistoryOpen() {
   return !coinHistoryModal.classList.contains("hidden");
@@ -6474,9 +6768,12 @@ function renderCoinHistoryTitle() {
   setWithCoinIcon(document.getElementById("coin-history-title"), coinHistoryCoin, t("coinHistory.title", { name }));
 }
 
+// Over when the list is there, or when the window closes: "Refresh", off meanwhile, serves the
+// next crypto opened too.
 function loadCoinHistory() {
   renderCoinHistoryTitle();
-  renderHistory(coinHistoryCoin, document.getElementById("coin-history-list"), document.getElementById("coin-history-network"));
+  const list = renderHistory(coinHistoryCoin, document.getElementById("coin-history-list"), document.getElementById("coin-history-network"));
+  return Promise.race([list, new Promise((resolve) => { endCoinHistoryLoad = resolve; })]);
 }
 
 function openCoinHistory(coin) {
@@ -6490,6 +6787,7 @@ function openCoinHistory(coin) {
 function closeCoinHistory() {
   coinHistoryModal.classList.add("hidden");
   coinHistoryCoin = null;
+  endCoinHistoryLoad?.();
   // A read still in progress: its response is ignored (see `renderHistory`).
   const list = document.getElementById("coin-history-list");
   list.dataset.load = String((Number(list.dataset.load) || 0) + 1);
@@ -6504,9 +6802,8 @@ coinHistoryModal.addEventListener("pointerdown", (e) => {
 coinHistoryModal.addEventListener("click", (e) => {
   if (e.target === coinHistoryModal && coinHistoryPressedOutside) closeCoinHistory();
 });
-document.getElementById("coin-history-refresh").addEventListener("click", () => {
-  if (coinHistoryCoin) loadCoinHistory();
-});
+const coinHistoryRefreshBtn = document.getElementById("coin-history-refresh");
+coinHistoryRefreshBtn.addEventListener("click", withThrottledButton(coinHistoryRefreshBtn, REFRESH_COOLDOWN_MS, loadCoinHistory));
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && coinHistoryOpen()) closeCoinHistory();
 });
@@ -6774,7 +7071,10 @@ function openSendModal(card) {
   renderQuickPercentages();
   loadBtcFeeOptions(card, network);
   sendModal.classList.remove("hidden");
-  loadAddressBook().then(() => refreshSendAddressBookPicker(card.dataset.coin, network, sendContext.profileIndex));
+  const context = sendContext;
+  loadAddressBook().then(() => {
+    if (sendContext === context) refreshSendAddressBookPicker(card.dataset.coin, network, context.profileIndex);
+  });
 }
 
 // Bitcoin fee for a tier (total in satoshis) stated in the display currency, or in
@@ -6993,7 +7293,6 @@ sendConfirmBtn.addEventListener("click", withBusyButton(sendConfirmBtn, async ()
   const errorEl = document.getElementById("send-error");
   const successEl = document.getElementById("send-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
 
   const to = document.getElementById("send-to").value.trim();
   const amount = document.getElementById("send-amount").value.trim().replace(",", ".");
@@ -7024,6 +7323,7 @@ sendConfirmBtn.addEventListener("click", withBusyButton(sendConfirmBtn, async ()
     showError(errorEl, wrongNetwork);
     return;
   }
+  successEl.classList.add("hidden");
 
   document.getElementById("send-preview-network").textContent = networkLabelForCard(sendContext.card);
   document.getElementById("send-preview-from").textContent = document.getElementById("send-from-profile").textContent;
@@ -7128,13 +7428,16 @@ document.getElementById("send-preview-back").addEventListener("click", () => {
 // opens during this call and remains the only real protection against a
 // compromised frontend. The preview above is only a pleasant summary to read
 // beforehand, never a replacement.
+//
+// Until the outcome is known, the form behind says "Please wait…" and stays open.
 const sendPreviewConfirmBtn = document.getElementById("send-preview-confirm");
-sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfirmBtn, async () => {
-  if (!sendContext) return;
+sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfirmBtn, withBusyButton(sendConfirmBtn, withoutExit(document.getElementById("send-cancel"), async () => {
+  const context = sendContext;
+  if (!context) return;
   const errorEl = document.getElementById("send-error");
   const successEl = document.getElementById("send-success");
 
-  const network = networkForCard(sendContext.card);
+  const network = networkForCard(context.card);
   const to = document.getElementById("send-to").value.trim();
   // The comma is accepted as input (see the filter on #send-amount further down),
   // but the Rust parsers
@@ -7142,6 +7445,7 @@ sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfir
   // only accept a dot.
   const amount = document.getElementById("send-amount").value.trim().replace(",", ".");
   const password = document.getElementById("send-password").value;
+  const address = addressOfProfile(profilesCache.find((p) => p.index === context.profileIndex), context.coin, network);
 
   sendPreviewModal.classList.add("hidden");
 
@@ -7153,30 +7457,36 @@ sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfir
     //
     // Registry tokens: identifier and network only (contract, decimals and
     // confirmation dialog on the Rust side).
-    const txResult = usesTokenRegistry(sendContext.coin, network)
-      ? await invoke("send_token_transaction", { token: sendContext.coin, network, password, to, amount, profileIndex: sendContext.profileIndex, max: sendContext.max })
-      : sendContext.coin === "usdc"
-      ? await invoke("send_usdc_transaction", { password, to, amount, profileIndex: sendContext.profileIndex, max: sendContext.max })
+    const txResult = usesTokenRegistry(context.coin, network)
+      ? await invoke("send_token_transaction", { token: context.coin, network, password, to, amount, profileIndex: context.profileIndex, max: context.max })
+      : context.coin === "usdc"
+      ? await invoke("send_usdc_transaction", { password, to, amount, profileIndex: context.profileIndex, max: context.max })
       : await invoke("send_transaction", {
           network,
           password,
           to,
           amount,
-          feeSat: sendContext.coin === "btc" ? sendContext.feeSat : null,
-          profileIndex: sendContext.profileIndex,
-          max: sendContext.max,
+          feeSat: context.coin === "btc" ? context.feeSat : null,
+          profileIndex: context.profileIndex,
+          max: context.max,
           destinationTag: sendDestinationTag(),
           memo: sendMemo(),
         });
     showSentTransaction(successEl, network, txResult);
-    rememberRecentSend(sendContext.coin, network, txResult, amount);
-    refreshBalance(sendContext.card);
+    rememberRecentSend(context.coin, network, address, txResult, amount);
+    refreshBalance(context.card);
   } catch (e) {
-    showError(errorEl, String(e));
+    showPaymentError(sendModal, errorEl, String(e));
+    // It may have left: kept in view, so that it is not made again too soon.
+    const maybeSent = maybeSentId(String(e));
+    if (maybeSent) {
+      rememberRecentSend(context.coin, network, address, maybeSent, amount, true);
+      refreshBalance(context.card);
+    }
   } finally {
     document.getElementById("send-password").value = "";
   }
-}));
+}))));
 
 // Send gone out: what will happen next (confirmation by the network, balance
 // updated on its own), the identifier, and a button to the network's explorer,
@@ -7189,13 +7499,14 @@ async function showSentTransaction(successEl, network, tx) {
   id.textContent = tx;
   successEl.replaceChildren(text, id);
   successEl.classList.remove("hidden");
+  markUnread(successEl);
   const url = await invoke("tx_explorer_url", { network, tx }).catch(() => null);
   if (!url) return;
   const link = document.createElement("button");
   link.type = "button";
   link.className = "link sent-tx-link";
   link.textContent = t("send.track");
-  link.addEventListener("click", () => invoke("open_external_link", { url }).catch((e) => alert(t("wallet.linkError", { err: e }))));
+  link.addEventListener("click", () => invoke("open_external_link", { url }).catch((e) => showNotice(t("wallet.linkError", { err: e }))));
   successEl.append(" ", link);
 }
 
@@ -7339,7 +7650,7 @@ async function openAdaStakeModal(card) {
   hideError(document.getElementById("ada-stake-error"));
   document.getElementById("ada-stake-success").classList.add("hidden");
   for (const id of ["ada-stake-withdraw", "ada-stake-stop"]) document.getElementById(id).classList.add("hidden");
-  adaStakeModal.classList.remove("hidden");
+  openPaymentWindow(adaStakeModal, "ada-stake-error", "ada-stake-success");
   const [status, pools] = await Promise.allSettled([invoke("cardano_stake_status", { profileIndex: context.profileIndex }), invoke("cardano_pools")]);
   if (adaStakeContext !== context) return;
   if (pools.status === "fulfilled") {
@@ -7374,20 +7685,22 @@ async function runAdaStake(action) {
   const errorEl = document.getElementById("ada-stake-error");
   const successEl = document.getElementById("ada-stake-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
   const password = document.getElementById("ada-stake-password").value;
   if (!password) {
     showError(errorEl, t("wallet.allFieldsRequired"));
     return;
   }
+  successEl.classList.add("hidden");
   try {
     const tx = await invoke("cardano_stake", { password, action, pool: document.getElementById("ada-stake-pool").value || null, profileIndex: adaStakeContext.profileIndex });
     successEl.textContent = t("staking.adaSent", { tx: `${tx.slice(0, 10)}…` });
     successEl.classList.remove("hidden");
+    showPaymentDone(adaStakeModal, successEl);
   } catch (e) {
-    showError(errorEl, String(e));
+    showPaymentError(adaStakeModal, errorEl, String(e));
   } finally {
-    document.getElementById("ada-stake-password").value = "";
+    // Unless the window was opened again meanwhile: what is typed there is for another one.
+    if (errorEl.isConnected) document.getElementById("ada-stake-password").value = "";
   }
 }
 
@@ -7533,7 +7846,7 @@ async function openSolStakeModal(card) {
   const select = document.getElementById("sol-stake-validator");
   select.replaceChildren();
   syncCustomSelect(select);
-  solStakeModal.classList.remove("hidden");
+  openPaymentWindow(solStakeModal, "sol-stake-error", "sol-stake-success");
   const [, validators] = await Promise.allSettled([loadSolStakeStatus(context), invoke("sol_validators")]);
   if (solStakeContext !== context) return;
   if (validators.status === "fulfilled") {
@@ -7559,18 +7872,19 @@ async function runSolStake(action, target) {
   const errorEl = document.getElementById("sol-stake-error");
   const successEl = document.getElementById("sol-stake-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
   const password = document.getElementById("sol-stake-password").value;
   const amount = action === "delegate" ? document.getElementById("sol-stake-amount").value.trim() : null;
   if (!password || !target || (action === "delegate" && !amount)) {
     showError(errorEl, t("wallet.allFieldsRequired"));
     return;
   }
+  successEl.classList.add("hidden");
   try {
     const tx = await invoke("sol_stake", { password, action, amount, target, profileIndex: context.profileIndex });
     successEl.textContent = t("staking.adaSent", { tx: `${tx.slice(0, 10)}…` });
     successEl.classList.remove("hidden");
-    if (action === "delegate") document.getElementById("sol-stake-amount").value = "";
+    showPaymentDone(solStakeModal, successEl);
+    if (action === "delegate" && successEl.isConnected) document.getElementById("sol-stake-amount").value = "";
     // Reread once the transaction is confirmed (a few seconds).
     setTimeout(() => {
       if (solStakeContext === context) loadSolStakeStatus(context);
@@ -7578,9 +7892,10 @@ async function runSolStake(action, target) {
       refreshBalance(context.card);
     }, 5000);
   } catch (e) {
-    showError(errorEl, String(e));
+    showPaymentError(solStakeModal, errorEl, String(e));
   } finally {
-    document.getElementById("sol-stake-password").value = "";
+    // Unless the window was opened again meanwhile: what is typed there is for another one.
+    if (errorEl.isConnected) document.getElementById("sol-stake-password").value = "";
   }
 }
 
@@ -7898,7 +8213,7 @@ async function fillSwapMax() {
     renderSwapBalance();
     swapMaxActive = true;
   } catch (e) {
-    showError(errorEl, String(e));
+    if (swapContext === context) showError(errorEl, String(e));
   } finally {
     swapMaxBtn.classList.remove("busy");
   }
@@ -8070,9 +8385,12 @@ document.getElementById("swap-preview-close-x").addEventListener("click", () => 
   swapContext = null;
 });
 
+// The quote can take its time: it belongs to the window that asked for it, and `context.quoted`
+// keeps what was asked. "Continue" sends that, not what the form has become meanwhile.
 const swapQuoteBtn = document.getElementById("swap-quote-btn");
 swapQuoteBtn.addEventListener("click", withBusyButton(swapQuoteBtn, async () => {
   if (!swapContext) return;
+  const context = swapContext;
   const errorEl = document.getElementById("swap-error");
   hideError(errorEl);
 
@@ -8180,6 +8498,9 @@ swapQuoteBtn.addEventListener("click", withBusyButton(swapQuoteBtn, async () => 
       destRow.classList.remove("hidden");
       feeRow.classList.remove("hidden");
     }
+    // Closed meanwhile, by the user or by the lock.
+    if (swapContext !== context) return;
+    context.quoted = { pair, step, amount, destination };
 
     const routeNote = document.getElementById("swap-preview-route");
     routeNote.classList.toggle("hidden", !pair.via);
@@ -8211,9 +8532,9 @@ swapQuoteBtn.addEventListener("click", withBusyButton(swapQuoteBtn, async () => 
     document.getElementById("swap-success").classList.add("hidden");
 
     swapModal.classList.add("hidden");
-    swapPreviewModal.classList.remove("hidden");
+    openPaymentWindow(swapPreviewModal, "swap-preview-error", "swap-success");
   } catch (e) {
-    showError(errorEl, String(e));
+    if (swapContext === context) showError(errorEl, String(e));
   }
 }));
 
@@ -8228,42 +8549,46 @@ document.getElementById("swap-preview-back").addEventListener("click", () => {
 // address changes regularly, so a quote a few seconds old may already be stale.
 const swapPreviewConfirmBtn = document.getElementById("swap-preview-confirm");
 swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfirmBtn, async () => {
-  if (!swapContext) return;
+  if (!swapContext?.quoted) return;
   const errorEl = document.getElementById("swap-preview-error");
   const successEl = document.getElementById("swap-success");
   hideError(errorEl);
-  successEl.classList.add("hidden");
 
-  const pair = selectedSwapPair();
-  if (!pair) {
-    showError(errorEl, t("swap.unavailable"));
-    return;
-  }
-  const step = currentSwapStep(pair);
+  const { pair, step, amount, destination } = swapContext.quoted;
   const { coin: fromCoin, network: fromNetwork } = step.from;
   const { coin: toCoin, network: toNetwork } = step.to;
-  const amount = document.getElementById("swap-amount").value.trim().replace(",", ".");
-  const destination = swapStepDestination(pair, step);
   const password = document.getElementById("swap-preview-password").value;
   const profileIndex = swapContext.profileIndex;
+  const fromAddress = addressOfProfile(profilesCache.find((p) => p.index === profileIndex), fromCoin, fromNetwork);
 
   if (!password) {
     showError(errorEl, t("common.passwordRequired"));
     return;
   }
+  // The swap made just before is still on its way: how it ends will be written in a message.
+  if (successEl.querySelector("[data-on-its-way]")) moveToNotice(successEl);
+  successEl.classList.add("hidden");
 
   try {
     // Two steps: the intermediate crypto's balance recorded BEFORE sending, to
     // recognize its arrival (and the amount received) afterwards.
     const routeAddress = pair.via ? addressForCoin(pair.via.coin, pair.via.network) : "";
     const routeBefore = pair.via ? await readAssetBalance(pair.via.coin, pair.via.network, routeAddress) : null;
+    // A swap that fails in the end says so, and has no second step to wait for.
+    const routeNote = document.createElement("span");
+    let route = null;
+    const swapFailed = (...line) => {
+      routeNote.remove();
+      if (route && pendingRoute === route) savePendingRoute(null);
+      tellIfUnseen(...line);
+    };
 
     if (step.protocol === "cow") {
       const order = await invoke("cow_swap_transaction", { password, network: fromNetwork, fromCoin, toCoin, amount, profileIndex });
-      trackCowOrder(successEl, fromNetwork, order);
+      trackCowOrder(successEl, fromNetwork, order, swapFailed);
     } else if (step.protocol === "lifi") {
       const transfer = await invoke("lifi_swap_transaction", { password, fromCoin, fromNetwork, toCoin, toNetwork, amount, destination, profileIndex });
-      trackLifiTransfer(successEl, transfer);
+      trackLifiTransfer(successEl, transfer, swapFailed);
     } else if (step.protocol === "moonpay") {
       const sent = await invoke("moonpay_swap_transaction", { password, fromCoin, fromNetwork, toCoin, toNetwork, amount, destination, profileIndex });
       successEl.textContent = sent.deposit
@@ -8272,7 +8597,7 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
       successEl.classList.remove("hidden");
     } else if (step.protocol === "swapkit") {
       const sent = await invoke("swapkit_swap_transaction", { password, fromCoin, fromNetwork, toCoin, toNetwork, amount, destination, profileIndex });
-      trackSwapkitSwap(successEl, sent);
+      trackSwapkitSwap(successEl, sent, swapFailed);
     } else {
       const txResult = step.protocol === "jupiter"
         ? await invoke("jupiter_swap_transaction", { password, fromCoin, toCoin, amount, profileIndex })
@@ -8282,10 +8607,10 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
     }
 
     if (pair.via) {
-      savePendingRoute({ from: pair.from, via: pair.via, to: pair.to, profileIndex, address: routeAddress, before: routeBefore, startedAt: Date.now() });
-      const note = document.createElement("span");
-      note.textContent = ` ${t("swap.routeStep1Sent", { via: swapShortLabel(pair.via) })}`;
-      successEl.append(note);
+      route = { from: pair.from, via: pair.via, to: pair.to, profileIndex, address: routeAddress, before: routeBefore, startedAt: Date.now() };
+      savePendingRoute(route);
+      routeNote.textContent = ` ${t("swap.routeStep1Sent", { via: swapShortLabel(pair.via) })}`;
+      successEl.append(routeNote);
     } else if (pendingRoute && sameSwapAsset(pendingRoute.via, pair.from) && sameSwapAsset(pendingRoute.to, pair.to)) {
       // Second step of a two-step swap: done.
       savePendingRoute(null);
@@ -8293,11 +8618,19 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
     // A swap can affect the balance of SEVERAL cards (source AND destination if it is
     // also managed by this wallet, e.g. SOL<->USDC): all of them are refreshed rather
     // than just the one the swap was opened from.
+    showPaymentDone(swapPreviewModal, successEl);
     refreshAllBalances();
   } catch (e) {
-    showError(errorEl, String(e));
+    showPaymentError(swapPreviewModal, errorEl, String(e));
+    // As for a send.
+    const maybeSent = maybeSentId(String(e));
+    if (maybeSent) {
+      rememberRecentSend(fromCoin, fromNetwork, fromAddress, maybeSent, amount, true);
+      refreshAllBalances();
+    }
   } finally {
-    document.getElementById("swap-preview-password").value = "";
+    // Unless the window was opened again meanwhile: what is typed there is for another one.
+    if (errorEl.isConnected) document.getElementById("swap-preview-password").value = "";
   }
 }));
 
@@ -8312,6 +8645,12 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
 const PENDING_ROUTE_STORAGE_KEY = "pendingSwapRoute";
 const ROUTE_POLL_MS = 20000;
 const ROUTE_MAX_WAIT_MS = 3 * 60 * 60 * 1000;
+// Forgotten after a week without the funds: what comes in later may have nothing to do with it.
+const ROUTE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const routeIsOver = (route) => !route.received && Date.now() - route.startedAt > ROUTE_MAX_AGE_MS;
+// Late: a look made after that time still found nothing. An app that was closed, or a computer
+// that slept, has not looked yet.
+const routeIsLate = (route) => route.readAt - route.startedAt > ROUTE_MAX_WAIT_MS;
 
 const sameSwapAsset = (a, b) => Boolean(a && b) && a.coin === b.coin && a.network === b.network;
 
@@ -8339,27 +8678,30 @@ function savePendingRoute(route) {
 function renderRouteBanner() {
   const banner = document.getElementById("swap-route-banner");
   const route = pendingRoute;
-  const active = Boolean(route) && route.profileIndex === currentProfileIndex && route.address === addressForCoin(route.via.coin, route.via.network);
+  const active = Boolean(route) && !routeIsOver(route) && route.profileIndex === currentProfileIndex && route.address === addressForCoin(route.via.coin, route.via.network);
   banner.classList.toggle("hidden", !active);
   if (!active) return;
   const vars = { via: swapShortLabel(route.via), to: swapShortLabel(route.to), amount: route.received };
-  const late = !route.received && Date.now() - route.startedAt > ROUTE_MAX_WAIT_MS;
-  document.getElementById("swap-route-text").textContent = t(route.received ? "swap.routeReady" : late ? "swap.routeLate" : "swap.routeWaiting", vars);
+  document.getElementById("swap-route-text").textContent = t(route.received ? "swap.routeReady" : routeIsLate(route) ? "swap.routeLate" : "swap.routeWaiting", vars);
   document.getElementById("swap-route-continue").classList.toggle("hidden", !route.received);
 }
 
 function scheduleRoutePoll() {
   clearTimeout(routePollTimer);
-  if (!pendingRoute || pendingRoute.received || Date.now() - pendingRoute.startedAt > ROUTE_MAX_WAIT_MS) return;
+  if (!pendingRoute || pendingRoute.received || routeIsLate(pendingRoute)) return;
   routePollTimer = setTimeout(pollPendingRoute, ROUTE_POLL_MS);
 }
 
 async function pollPendingRoute() {
   const route = pendingRoute;
   if (!route || route.received) return;
+  if (routeIsOver(route)) return savePendingRoute(null);
+  // Locked, or of a wallet that is gone: this address is not looked at.
+  if (!profilesCache.some((p) => hasAddress(p, route.address))) return scheduleRoutePoll();
   try {
     const balance = await readAssetBalance(route.via.coin, route.via.network, route.address);
     if (pendingRoute !== route) return;
+    route.readAt = Date.now();
     const received = balanceIncrease(route.before, balance);
     if (received) {
       savePendingRoute({ ...route, received });
@@ -8387,7 +8729,29 @@ try {
 } catch {
   pendingRoute = null;
 }
+if (pendingRoute && routeIsOver(pendingRoute)) savePendingRoute(null);
 scheduleRoutePoll();
+
+// What becomes of a swap once it left. Its line is green: only good news stays so.
+const SWAP_BAD_NEWS = new Set([
+  "swap.cowOrderMaybe", "swap.cowOrderExpired", "swap.cowOrderCancelled", "swap.cowOrderUnknown",
+  "swap.lifiPartial", "swap.lifiRefunded", "swap.lifiFailed", "swap.lifiUnknown",
+  "swap.swapkit.refunded", "swap.swapkit.failed", "swap.swapkit.unknown",
+]);
+
+// Still followed: the lock keeps its line (see `closeWindows`).
+const SWAP_ON_ITS_WAY = new Set(["swap.cowOrderSent", "swap.cowOrderMaybe", "swap.lifiSent", "swap.swapkit.sent", "swap.swapkit.processing"]);
+
+function showSwapNews(text, key, vars) {
+  const words = t(key, vars);
+  if (text.parentElement && text.textContent !== words) markUnread(text.parentElement);
+  text.toggleAttribute("data-on-its-way", SWAP_ON_ITS_WAY.has(key));
+  text.textContent = words;
+  text.classList.toggle("bad-news", SWAP_BAD_NEWS.has(key));
+}
+
+// Each tracking below counts its own looks, not the hours: a computer that sleeps looks at nothing,
+// and what became of the swap is still to be told once it wakes up.
 
 // Tracking a CoW order after sending: its state is reread every 15 s until it is
 // executed, expires (30 min at most) or is cancelled; link to CoW Explorer.
@@ -8399,25 +8763,24 @@ const COW_ORDER_MAX_WAIT_MS = 35 * 60 * 1000;
 const LIFI_POLL_MS = 15000;
 const LIFI_MAX_WAIT_MS = 2 * 60 * 60 * 1000;
 
-function trackLifiTransfer(successEl, transfer) {
+function trackLifiTransfer(successEl, transfer, onFailed) {
   const text = document.createElement("span");
-  const setText = (key, vars) => {
-    text.textContent = t(key, vars);
-  };
+  const setText = (key, vars) => showSwapNews(text, key, vars);
   setText("swap.lifiSent", { minutes: Math.max(1, Math.ceil(transfer.duration_secs / 60)) });
   const link = document.createElement("button");
   link.type = "button";
   link.className = "link";
   link.textContent = t("swap.lifiView");
   link.addEventListener("click", () => {
-    invoke("open_external_link", { url: transfer.explorer_url }).catch((e) => alert(t("wallet.linkError", { err: e })));
+    invoke("open_external_link", { url: transfer.explorer_url }).catch((e) => showNotice(t("wallet.linkError", { err: e })));
   });
-  successEl.replaceChildren(text, " ", link);
+  const line = [text, " ", link];
+  successEl.replaceChildren(...line);
   successEl.classList.remove("hidden");
 
-  const started = Date.now();
   const pendingId = `lifi:${transfer.tx_hash}`;
-  addPendingSwap({ id: pendingId, kind: "lifi", protocol: "lifi", provider_name: "LI.FI", started, expected_secs: transfer.duration_secs ?? 0, status_args: { txHash: transfer.tx_hash, fromChain: transfer.from_chain, toChain: transfer.to_chain } });
+  addPendingSwap({ id: pendingId, kind: "lifi", protocol: "lifi", provider_name: "LI.FI", started: Date.now(), expected_secs: transfer.duration_secs ?? 0, status_args: { txHash: transfer.tx_hash, fromChain: transfer.from_chain, toChain: transfer.to_chain } });
+  let looks = 0;
   const poll = async () => {
     let status;
     try {
@@ -8433,11 +8796,12 @@ function trackLifiTransfer(successEl, transfer) {
     }[status] ?? (status?.startsWith("DONE") ? "swap.lifiDone" : null);
     if (final) {
       setText(final);
+      if (final !== "swap.lifiDone") onFailed(...line);
       removePendingSwap(pendingId);
       refreshAllBalances();
       return;
     }
-    if (Date.now() - started > LIFI_MAX_WAIT_MS) {
+    if (++looks * LIFI_POLL_MS > LIFI_MAX_WAIT_MS) {
       setText("swap.lifiUnknown");
       return;
     }
@@ -8451,17 +8815,15 @@ function trackLifiTransfer(successEl, transfer) {
 const SWAPKIT_POLL_MS = 20000;
 const SWAPKIT_MAX_WAIT_MS = 3 * 60 * 60 * 1000;
 
-function trackSwapkitSwap(successEl, sent) {
+function trackSwapkitSwap(successEl, sent, onFailed) {
   const text = document.createElement("span");
-  const show = (state) => {
-    text.textContent = t(`swap.swapkit.${state}`, { provider: sent.provider_name, tx: sent.tx_hash });
-  };
+  const show = (state) => showSwapNews(text, `swap.swapkit.${state}`, { provider: sent.provider_name, tx: sent.tx_hash });
   show("sent");
   successEl.replaceChildren(text);
   successEl.classList.remove("hidden");
-  const started = Date.now();
   const pendingId = `swapkit:${sent.deposit_address}`;
-  addPendingSwap({ id: pendingId, kind: "swapkit", protocol: "swapkit", provider_name: sent.provider_name, started, expected_secs: 0, status_args: { provider: sent.provider, channelId: sent.channel_id, depositAddress: sent.deposit_address } });
+  addPendingSwap({ id: pendingId, kind: "swapkit", protocol: "swapkit", provider_name: sent.provider_name, started: Date.now(), expected_secs: 0, status_args: { provider: sent.provider, channelId: sent.channel_id, depositAddress: sent.deposit_address } });
+  let looks = 0;
   const poll = async () => {
     let state = null;
     try {
@@ -8471,12 +8833,13 @@ function trackSwapkitSwap(successEl, sent) {
     }
     if (state === "completed" || state === "refunded" || state === "failed") {
       show(state);
+      if (state !== "completed") onFailed(text);
       removePendingSwap(pendingId);
       refreshAllBalances();
       return;
     }
     if (state === "processing") show("processing");
-    if (Date.now() - started > SWAPKIT_MAX_WAIT_MS) {
+    if (++looks * SWAPKIT_POLL_MS > SWAPKIT_MAX_WAIT_MS) {
       show("unknown");
       return;
     }
@@ -8485,26 +8848,26 @@ function trackSwapkitSwap(successEl, sent) {
   setTimeout(poll, SWAPKIT_POLL_MS);
 }
 
-function trackCowOrder(successEl, network, order) {
+function trackCowOrder(successEl, network, order, onFailed) {
   const text = document.createElement("span");
-  const setText = (key, vars) => {
-    text.textContent = t(key, vars);
-  };
-  setText("swap.cowOrderSent", { minutes: 30 });
-  successEl.replaceChildren(text);
+  const setText = (key, vars) => showSwapNews(text, key, vars);
+  setText(order.uncertain ? "swap.cowOrderMaybe" : "swap.cowOrderSent", { minutes: 30 });
+  const line = [text];
   if (order.explorer_url) {
     const link = document.createElement("button");
     link.type = "button";
     link.className = "link";
     link.textContent = t("swap.cowViewOrder");
     link.addEventListener("click", () => {
-      invoke("open_external_link", { url: order.explorer_url }).catch((e) => alert(t("wallet.linkError", { err: e })));
+      invoke("open_external_link", { url: order.explorer_url }).catch((e) => showNotice(t("wallet.linkError", { err: e })));
     });
-    successEl.append(" ", link);
+    line.push(" ", link);
   }
+  successEl.replaceChildren(...line);
   successEl.classList.remove("hidden");
 
-  const started = Date.now();
+  let looks = 0;
+  let expired = 0;
   const poll = async () => {
     let status;
     try {
@@ -8517,14 +8880,20 @@ function trackCowOrder(successEl, network, order) {
       refreshAllBalances();
       return;
     }
-    if (status === "expired" || status === "cancelled") {
+    // CoW's server calls expired an order executed in its last seconds, until it has recorded
+    // the trade (read in its source): believed at the third look.
+    if (status === "expired") expired += 1;
+    if (status === "cancelled" || expired === 3) {
       setText(status === "expired" ? "swap.cowOrderExpired" : "swap.cowOrderCancelled");
+      onFailed(...line);
       return;
     }
-    if (Date.now() - started > COW_ORDER_MAX_WAIT_MS) {
+    if (++looks * COW_ORDER_POLL_MS > COW_ORDER_MAX_WAIT_MS) {
       setText("swap.cowOrderUnknown");
       return;
     }
+    // CoW knows it, whatever became of its answer.
+    if (status) setText("swap.cowOrderSent", { minutes: 30 });
     setTimeout(poll, COW_ORDER_POLL_MS);
   };
   setTimeout(poll, COW_ORDER_POLL_MS);
@@ -8612,7 +8981,11 @@ function renderRecipientList() {
     const removeBtn = document.createElement("button");
     removeBtn.textContent = t("message.removeRecipient");
     removeBtn.addEventListener("click", async () => {
-      await invoke("remove_recipient", { label: r.label });
+      try {
+        await invoke("remove_recipient", { label: r.label });
+      } catch (e) {
+        showNotice(String(e));
+      }
       loadRecipients();
     });
 
@@ -8858,7 +9231,7 @@ function renderExternalWalletRow(wallet) {
       await invoke("set_external_wallet_group", { id: wallet.id, groupId });
       loadExternalWallets();
     } catch (e) {
-      alert(t("common.error", { err: e }));
+      showNotice(t("common.error", { err: e }));
     }
   });
 
@@ -8877,7 +9250,7 @@ function renderExternalWalletRow(wallet) {
       await invoke("remove_external_wallet", { id: wallet.id });
       loadExternalWallets();
     } catch (e) {
-      alert(t("common.error", { err: e }));
+      showNotice(t("common.error", { err: e }));
     }
   });
 
@@ -8919,7 +9292,7 @@ function renderExternalGroupBlock(group, wallets) {
         await invoke("delete_external_wallet_group", { id: group.id });
         loadExternalWallets();
       } catch (e) {
-        alert(t("common.error", { err: e }));
+        showNotice(t("common.error", { err: e }));
       }
     });
     header.appendChild(deleteBtn);
@@ -9201,7 +9574,7 @@ function renderAddressBookRow(entry) {
       await invoke("remove_address_book_entry", { id: entry.id });
       loadAddressBook();
     } catch (e) {
-      alert(t("common.error", { err: e }));
+      showNotice(t("common.error", { err: e }));
     }
   });
   actions.appendChild(copyBtn);
@@ -9540,9 +9913,10 @@ async function showWcRequest(request) {
 }
 
 const wcRequestApproveBtn = document.getElementById("wc-request-approve");
+const wcRequestRejectBtn = document.getElementById("wc-request-reject");
 wcRequestApproveBtn.addEventListener(
   "click",
-  withBusyButton(wcRequestApproveBtn, async () => {
+  withBusyButton(wcRequestApproveBtn, withoutExit(wcRequestRejectBtn, async () => {
     const request = wcCurrent;
     if (!request || request.kind !== "Request") return;
     const passwordEl = document.getElementById("wc-request-password");
@@ -9560,10 +9934,10 @@ wcRequestApproveBtn.addEventListener(
       // Wrong password, insufficient funds…: the request stays open.
       showError(errorEl, String(e));
     }
-  }),
+  })),
 );
 
-document.getElementById("wc-request-reject").addEventListener("click", async () => {
+wcRequestRejectBtn.addEventListener("click", async () => {
   const request = wcCurrent;
   if (request && request.kind === "Request") {
     try {
@@ -9641,7 +10015,7 @@ async function loadWcSessions() {
       try {
         await invoke("wc_disconnect", { topic: session.topic });
       } catch (e) {
-        console.error(e);
+        showNotice(t("common.error", { err: e }));
       }
       loadWcSessions();
     });
@@ -9732,9 +10106,9 @@ function renderLedgerAccounts() {
         showCopyToast(t("ledger.waitDevice"));
         try {
           await invoke("hardware_verify_address", { id: account.id });
-          alert(t("ledger.verified"));
+          showNotice(t("ledger.verified"));
         } catch (e) {
-          alert(t("common.error", { err: e }));
+          showNotice(t("common.error", { err: e }));
         }
       })
     );
@@ -9743,7 +10117,7 @@ function renderLedgerAccounts() {
       try {
         await invoke("hardware_remove", { id: account.id });
       } catch (e) {
-        alert(t("common.error", { err: e }));
+        showNotice(t("common.error", { err: e }));
       }
       loadLedgerAccounts();
     });
@@ -9824,7 +10198,7 @@ async function openLedgerSend(account) {
   feeSelect.innerHTML = "";
   const isBtc = ledgerCoin(account.network) === "btc";
   feeBlock.classList.toggle("hidden", !isBtc);
-  document.getElementById("ledger-send-modal").classList.remove("hidden");
+  openPaymentWindow(document.getElementById("ledger-send-modal"), "ledger-send-error", "ledger-send-status");
   if (!isBtc) return;
   const loading = document.createElement("option");
   loading.value = "";
@@ -9862,10 +10236,10 @@ ledgerSendConfirmBtn.addEventListener(
   withBusyButton(ledgerSendConfirmBtn, async () => {
     const account = ledgerSendAccount;
     if (!account) return;
+    const modal = document.getElementById("ledger-send-modal");
     const errorEl = document.getElementById("ledger-send-error");
     const statusEl = document.getElementById("ledger-send-status");
     hideError(errorEl);
-    statusEl.textContent = "";
     const to = document.getElementById("ledger-send-to").value;
     const amount = document.getElementById("ledger-send-amount").value;
     if (!to.trim() || !amount.trim()) {
@@ -9884,10 +10258,11 @@ ledgerSendConfirmBtn.addEventListener(
     try {
       const txid = await invoke("hardware_send", { id: account.id, to, amount, feeSat });
       statusEl.textContent = t("ledger.sent", { txid });
+      showPaymentDone(modal, statusEl);
       refreshLedgerBalances();
     } catch (e) {
       statusEl.textContent = "";
-      showError(errorEl, String(e));
+      showPaymentError(modal, errorEl, String(e));
     }
   })
 );
@@ -10288,8 +10663,13 @@ const FROST_FRAME_MS = 250;
 let frostQrTimer = null;
 let frostQrToken = 0;
 let frostFlow = null;
-// The last sync error of each network, shown under its account.
+// The last sync error of each account (`frostKey`), shown on its card.
 const frostSyncErrors = {};
+
+// A network has one account in use, and at times an old one to empty.
+function frostKey({ network, old }) {
+  return old ? `${network}-old` : network;
+}
 
 function frostEl(id) {
   return document.getElementById(id);
@@ -10312,6 +10692,7 @@ async function loadFrostAccounts() {
   const list = frostEl("frost-accounts");
   try {
     const accounts = await invoke("frost_accounts");
+    const has = (network) => accounts.some((a) => a.network === network && !a.old);
     if (accounts.length) {
       list.replaceChildren(...accounts.map(frostAccountRow));
     } else {
@@ -10320,7 +10701,6 @@ async function loadFrostAccounts() {
       empty.textContent = t("frost.none");
       list.replaceChildren(empty);
     }
-    const has = (network) => accounts.some((a) => a.network === network && !a.old);
     const busy = (network) => accounts.some((a) => a.network === network);
     // No FROST account is created or recovered on Mainnet any more
     // (zcash/pqzcash#49): those buttons exist for testnet only.
@@ -10343,38 +10723,74 @@ function frostUnit(network) {
   return network === "test" ? "TAZ" : "ZEC";
 }
 
-// The card of an old account a recovery is emptying: its balance and
-// address, the sweep to the new account, and its removal.
-function frostOldAccountRow(account) {
+// The line of a card that says how far the account is synced, or why it is not.
+function frostSyncLine(account) {
+  const line = document.createElement("p");
+  const error = !frostSyncing && frostSyncErrors[frostKey(account)];
+  line.className = error ? "error" : "muted";
+  line.textContent = error ? t("frost.syncFailed", { error }) : frostSyncedText(account);
+  return line;
+}
+
+// The button that removes an account.
+function frostRemoval(account) {
+  return account.old
+    ? frostRemoveButton(t("frost.removeOld"), "frost_remove_old", account)
+    : frostRemoveButton(t("frost.remove"), "frost_remove", account);
+}
+
+// The card of an account that cannot be read: the reason, and its removal.
+function frostUnreadableRow(account) {
   const row = document.createElement("div");
   row.className = "card frost-account";
   const title = document.createElement("h3");
-  title.textContent = t(account.network === "main" ? "frost.oldTitleMain" : "frost.oldTitleTest");
+  if (account.old) title.textContent = t(account.network === "main" ? "frost.oldTitleMain" : "frost.oldTitleTest");
+  else title.textContent = account.network === "main" ? t("frost.mainnet") : t("frost.testnet");
+  const reason = document.createElement("p");
+  reason.className = "error";
+  reason.textContent = t("frost.unreadable", { error: account.error });
+  row.append(title, reason, frostRemoval(account));
+  return row;
+}
+
+// The card of an old account a recovery is emptying: its balance and address, the
+// transfer of everything it holds, and its removal. On testnet it goes to the new
+// account; on Mainnet, where nothing is paid into a FROST account any more, to the
+// wallet's ordinary shielded account.
+function frostOldAccountRow(account) {
+  const main = account.network === "main";
+  const row = document.createElement("div");
+  row.className = "card frost-account";
+  const title = document.createElement("h3");
+  title.textContent = t(main ? "frost.oldTitleMain" : "frost.oldTitleTest");
   const hint = document.createElement("p");
   hint.className = "muted";
-  hint.textContent = t("frost.oldHint");
+  hint.textContent = t(main ? "frost.oldMainHint" : "frost.oldHint");
   const balance = document.createElement("p");
   balance.textContent = t("frost.balance", {
     spendable: frostZec(account.spendable),
     pending: frostZec(account.pending),
     unit: frostUnit(account.network),
   });
-  const sync = document.createElement("p");
-  sync.className = "muted";
-  sync.textContent = frostSyncedText(account);
+  const sync = frostSyncLine(account);
   const address = document.createElement("code");
   address.className = "frost-address";
   address.textContent = frostShortAddress(account.address);
   address.title = account.address;
   const actions = document.createElement("div");
   actions.className = "row-buttons";
-  actions.append(frostButton("primary", t("frost.sweep"), () => openFrostSweep(account.network)));
-  const remove = frostRemoveButton(t("frost.removeOld"), "frost_remove_old", account.network);
-  row.append(title, hint, balance, sync, address, actions, remove);
+  actions.append(
+    main
+      ? frostButton("primary", t("frost.moveOut"), () => openFrostMoveOut(account))
+      : frostButton("primary", t("frost.sweep"), () => openFrostSweep(account)),
+  );
+  row.append(title, hint, balance, sync, address, actions, frostRemoval(account));
   return row;
 }
 
+// The card of an account.
 function frostAccountRow(account) {
+  if (account.error) return frostUnreadableRow(account);
   if (account.old) return frostOldAccountRow(account);
   const row = document.createElement("div");
   row.className = "card frost-account";
@@ -10386,15 +10802,8 @@ function frostAccountRow(account) {
     pending: frostZec(account.pending),
     unit: frostUnit(account.network),
   });
-  const sync = document.createElement("p");
-  sync.className = "muted";
-  sync.textContent = frostSyncedText(account);
-  const syncError = frostSyncErrors[account.network];
-  if (syncError && !frostSyncing) {
-    sync.className = "error";
-    sync.textContent = t("frost.syncFailed", { error: syncError });
-  }
-  const remove = frostRemoveButton(t("frost.remove"), "frost_remove", account.network);
+  const sync = frostSyncLine(account);
+  const remove = frostRemoval(account);
   const actions = document.createElement("div");
   actions.className = "row-buttons";
   // Mainnet: FROST is retired (zcash/pqzcash#49). The card says so and offers
@@ -10405,7 +10814,7 @@ function frostAccountRow(account) {
   retired.textContent = t("frost.mainRetired");
   if (account.network === "main" && account.confirmed) {
     actions.append(
-      frostButton("primary", t("frost.moveOut"), () => openFrostMoveOut(account.network)),
+      frostButton("primary", t("frost.moveOut"), () => openFrostMoveOut(account)),
     );
     row.append(title, retired, balance, sync, actions, remove);
     return row;
@@ -10464,15 +10873,15 @@ function openFrostFinish(network) {
 // then be created.
 let frostRemoving = false;
 
-function frostRemoveButton(label, command, network) {
+function frostRemoveButton(label, command, account) {
   return frostButton("link", label, async () => {
     if (frostRemoving) return;
     frostRemoving = true;
     try {
       await syncFrostAccounts();
-      if (await invoke(command, { network })) delete frostSyncErrors[network];
+      if (await invoke(command, { network: account.network })) delete frostSyncErrors[frostKey(account)];
     } catch (e) {
-      alert(t("common.error", { err: e }));
+      showNotice(t("common.error", { err: e }));
     } finally {
       frostRemoving = false;
     }
@@ -10491,13 +10900,14 @@ async function syncFrostAccounts() {
   if (frostSyncing) return frostSyncing;
   frostSyncing = (async () => {
     const accounts = await loadFrostAccounts();
-    // One sync per network: it covers the account and an old one to sweep.
-    for (const network of new Set(accounts.map((a) => a.network))) {
+    // One after the other, whatever happens to each: an account that cannot be
+    // synced must not keep another one from being emptied.
+    for (const account of accounts) {
       try {
-        await invoke("frost_sync", { network });
-        delete frostSyncErrors[network];
+        await invoke("frost_sync", { network: account.network, old: account.old });
+        delete frostSyncErrors[frostKey(account)];
       } catch (e) {
-        frostSyncErrors[network] = String(e);
+        frostSyncErrors[frostKey(account)] = String(e);
       }
     }
     return accounts;
@@ -10518,17 +10928,17 @@ function frostSyncedText(account) {
     : t("frost.notSynced");
 }
 
-// Syncs before an account is emptied: what can be moved, whether the last
+// Syncs before `account` is emptied: what can be moved, whether the last
 // transfer is in a block, and how long the next one has to reach one, all come
 // from the last sync. A transfer could not be sent offline: that is said here,
 // before the co-signer is asked to sign. False if the window was closed
 // meanwhile.
-async function frostSyncFirst(network) {
+async function frostSyncFirst(account) {
   const flow = frostFlow;
   syncFrostAccounts();
   await frostWaitForSync();
   if (frostFlow !== flow) return false;
-  const error = frostSyncErrors[network];
+  const error = frostSyncErrors[frostKey(account)];
   if (error) throw t("frost.syncFailed", { error });
   return true;
 }
@@ -10810,11 +11220,12 @@ async function openFrostSend(network) {
 
 // The recovery's sweep: every spendable note of the old account to the new
 // one, confirmed in a native window by the backend, then signed as a send.
-async function openFrostSweep(network) {
+async function openFrostSweep(account) {
+  const { network } = account;
   frostOpen(t("frost.sweepTitle"));
-  frostFlow = { kind: "sweep", network };
+  frostFlow = { kind: "sweep", network, old: true };
   try {
-    if (!(await frostSyncFirst(network))) return;
+    if (!(await frostSyncFirst(account))) return;
     const summary = await invoke("frost_sweep_prepare", { network });
     frostSigning(t("frost.sweepStep2", { ...summary, unit: frostUnit(network) }), summary.remaining);
   } catch (e) {
@@ -10825,14 +11236,15 @@ async function openFrostSweep(network) {
 // A Mainnet account moved out: every coin, less the fee, to the current
 // profile's shielded ZEC account. The backend checks that the address is this
 // wallet's, then asks for the native confirmation and the cancellation delay.
-async function openFrostMoveOut(network) {
+async function openFrostMoveOut(account) {
+  const { network, old } = account;
   frostOpen(t("frost.moveOutTitle"));
-  frostFlow = { kind: "moveOut", network };
+  frostFlow = { kind: "moveOut", network, old };
   try {
     const to = addressForCoin("zecs");
     if (!to) throw t("frost.moveOutNoAddress");
-    if (!(await frostSyncFirst(network))) return;
-    const summary = await invoke("frost_move_out_prepare", { network, to });
+    if (!(await frostSyncFirst(account))) return;
+    const summary = await invoke("frost_move_out_prepare", { network, old, to });
     frostSigning(t("frost.moveOutStep2", { ...summary, unit: frostUnit(network) }), summary.remaining);
   } catch (e) {
     frostFail(e);
@@ -10846,12 +11258,12 @@ async function openFrostMoveOut(network) {
 // closed.
 function frostSayRemaining(when, remaining) {
   if (!remaining || !frostFlow) return;
-  const { kind, network } = frostFlow;
+  const { kind, network, old } = frostFlow;
   const line = frostEl("frost-left");
   line.textContent = t(`frost.${when}${remaining.notes === 1 ? "One" : "Many"}`, {
     ...remaining,
     unit: frostUnit(network),
-    account: t(kind === "sweep" ? "frost.leftInOld" : "frost.leftIn"),
+    account: t(old ? "frost.leftInOld" : "frost.leftIn"),
     button: t(kind === "sweep" ? "frost.sweep" : "frost.moveOut"),
   });
   line.classList.remove("hidden");
@@ -10875,7 +11287,7 @@ function frostSigning(step2, remaining) {
       };
       showRequest();
       const flow = frostFlow;
-      flow.onScanned = async (reply) => {
+      flow.onScanned = withoutExit(frostEl("frost-close"), async (reply) => {
         stopFrostQr();
         frostShow([]);
         frostStep(t("frost.sendProving"));
@@ -10888,8 +11300,6 @@ function frostSigning(step2, remaining) {
           showRequest();
           throw e;
         }
-        // The window was closed meanwhile: the card shows what is left.
-        if (frostFlow !== flow) return loadFrostAccounts();
         // The answer was used: this request is over, sent or not.
         flow.onScanned = null;
         frostStep("");
@@ -10908,7 +11318,7 @@ function frostSigning(step2, remaining) {
         frostShow(["frost-next"]);
         frostSayRemaining("left", remaining);
         frostNext(t("frost.done"), frostClose);
-      };
+      });
     });
   }
 }

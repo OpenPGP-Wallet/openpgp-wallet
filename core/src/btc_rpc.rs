@@ -368,6 +368,7 @@ impl EsploraClient {
                 Ok(resp) if resp.status().is_success() => return Ok(txid),
                 Ok(resp)
                     if resp.status() == StatusCode::TOO_MANY_REQUESTS
+                        || resp.status() == StatusCode::REQUEST_TIMEOUT
                         || resp.status().is_server_error() =>
                 {
                     uncertain |= crate::wallet_flow::server_error_may_have_sent(resp.status());
@@ -376,6 +377,11 @@ impl EsploraClient {
                     let body = resp.text_limited().unwrap_or_default();
                     if body.contains("already") {
                         return Ok(txid);
+                    }
+                    // A server asked before this one may have relayed it: its refusal proves
+                    // nothing.
+                    if uncertain {
+                        break;
                     }
                     return Err(anyhow!("échec de diffusion de la transaction : {body}"));
                 }
@@ -423,6 +429,13 @@ pub(crate) mod tests {
         status: &'static str,
         body: &'static str,
     ) -> (&'static str, Arc<AtomicUsize>) {
+        local_answers(vec![(status, body)])
+    }
+
+    /// [`local_server`] with an answer for each request in turn; the last one is repeated.
+    pub(crate) fn local_answers(
+        answers: Vec<(&'static str, &'static str)>,
+    ) -> (&'static str, Arc<AtomicUsize>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url: &'static str =
             Box::leak(format!("http://{}", listener.local_addr().unwrap()).into_boxed_str());
@@ -439,7 +452,8 @@ pub(crate) mod tests {
                         Ok(n) => request.extend_from_slice(&buf[..n]),
                     }
                 }
-                counter.fetch_add(1, Ordering::SeqCst);
+                let asked = counter.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = answers[asked.min(answers.len() - 1)];
                 let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
@@ -500,6 +514,34 @@ pub(crate) mod tests {
         assert_eq!(client.broadcast(&raw).unwrap(), REAL_SEGWIT_TXID);
     }
 
+    /// The first server breaks off after receiving the transaction, the second one refuses
+    /// it (its own fee floor, or outputs that the first one saw spent): maybe sent. A
+    /// server that did not take the request changes nothing: a refusal is a refusal.
+    #[test]
+    fn a_refusal_after_a_silent_server_is_uncertain() {
+        let raw = hex::decode(REAL_SEGWIT_TX).unwrap();
+        let send = |first: &'static str| {
+            let (first, _) = local_server(first, "");
+            let (refusing, _) = local_server("400 Bad Request", "min relay fee not met");
+            let client = EsploraClient::with_mirrors(vec![first, refusing]);
+            client.broadcast(&raw).unwrap_err().to_string()
+        };
+        for unclear in [
+            "502 Bad Gateway",
+            "503 Service Unavailable",
+            "408 Request Timeout",
+        ] {
+            let error = send(unclear);
+            assert_eq!(
+                error,
+                crate::wallet_flow::maybe_sent(REAL_SEGWIT_TXID).to_string(),
+                "{unclear}"
+            );
+        }
+        let error = send("429 Too Many Requests");
+        assert!(error.contains("min relay fee not met"), "{error}");
+    }
+
     /// A real segwit transaction (block from 2026-10-05): txid recomputed here.
     const REAL_SEGWIT_TX: &str = "02000000000101ad487afc8681dc27cf310967360e2d08cda3c36ac3ee1f5b6b6750b700fcf43a0100000000fdffffff022412f1050000000016001445e8767745422b4292d96eee4ce6fcb2a3dc81b80095ba0a00000000160014574583706299b84078391eed9e0efb20806c9bbe024730440220473bbb58550feedbbd591af5b4f73239be4df78a7fbe040d790087c11adb9d69022044b091f732aafdc612f528a7688d07e439ee1238ba729aca432f930e65fb4cdf0121039054a6a7a07ed2a76c055103d56dc987917b40d53cf7059cf8797145f6d50bc255cd0e00";
     const REAL_SEGWIT_TXID: &str =
@@ -545,24 +587,26 @@ pub(crate) mod tests {
             .address_history_after(address, Some(&history.last().unwrap().txid))
             .unwrap();
         assert!(older.iter().all(|tx| tx.confirmed));
-        // UTXOs of an ordinary address (first recipient of a transaction in the latest
-        // block): mempool.space refuses the list beyond 500 UTXOs (400 "Too many unspent
-        // transaction outputs"), which is the case for `address`.
-        let tip = reqwest::blocking::get(format!("{}/blocks/tip/hash", MAINNET_MIRRORS[1]))
-            .unwrap()
-            .text_limited()
-            .unwrap();
-        let block: serde_json::Value =
-            reqwest::blocking::get(format!("{}/block/{tip}/txs", MAINNET_MIRRORS[1]))
-                .unwrap()
-                .json_limited()
-                .unwrap();
-        let ordinary = block[1]["vout"][0]["scriptpubkey_address"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let utxos = client.utxos(&ordinary).unwrap();
-        assert!(client.utxos(address).is_err(), "plus de 500 UTXO : refusé");
+        // The whole list: its sum is the confirmed balance.
+        let listed = |address: &str| -> Result<usize> {
+            let utxos = client.utxos(address)?;
+            let sum: i128 = utxos.iter().map(|utxo| i128::from(utxo.value_sat)).sum();
+            assert_eq!(sum, client.address_stats(address).unwrap().confirmed_sat);
+            Ok(utxos.len())
+        };
+        let few = listed("1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2").unwrap();
+        // Beyond 500 UTXOs mempool.space gives the list at times and refuses it at others (400
+        // "Too many unspent transaction outputs"): both were seen on 2026-12-27.
+        let many = match listed(address) {
+            Ok(count) => {
+                assert!(count > 500, "{count} UTXO");
+                count.to_string()
+            }
+            Err(refused) => {
+                assert_eq!(refused.to_string(), BITCOIN_REQUEST_REFUSED);
+                "liste refusée".to_string()
+            }
+        };
         let fees = client.fee_estimates().unwrap();
         assert!(fees.iter().all(|(_, rate)| *rate >= 1.0));
         let txid: [u8; 32] = hex::decode(&history.last().unwrap().txid)
@@ -573,11 +617,10 @@ pub(crate) mod tests {
         let testnet = EsploraClient::with_mirrors(vec![TESTNET_MIRRORS[1]]);
         assert!(testnet.fee_estimates().is_ok());
         println!(
-            "{} tx, {} dans la 1re page, {} plus anciennes, {} UTXO, frais {:?}",
+            "{} tx, {} dans la 1re page, {} plus anciennes, UTXO : {few} puis {many}, frais {:?}",
             stats.tx_count,
             history.len(),
             older.len(),
-            utxos.len(),
             &fees[..3.min(fees.len())]
         );
     }

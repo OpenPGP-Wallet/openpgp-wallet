@@ -16,7 +16,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-const FILE: &str = "wallet_created.json";
+/// The file of the date. Erased with the wallet (restore, reset) and by a full rescan.
+pub const FILE: &str = "wallet_created.json";
 const MARGIN_SECS: u64 = 3 * 24 * 3600;
 
 #[derive(Serialize, Deserialize)]
@@ -38,11 +39,6 @@ pub fn record_created(data_dir: &Path) -> Result<()> {
         serde_json::to_vec(&Created { unix: now() })?,
     )
     .context("date de création du portefeuille : enregistrement impossible")
-}
-
-/// Date forgotten (restore, reset, full rescan).
-pub fn forget(data_dir: &Path) {
-    let _ = std::fs::remove_file(data_dir.join(FILE));
 }
 
 fn created_unix(data_dir: &Path) -> Option<u64> {
@@ -144,7 +140,7 @@ mod tests {
             start_height(&dir, 3_900_000, fixed_spacing(3_900_000, 120), 3_776_000),
             3_900_000 - 3 * 720
         );
-        forget(&dir);
+        std::fs::remove_file(dir.join(FILE)).unwrap();
         assert_eq!(
             start_height(&dir, 3_900_000, fixed_spacing(3_900_000, 120), 3_776_000),
             3_776_000

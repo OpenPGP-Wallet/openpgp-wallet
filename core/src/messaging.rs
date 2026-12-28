@@ -4,6 +4,7 @@
 //! public key (not necessarily an identity tied to the wallet), one way, without
 //! ever touching the master entropy or the derivation private keys.
 
+use crate::durable;
 use anyhow::{Context, Result};
 use openpgp::armor;
 use openpgp::cert::Cert;
@@ -23,20 +24,14 @@ pub struct Recipient {
     pub pubkey_armored: String,
 }
 
-fn load_recipients(data_dir: &Path) -> Result<Vec<Recipient>> {
-    let path = data_dir.join(RECIPIENTS_FILE);
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let content = std::fs::read_to_string(&path).context("lecture du carnet de destinataires")?;
-    serde_json::from_str(&content).context("carnet de destinataires corrompu")
+/// The book, to change it (see `durable::json_to_change`).
+fn load_to_change(data_dir: &Path) -> Result<Vec<Recipient>> {
+    durable::json_to_change(&data_dir.join(RECIPIENTS_FILE))
 }
 
 fn save_recipients(data_dir: &Path, recipients: &[Recipient]) -> Result<()> {
-    let path = data_dir.join(RECIPIENTS_FILE);
-    let content = serde_json::to_string_pretty(recipients)
-        .context("sérialisation du carnet de destinataires")?;
-    std::fs::write(path, content).context("écriture du carnet de destinataires")
+    durable::write_json(&data_dir.join(RECIPIENTS_FILE), recipients)
+        .context("écriture du carnet de destinataires")
 }
 
 /// Checks that the given text really is a usable PGP public key before adding it to
@@ -44,7 +39,7 @@ fn save_recipients(data_dir: &Path, recipients: &[Recipient]) -> Result<()> {
 pub fn add_recipient(data_dir: &Path, label: &str, pubkey_armored: &str) -> Result<()> {
     Cert::from_bytes(pubkey_armored.as_bytes()).context("clé publique PGP invalide")?;
 
-    let mut recipients = load_recipients(data_dir)?;
+    let mut recipients = load_to_change(data_dir)?;
     recipients.retain(|r| r.label != label);
     recipients.push(Recipient {
         label: label.to_string(),
@@ -53,8 +48,8 @@ pub fn add_recipient(data_dir: &Path, label: &str, pubkey_armored: &str) -> Resu
     save_recipients(data_dir, &recipients)
 }
 
-pub fn list_recipients(data_dir: &Path) -> Result<Vec<Recipient>> {
-    load_recipients(data_dir)
+pub fn list_recipients(data_dir: &Path) -> Vec<Recipient> {
+    durable::json(&data_dir.join(RECIPIENTS_FILE))
 }
 
 /// `Some((old_fingerprint, new_fingerprint))` if `label` already matches a saved
@@ -65,13 +60,14 @@ pub fn list_recipients(data_dir: &Path) -> Result<Vec<Recipient>> {
 /// key (social engineering, or a book tampered with locally and then "repaired"
 /// through the UI) would swap the trusted key with no sign of it, which is exactly
 /// what the fingerprint shown in the book is meant to catch. `None` for a new
-/// contact, or when the key is strictly identical.
+/// contact, or when the key is strictly identical; an error, never `None`, while the
+/// book cannot be read.
 pub fn recipient_key_change(
     data_dir: &Path,
     label: &str,
     new_pubkey_armored: &str,
 ) -> Result<Option<(String, String)>> {
-    let recipients = load_recipients(data_dir)?;
+    let recipients = load_to_change(data_dir)?;
     let Some(existing) = recipients.iter().find(|r| r.label == label) else {
         return Ok(None);
     };
@@ -88,7 +84,7 @@ pub fn recipient_key_change(
 }
 
 pub fn remove_recipient(data_dir: &Path, label: &str) -> Result<()> {
-    let mut recipients = load_recipients(data_dir)?;
+    let mut recipients = load_to_change(data_dir)?;
     recipients.retain(|r| r.label != label);
     save_recipients(data_dir, &recipients)
 }
@@ -307,6 +303,29 @@ mod tests {
         let (old_fp, new_fp) = change.unwrap();
         assert_ne!(old_fp, new_fp);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A book cut short by a power cut is kept aside, and the next key can be added.
+    #[test]
+    fn a_damaged_book_is_kept_aside_and_started_again() {
+        let dir =
+            std::env::temp_dir().join(format!("pgp_wallet_book_damaged_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = test_pubkey_armored("Alice <alice@example.invalid>");
+        add_recipient(&dir, "Alice", &key).unwrap();
+        let path = dir.join(RECIPIENTS_FILE);
+        let cut = std::fs::read(&path).unwrap()[..60].to_vec();
+        std::fs::write(&path, &cut).unwrap();
+        assert!(list_recipients(&dir).is_empty());
+
+        assert!(recipient_key_change(&dir, "Alice", &key).unwrap().is_none());
+        add_recipient(&dir, "Alice", &key).unwrap();
+        assert_eq!(list_recipients(&dir).len(), 1);
+        assert_eq!(std::fs::read(dir.join("recipients.damaged")).unwrap(), cut);
+        remove_recipient(&dir, "Alice").unwrap();
+        assert!(list_recipients(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

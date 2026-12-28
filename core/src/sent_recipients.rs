@@ -16,6 +16,7 @@
 //! dialog and the password. No secret here, only public addresses (same sensitivity
 //! as the address book).
 
+use crate::durable;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -48,10 +49,7 @@ fn path(data_dir: &Path) -> std::path::PathBuf {
 /// Missing or unreadable file = empty log: every address is then flagged as new,
 /// never the other way round.
 fn load(data_dir: &Path) -> Journal {
-    std::fs::read_to_string(path(data_dir))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    durable::json(&path(data_dir))
 }
 
 /// Comparison form: EVM hex and Bitcoin bech32 are case-insensitive (same address),
@@ -89,25 +87,21 @@ pub fn has_sent_to(data_dir: &Path, network: &str, address: &str) -> bool {
 }
 
 /// Call this after a SUCCESSFUL broadcast only. No effect if the address is already
-/// known.
+/// known. An error if the log cannot be read for now: the address is flagged as new once
+/// more, and the others stay known.
 pub fn record_sent(data_dir: &Path, network: &str, address: &str) -> Result<()> {
     let _serialize = JOURNAL_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
     let entry = Entry {
         network: network.to_string(),
         address: normalize(address),
     };
-    let mut journal = load(data_dir);
+    let path = path(data_dir);
+    let mut journal: Journal = durable::json_to_change(&path)?;
     if journal.entries.contains(&entry) {
         return Ok(());
     }
     journal.entries.push(entry);
-    let content = serde_json::to_string_pretty(&journal)
-        .context("sérialisation du journal des destinataires")?;
-    // Temporary file, then rename: a power cut during the write does not leave a
-    // truncated log.
-    let tmp = path(data_dir).with_extension("json.tmp");
-    std::fs::write(&tmp, content).context("écriture du journal des destinataires")?;
-    std::fs::rename(&tmp, path(data_dir)).context("écriture du journal des destinataires")
+    durable::write_json(&path, &journal).context("écriture du journal des destinataires")
 }
 
 #[cfg(test)]
@@ -173,15 +167,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// And it is kept aside at the next payment, not written over.
     #[test]
     fn a_corrupted_journal_treats_every_address_as_new() {
         let dir = temp_dir("corrupted");
-        std::fs::write(path(&dir), "{ pas du json").unwrap();
-        assert!(!has_sent_to(
-            &dir,
-            "btc_mainnet",
-            "bc1qp0jus87dalh7xku22tx3uhyhlf8cjuc0vvkhjz"
-        ));
+        let damaged = "{ pas du json";
+        std::fs::write(path(&dir), damaged).unwrap();
+        let address = "bc1qp0jus87dalh7xku22tx3uhyhlf8cjuc0vvkhjz";
+        assert!(!has_sent_to(&dir, "btc_mainnet", address));
+        record_sent(&dir, "btc_mainnet", address).unwrap();
+        assert!(has_sent_to(&dir, "btc_mainnet", address));
+        let kept = std::fs::read_to_string(dir.join("sent_recipients.damaged")).unwrap();
+        assert_eq!(kept, damaged);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

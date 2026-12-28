@@ -40,6 +40,9 @@ pub struct FrostState {
     picked: Mutex<Option<zeroize::Zeroizing<Vec<u8>>>>,
     prepared: Mutex<Option<PreparedSend>>,
     pending: Mutex<Option<PendingSignature>>,
+    /// The accounts whose last sync went through, since the app was opened: what
+    /// the others hold may be out of date.
+    synced: Mutex<Vec<(Net, Slot)>>,
     scan_cancel: Arc<AtomicBool>,
 }
 
@@ -100,7 +103,7 @@ fn payload(text: &str) -> Result<Vec<u8>, String> {
 
 /// What the card shows. The group's viewing key stays in the backend: the page
 /// does not need it, and it would reveal the account's whole history.
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct FrostAccountDto {
     network: String,
     address: String,
@@ -116,6 +119,9 @@ pub struct FrostAccountDto {
     /// An old account a recovery sweeps to the current one (frost-zec spec
     /// § 7.2): its card offers the sweep and its removal, nothing else.
     old: bool,
+    /// Why the account cannot be read, if it cannot: its card says it and only
+    /// offers its removal.
+    error: Option<String>,
 }
 
 /// The unit amounts are shown in: testnet coins are not ZEC.
@@ -129,58 +135,63 @@ fn unit(net: Net) -> &'static str {
 /// The FROST accounts that exist, with their balances (local database only).
 #[tauri::command]
 pub async fn frost_accounts(app: tauri::AppHandle) -> Result<Vec<FrostAccountDto>, String> {
-    run_blocking(move || {
-        let dir = data_dir(&app)?;
-        let mut accounts = Vec::new();
-        for (network, net) in [("main", Net::Main), ("test", Net::Test)] {
-            if let Some(account) = zcash_frost::account(&dir, net).t_err()? {
-                let balance = zcash_frost::balance(&dir, net).t_err()?;
-                accounts.push(FrostAccountDto {
-                    network: network.to_string(),
-                    // No address before the co-signer acknowledged: funds sent
-                    // to an account it may not hold would be stuck.
-                    address: if account.confirmed {
-                        account.address
-                    } else {
-                        String::new()
-                    },
-                    birthday: account.birthday,
-                    spendable: balance.spendable,
-                    pending: balance.pending,
-                    scanned_height: balance.scanned_height,
-                    chain_height: balance.chain_height,
-                    confirmed: account.confirmed,
-                    old: false,
-                });
-            }
-            if let Some(account) = zcash_frost::old_account(&dir, net).t_err()? {
-                let balance = zcash_frost::balance_old(&dir, net).t_err()?;
-                accounts.push(FrostAccountDto {
-                    network: network.to_string(),
-                    address: account.address,
-                    birthday: account.birthday,
-                    spendable: balance.spendable,
-                    pending: balance.pending,
-                    scanned_height: balance.scanned_height,
-                    chain_height: balance.chain_height,
-                    confirmed: true,
-                    old: true,
-                });
-            }
-        }
-        Ok(accounts)
-    })
-    .await
+    run_blocking(move || Ok(accounts_in(&data_dir(&app)?))).await
 }
 
+/// One entry per account file. An account that cannot be read has its entry too,
+/// with the reason: it must neither hide the others, which may hold funds to move,
+/// nor stay in the wallet for good.
+fn accounts_in(dir: &Path) -> Vec<FrostAccountDto> {
+    let mut accounts = Vec::new();
+    for (network, net) in [("main", Net::Main), ("test", Net::Test)] {
+        for slot in [Slot::Current, Slot::Old] {
+            if !zcash_frost::has_account(dir, net, slot) {
+                continue;
+            }
+            let read = zcash_frost::account_slot(dir, net, slot)
+                .and_then(|account| Ok((account, zcash_frost::balance_slot(dir, net, slot)?)))
+                .t_err();
+            let mut dto = FrostAccountDto {
+                network: network.to_string(),
+                old: slot == Slot::Old,
+                ..Default::default()
+            };
+            match read {
+                Ok((Some(account), balance)) => {
+                    dto.confirmed = account.confirmed;
+                    // No address before the co-signer acknowledged: funds sent to an
+                    // account it may not hold would be stuck.
+                    if account.confirmed {
+                        dto.address = account.address;
+                    }
+                    dto.birthday = account.birthday;
+                    dto.spendable = balance.spendable;
+                    dto.pending = balance.pending;
+                    dto.scanned_height = balance.scanned_height;
+                    dto.chain_height = balance.chain_height;
+                }
+                // Removed in the meantime.
+                Ok((None, _)) => continue,
+                Err(e) => dto.error = Some(e),
+            }
+            accounts.push(dto);
+        }
+    }
+    accounts
+}
+
+/// Syncs one account, the current one or an `old` one. The outcome is kept for the
+/// removal window (`removal_confirmed`).
 #[tauri::command]
-pub async fn frost_sync(network: String, app: tauri::AppHandle) -> Result<(), String> {
+pub async fn frost_sync(network: String, old: bool, app: tauri::AppHandle) -> Result<(), String> {
     let net = net(&network)?;
+    let slot = if old { Slot::Old } else { Slot::Current };
     run_blocking(move || {
-        let dir = data_dir(&app)?;
-        zcash_frost::sync(&dir, net).t_err()?;
-        // The old account of a recovery, scanned until it is swept.
-        zcash_frost::sync_old(&dir, net).t_err()
+        let state = app.state::<FrostState>();
+        locked(&state.synced).retain(|account| *account != (net, slot));
+        zcash_frost::sync_slot(&data_dir(&app)?, net, slot).t_err()?;
+        locked(&state.synced).push((net, slot));
+        Ok(())
     })
     .await
 }
@@ -266,14 +277,13 @@ pub async fn frost_remove(network: String, app: tauri::AppHandle) -> Result<bool
     let net = net(&network)?;
     run_blocking(move || {
         let dir = data_dir(&app)?;
-        if zcash_frost::account(&dir, net).t_err()?.is_none() {
+        if !zcash_frost::has_account(&dir, net, Slot::Current) {
             return Err(lang(
                 "Aucun compte FROST sur ce réseau.",
                 "No FROST account on this network.",
             )
             .to_string());
         }
-        zcash_frost::check_removal(&dir, net).t_err()?;
         if !removal_confirmed(&app, &dir, net, Slot::Current) {
             return Ok(false);
         }
@@ -288,30 +298,42 @@ pub async fn frost_remove(network: String, app: tauri::AppHandle) -> Result<bool
 /// Asks, in a native window the web page cannot draw or click, whether to take
 /// the account in `slot` out of the wallet, from what its last sync read (the
 /// page syncs just before). A broken account must stay removable: an unreadable
-/// balance is said as such and blocks nothing.
+/// balance, or a sync that failed, is said as such and blocks nothing.
 fn removal_confirmed(app: &tauri::AppHandle, dir: &Path, net: Net, slot: Slot) -> bool {
-    let (title, balance) = match slot {
-        Slot::Current => (
-            ("Retirer le compte FROST", "Remove the FROST account"),
-            zcash_frost::balance(dir, net),
-        ),
-        Slot::Old => (
-            ("Retirer l'ancien compte", "Remove the old account"),
-            zcash_frost::balance_old(dir, net),
-        ),
+    let title = match slot {
+        Slot::Current => ("Retirer le compte FROST", "Remove the FROST account"),
+        Slot::Old => ("Retirer l'ancien compte", "Remove the old account"),
     };
-    let held = balance
-        .ok()
-        .map(|balance| balance.spendable.saturating_add(balance.pending));
-    let waiting = zcash_frost::transfer_waiting(dir, net, slot).unwrap_or(false);
+    let leaving = Leaving {
+        net,
+        slot,
+        held: zcash_frost::balance_slot(dir, net, slot)
+            .ok()
+            .map(|balance| balance.spendable.saturating_add(balance.pending)),
+        synced: locked(&app.state::<FrostState>().synced).contains(&(net, slot)),
+        waiting: zcash_frost::transfer_waiting(dir, net, slot).unwrap_or(false),
+    };
     let english = crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
-    shielded_dialog(app, title, removal_text(net, slot, held, waiting, english))
+    shielded_dialog(app, title, removal_text(leaving, english))
 }
 
-/// The question of the removal window: what the account still holds (`held`, if
-/// its balance could be read), and whether its last transfer still waits for a
-/// block, since its funds come back to the account if it expires.
-fn removal_text(net: Net, slot: Slot, held: Option<u64>, waiting: bool, english: bool) -> String {
+/// What the removal window knows of an account.
+#[derive(Clone, Copy)]
+struct Leaving {
+    net: Net,
+    slot: Slot,
+    /// What it holds, if its balance could be read.
+    held: Option<u64>,
+    /// Whether the last sync went through. Otherwise it may hold more.
+    synced: bool,
+    /// Whether its last transfer still waits for a block: its funds come back to the
+    /// account if it expires.
+    waiting: bool,
+}
+
+/// The question of the removal window.
+fn removal_text(leaving: Leaving, english: bool) -> String {
+    let Leaving { net, slot, .. } = leaving;
     let say = |fr: &'static str, en: &'static str| if english { en } else { fr };
     let network_name = match net {
         Net::Main => "Mainnet",
@@ -326,7 +348,7 @@ fn removal_text(net: Net, slot: Slot, held: Option<u64>, waiting: bool, english:
     } else {
         format!("Retirer {account} ({network_name}) de ce portefeuille ?")
     };
-    match held {
+    match leaving.held {
         Some(0) => {}
         Some(zats) => {
             let amount = openpgp_wallet_core::zcash::format_zec(zats);
@@ -340,13 +362,13 @@ fn removal_text(net: Net, slot: Slot, held: Option<u64>, waiting: bool, english:
             // nothing to move.
             if zats > 2 * openpgp_wallet_core::zcash::MARGINAL_FEE {
                 text += match (slot, net) {
-                    (Slot::Old, _) => say(
-                        " Transférez-les d'abord vers le nouveau compte.",
-                        " Move them to the new account first.",
-                    ),
-                    (Slot::Current, Net::Main) => say(
+                    (_, Net::Main) => say(
                         " Transférez-les d'abord vers votre compte ZEC : laissés sur un compte FROST, ils risquent d'être gelés par le protocole post-quantique intérimaire de Zcash.",
                         " Move them to your ZEC account first: left in a FROST account, they may be frozen by Zcash's interim post-quantum protocol.",
+                    ),
+                    (Slot::Old, Net::Test) => say(
+                        " Transférez-les d'abord vers le nouveau compte.",
+                        " Move them to the new account first.",
                     ),
                     (Slot::Current, Net::Test) => "",
                 };
@@ -359,7 +381,13 @@ fn removal_text(net: Net, slot: Slot, held: Option<u64>, waiting: bool, english:
             );
         }
     }
-    if waiting {
+    if leaving.held.is_some() && !leaving.synced {
+        text += say(
+            "\n\nLe réseau n'a pas pu être consulté à l'instant : ce compte contient peut-être des fonds qui ne sont pas comptés ici.",
+            "\n\nThe network could not be read just now: this account may hold funds that are not counted here.",
+        );
+    }
+    if leaving.waiting {
         text += say(
             "\n\nSon dernier transfert n'est pas encore confirmé : attendez quelques minutes avant de retirer ce compte. S'il n'est jamais confirmé, les fonds reviendront sur ce compte au bout d'une heure environ.",
             "\n\nIts last transfer is not confirmed yet: wait a few minutes before you remove this account. If it is never confirmed, the funds come back to this account after about an hour.",
@@ -450,7 +478,7 @@ pub async fn frost_recover_start(
     run_blocking(move || {
         let state = app.state::<FrostState>();
         let dir = data_dir(&app)?;
-        if zcash_frost::old_account(&dir, net).t_err()?.is_some() {
+        if zcash_frost::has_account(&dir, net, Slot::Old) {
             return Err(translate_error(zcash_frost::OLD_EXISTS));
         }
         let input = {
@@ -485,6 +513,7 @@ pub async fn frost_sweep_prepare(
     let net = net(&network)?;
     run_blocking(move || {
         let prepared = zcash_frost::sweep_prepare(&data_dir(&app)?, net).t_err()?;
+        zcash_frost::check_network_version(&prepared).t_err()?;
         let (amount, fee) = (
             openpgp_wallet_core::zcash::format_zec(prepared.summary.amount),
             openpgp_wallet_core::zcash::format_zec(prepared.summary.fee),
@@ -531,16 +560,17 @@ pub async fn frost_sweep_prepare(
     .await
 }
 
-/// Moves a FROST account out: every spendable note, less the fee, to `to`,
-/// which must be one of this wallet's own shielded addresses (the page passes
-/// the current profile's), in several transfers when one signature cannot cover
-/// them all. Confirmed in a native window, then the cancellation delay; the
+/// Moves a FROST account out (the one in use, or a recovery's `old` one): every
+/// spendable note, less the fee, to `to`, which must be one of this wallet's own
+/// shielded addresses (the page passes the current profile's), in several
+/// transfers when one signature cannot cover them all. Confirmed in a native window, then the cancellation delay; the
 /// signing goes on as for any send (`frost_send_request`, `frost_send_finish`).
 /// The one thing a Mainnet account still offers, since no FROST account is
 /// created there any more (zcash/pqzcash#49).
 #[tauri::command]
 pub async fn frost_move_out_prepare(
     network: String,
+    old: bool,
     to: String,
     app: tauri::AppHandle,
 ) -> Result<SummaryDto, String> {
@@ -548,7 +578,9 @@ pub async fn frost_move_out_prepare(
     run_blocking(move || {
         // Only to this wallet: a compromised page cannot pick the destination.
         crate::shielded_profile(&app, to.trim())?;
-        let prepared = zcash_frost::move_out_prepare(&data_dir(&app)?, net, &to).t_err()?;
+        let slot = if old { Slot::Old } else { Slot::Current };
+        let prepared = zcash_frost::move_out_prepare(&data_dir(&app)?, net, slot, &to).t_err()?;
+        zcash_frost::check_network_version(&prepared).t_err()?;
         let (amount, fee) = (
             openpgp_wallet_core::zcash::format_zec(prepared.summary.amount),
             openpgp_wallet_core::zcash::format_zec(prepared.summary.fee),
@@ -561,12 +593,22 @@ pub async fn frost_move_out_prepare(
         };
         let english = crate::UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
         let remaining = prepared.remaining.map(RemainingDto::from);
-        let frost = ("le compte FROST", "the FROST account");
-        let stays = what_stays(remaining.as_ref(), unit, frost, english);
+        let (from, left_in) = match slot {
+            Slot::Current => (
+                ("du compte FROST", "your FROST account"),
+                ("le compte FROST", "the FROST account"),
+            ),
+            Slot::Old => (
+                ("de l'ancien compte FROST", "the old FROST account"),
+                ("l'ancien compte", "the old account"),
+            ),
+        };
+        let from = lang(from.0, from.1);
+        let stays = what_stays(remaining.as_ref(), unit, left_in, english);
         let message = if english {
-            format!("Move everything from your FROST account to your ZEC account ({network_name})\n\nTo your shielded ZEC account: {recipient}\nAmount: {amount} {unit}\nNetwork fee: {fee} {unit}{stays}\n\nYour co-signer will check and approve it too.\nThis is irreversible once signed.\n\nConfirm this transfer?")
+            format!("Move everything from {from} to your ZEC account ({network_name})\n\nTo your shielded ZEC account: {recipient}\nAmount: {amount} {unit}\nNetwork fee: {fee} {unit}{stays}\n\nYour co-signer will check and approve it too.\nThis is irreversible once signed.\n\nConfirm this transfer?")
         } else {
-            format!("Tout transférer du compte FROST vers votre compte ZEC ({network_name})\n\nVers votre compte ZEC protégé : {recipient}\nMontant : {amount} {unit}\nFrais réseau : {fee} {unit}{stays}\n\nVotre co-signataire le vérifiera et l'approuvera aussi.\nC'est irréversible une fois signé.\n\nConfirmer ce transfert ?")
+            format!("Tout transférer {from} vers votre compte ZEC ({network_name})\n\nVers votre compte ZEC protégé : {recipient}\nMontant : {amount} {unit}\nFrais réseau : {fee} {unit}{stays}\n\nVotre co-signataire le vérifiera et l'approuvera aussi.\nC'est irréversible une fois signé.\n\nConfirmer ce transfert ?")
         };
         if !shielded_dialog(
             &app,
@@ -874,6 +916,7 @@ pub async fn frost_send_prepare(
             .map_err(|_| lang("montant hors limites", "amount out of range").to_string())?;
         let prepared =
             zcash_frost::send_prepare(&data_dir(&app)?, net, &to, units, memo.as_deref()).t_err()?;
+        zcash_frost::check_network_version(&prepared).t_err()?;
         let (amount, fee) = (
             openpgp_wallet_core::zcash::format_zec(prepared.summary.amount),
             openpgp_wallet_core::zcash::format_zec(prepared.summary.fee),
@@ -1052,9 +1095,29 @@ mod tests {
         let new_account = |text: &str| {
             text.contains("You can then create") || text.contains("Vous pourrez ensuite créer")
         };
+        let not_checked = |text: &str| {
+            text.contains("The network could not be read")
+                || text.contains("Le réseau n'a pas pu être consulté")
+        };
+        let current = Leaving {
+            net: Net::Main,
+            slot: Slot::Current,
+            held: Some(0),
+            synced: true,
+            waiting: false,
+        };
         for english in [true, false] {
-            let says =
-                |net, held, waiting| removal_text(net, Slot::Current, held, waiting, english);
+            let says = |net, held, waiting| {
+                removal_text(
+                    Leaving {
+                        net,
+                        held,
+                        waiting,
+                        ..current
+                    },
+                    english,
+                )
+            };
 
             let funded = says(Net::Main, Some(30_000), false);
             assert!(funded.contains("0.00030000 ZEC"), "{funded}");
@@ -1070,6 +1133,13 @@ mod tests {
 
             let empty = says(Net::Main, Some(0), false);
             assert!(!wait(&empty) && !move_first(&empty), "{empty}");
+            assert!(!not_checked(&empty), "{empty}");
+            // Offline, "empty" is only what the last sync read.
+            let offline = Leaving {
+                synced: false,
+                ..current
+            };
+            assert!(not_checked(&removal_text(offline, english)));
             assert!(empty.contains(zcash_frost::REMOVED_DIR), "{empty}");
 
             let test = says(Net::Test, Some(30_000), true);
@@ -1085,23 +1155,71 @@ mod tests {
                 "n'a pas pu être lu"
             }));
 
-            // The old account of a recovery, on either network: the same, but
-            // its funds go to the new account, and no other account is offered.
+            // The old account of a recovery: on Mainnet its funds go to the ZEC
+            // account like any other's, on testnet to the new account. No other
+            // account is offered.
             for net in [Net::Main, Net::Test] {
-                let says = |held, waiting| removal_text(net, Slot::Old, held, waiting, english);
+                let old = Leaving {
+                    net,
+                    slot: Slot::Old,
+                    ..current
+                };
+                let says = |held, waiting| {
+                    removal_text(
+                        Leaving {
+                            held,
+                            waiting,
+                            ..old
+                        },
+                        english,
+                    )
+                };
                 let to_the_new_one = |text: &str| {
                     text.contains("Move them to the new account first")
                         || text.contains("Transférez-les d'abord vers le nouveau compte")
                 };
                 let funded = says(Some(2_001), false);
-                assert!(to_the_new_one(&funded) && !wait(&funded), "{funded}");
-                assert!(!move_first(&funded) && !new_account(&funded), "{funded}");
-                assert!(!to_the_new_one(&says(Some(2_000), false)));
+                assert_eq!(move_first(&funded), net == Net::Main, "{funded}");
+                assert_eq!(to_the_new_one(&funded), net == Net::Test, "{funded}");
+                assert!(!wait(&funded) && !new_account(&funded), "{funded}");
+                let dust = says(Some(2_000), false);
+                assert!(!move_first(&dust) && !to_the_new_one(&dust), "{dust}");
                 let sent = says(Some(0), true);
-                assert!(wait(&sent) && !to_the_new_one(&sent), "{sent}");
+                assert!(wait(&sent) && !move_first(&sent), "{sent}");
+                assert!(!to_the_new_one(&sent), "{sent}");
                 assert!(!wait(&says(Some(0), false)));
             }
         }
+    }
+
+    /// An account that cannot be read is listed with the reason, and does not hide
+    /// the others.
+    #[test]
+    fn an_unreadable_account_does_not_hide_the_others() {
+        let dir = std::env::temp_dir().join(format!("frost-cards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(accounts_in(&dir).is_empty());
+        // A damaged file, then an account whose database is gone.
+        std::fs::write(dir.join("zcash_frost_main.json"), b"{").unwrap();
+        std::fs::write(
+            dir.join("zcash_frost_test_old.json"),
+            br#"{"network":"test","ufvk":"uviewtest1-x","address":"utest1-x","birthday":1}"#,
+        )
+        .unwrap();
+        let accounts = accounts_in(&dir);
+        assert_eq!(accounts.len(), 2);
+        for (account, network, old) in [(&accounts[0], "main", false), (&accounts[1], "test", true)]
+        {
+            assert_eq!((account.network.as_str(), account.old), (network, old));
+            assert!(account.error.is_some());
+            assert!(account.address.is_empty() && !account.confirmed);
+        }
+        // Both can be taken out.
+        zcash_frost::remove(&dir, Net::Main).unwrap();
+        zcash_frost::remove_old(&dir, Net::Test).unwrap();
+        assert!(accounts_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What the page reads once the reply was used (main.js, `frostSigning`).

@@ -783,8 +783,8 @@
         <div class="card wide message-panel">
           <h1 data-i18n="message.title">Chiffrer un message</h1>
           <p class="muted" data-i18n="message.subtitle">
-            L'usage d'origine de PGP, avant qu'on le détourne ici pour protéger une seed :
-            chiffrer un message pour que seul le destinataire puisse le lire.
+            Chiffrez un message pour que seul son destinataire puisse le lire — l'usage
+            d'origine de PGP, la technologie qui chiffre aussi votre kit de sauvegarde.
           </p>
 
           <!-- Recipients at full width at the top (useful to both columns
@@ -1536,7 +1536,7 @@
       <div class="modal">
         <div class="modal-header-row">
           <h2 data-i18n="swap.title">Échanger</h2>
-          <button type="button" id="swap-close-x" class="modal-close-btn" data-i18n-title="common.close" title="Fermer" aria-label="Fermer">×</button>
+          <button type="button" id="swap-close-x" class="modal-close-btn" data-i18n-title="common.close" data-i18n-aria-label="common.close" title="Fermer" aria-label="Fermer">×</button>
         </div>
         <p class="muted" data-i18n="swap.subtitle">
           L'échange est réalisé par un service externe. Les frais de chaque fournisseur sont indiqués dans
@@ -1626,7 +1626,7 @@
       <div class="modal">
         <div class="modal-header-row">
           <h2 data-i18n="swap.previewTitle">Vérifiez avant d'échanger</h2>
-          <button type="button" id="swap-preview-close-x" class="modal-close-btn" data-i18n-title="common.close" title="Fermer" aria-label="Fermer">×</button>
+          <button type="button" id="swap-preview-close-x" class="modal-close-btn" data-i18n-title="common.close" data-i18n-aria-label="common.close" title="Fermer" aria-label="Fermer">×</button>
         </div>
         <p class="muted" data-i18n="send.previewSubtitle">
           Une confirmation de Windows s'ouvrira juste après — c'est elle qui valide réellement l'envoi.
@@ -1720,7 +1720,7 @@
       <div class="modal">
         <div class="modal-header-row">
           <h2 data-i18n="assets.title">Mes cryptos</h2>
-          <button type="button" id="assets-close-x" class="modal-close-btn" data-i18n-title="common.close" title="Fermer" aria-label="Fermer">×</button>
+          <button type="button" id="assets-close-x" class="modal-close-btn" data-i18n-title="common.close" data-i18n-aria-label="common.close" title="Fermer" aria-label="Fermer">×</button>
         </div>
         <p class="muted" data-i18n="assets.hint">Cochez les cryptos à afficher. Une crypto sur laquelle des fonds arrivent s'affiche d'elle-même.</p>
         <input id="assets-search" class="assets-search" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Rechercher une crypto…" data-i18n-placeholder="assets.search" aria-label="Rechercher une crypto" data-i18n-aria-label="assets.search" />
@@ -1992,7 +1992,7 @@
         <div class="custom-select dropdown">
           <select id="ledger-add-device">
             <option value="ledger">Ledger</option>
-            <option value="trezor">Trezor (modèle T, Safe 3, Safe 5)</option>
+            <option value="trezor">Trezor (Model T, Safe 3, Safe 5)</option>
           </select>
           <button type="button" class="custom-select-trigger">
             <span class="custom-select-label"></span>
@@ -2107,6 +2107,17 @@
         </p>
         <div id="regenerate-backup-list" class="backup-list"></div>
         <button id="regenerate-backup-close" class="primary" data-i18n="regenBackup.resultClose">J'ai sauvegardé mes 3 nouvelles parts</button>
+      </div>
+    </div>
+
+    <!-- A message or a question of the page (showNotice in main.js) -->
+    <div id="notice-modal" class="modal-overlay hidden" role="alertdialog" aria-modal="true" aria-describedby="notice-text">
+      <div class="modal">
+        <p id="notice-text" class="notice-text"></p>
+        <div class="row-buttons">
+          <button id="notice-accept" type="button" class="primary hidden"></button>
+          <button id="notice-close" type="button" class="secondary"></button>
+        </div>
       </div>
     </div>
 

@@ -4,6 +4,7 @@
 //! new backup kit are the only secret returned to the frontend (see
 //! `BackupShareDto`).
 
+mod english;
 mod frost;
 
 use openpgp_wallet_core::{
@@ -11,7 +12,7 @@ use openpgp_wallet_core::{
     price_history, price_rpc, sent_recipients, wallet_flow,
 };
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -100,10 +101,6 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
         "nothing more to move, but the last transfer from this FROST account is not confirmed yet: try again in a few minutes, and do not remove this account before that. If it is never confirmed, the funds come back to this account after about an hour",
     ),
     (
-        openpgp_wallet_core::zcash_frost::OLD_ACCOUNT_FIRST,
-        "an old FROST account is still in this wallet, which can only empty it into this one: empty the old account and remove it first. If that is not possible, the co-signer and member 3 can empty it too: “frost-zec qr sign-local” (see frost-zec's README)",
-    ),
-    (
         "phrase de passe incorrecte, ou fichier de sauvegarde abîmé",
         "wrong passphrase, or a damaged backup file",
     ),
@@ -166,8 +163,21 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("base du compte FROST illisible", "FROST account database unreadable"),
     ("base du compte FROST : nettoyage impossible", "FROST account database: cannot clean it up"),
     ("nom de fichier", "file name"),
+    // Jupiter (core/src/jupiter_rpc.rs)
+    ("requête de devis Jupiter impossible", "could not ask Jupiter for a quote"),
+    ("requête de swap Jupiter impossible", "could not ask Jupiter for the swap"),
+    ("réponse de devis Jupiter illisible", "unreadable Jupiter quote"),
+    ("réponse de swap Jupiter illisible", "unreadable Jupiter swap"),
+    ("réponse de devis Jupiter incomplète", "incomplete Jupiter quote"),
+    ("réponse de swap Jupiter incomplète", "incomplete Jupiter swap"),
     ("démarrage du client Zcash impossible", "cannot start the Zcash client"),
     ("aucun serveur Zcash configuré", "no Zcash server configured"),
+    (
+        openpgp_wallet_core::zcash::STILL_WAITING,
+        "an earlier payment that still waits for its block already uses this ZEC: this new one is refused. Wait until the earlier one is confirmed, then start again",
+    ),
+    ("hauteur hors limites", "height out of range"),
+    ("branche de consensus illisible", "unreadable consensus branch"),
     ("serveur Zcash injoignable", "Zcash server unreachable"),
     ("état de la chaîne Zcash invalide", "invalid Zcash chain state"),
     ("hauteur d'activation d'Ironwood inconnue", "unknown activation height of Ironwood"),
@@ -287,11 +297,18 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
         "the public Solana node is limiting requests: try again in a moment",
     ),
     // core/src/api.rs
-    ("sérialisation des profils", "profile serialization"),
     ("écriture des profils", "writing profiles"),
     ("lecture de la clé publique de l'appareil", "reading the device's public key"),
     ("le message déchiffré n'est pas du texte UTF-8 valide", "the decrypted message is not valid UTF-8 text"),
     ("coffre local introuvable", "local vault not found"),
+    (
+        api::RESTORED_BUT_INCOMPLETE,
+        "the wallet is restored and opens with the new password, but one of its files could not be updated: start the restore again",
+    ),
+    (
+        api::WINDOWS_HELLO_NOT_READY,
+        "Windows Hello is not ready for this wallet: open it with your password. If this message comes back, turn Windows Hello on again in the settings.",
+    ),
     ("gas_price * gas_limit dépasse la capacité représentable", "gas_price * gas_limit exceeds the representable range"),
     ("montant + frais de gas dépasse la capacité représentable", "amount + gas fee exceeds the representable range"),
     ("montant + frais dépasse la capacité représentable", "amount + fee exceeds the representable range"),
@@ -591,6 +608,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("réponse de MoonPay Trade illisible", "unreadable MoonPay Trade response"),
     ("la transaction MoonPay Trade ne garantit pas le minimum affiché — refus de signer", "the MoonPay Trade transaction does not guarantee the displayed minimum — refusing to sign"),
     ("le devis MoonPay Trade a expiré pendant la confirmation — rien n'a été envoyé, relancez l'échange", "the MoonPay Trade quote expired during the confirmation — nothing was sent, start the swap again"),
+    ("le devis SwapKit a expiré pendant la confirmation — rien n'a été envoyé, relancez l'échange", "the SwapKit quote expired during the confirmation — nothing was sent, start the swap again"),
     ("crypto non échangeable via MoonPay Trade", "crypto not swappable via MoonPay Trade"),
     ("échange MoonPay Trade par le routeur : même réseau seulement", "MoonPay Trade swap through the router: same network only"),
     ("transaction MoonPay Trade incohérente — échange refusé", "inconsistent MoonPay Trade transaction — swap refused"),
@@ -723,6 +741,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("proposition de connexion introuvable ou expirée", "connection proposal not found or expired"),
     ("demande introuvable ou expirée", "request not found or expired"),
     ("la demande a changé depuis son affichage — refusée", "the request changed since it was displayed — refused"),
+    (WC_SENT_TOO_LATE, "the transaction was sent, but the site's request has expired — check the history before starting again from the site"),
     ("connexion introuvable", "connection not found"),
     ("WalletConnect indisponible (démarrage impossible)", "WalletConnect unavailable (failed to start)"),
     (
@@ -746,9 +765,6 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     // core/src/messaging.rs
     ("clé publique PGP invalide", "invalid PGP public key"),
     ("au moins un destinataire est requis", "at least one recipient is required"),
-    ("lecture du carnet de destinataires", "reading the recipient book"),
-    ("carnet de destinataires corrompu", "recipient book corrupted"),
-    ("sérialisation du carnet de destinataires", "recipient book serialization"),
     ("écriture du carnet de destinataires", "writing the recipient book"),
     ("initialisation de l'armure PGP", "PGP armor initialization"),
     ("initialisation du chiffreur PGP", "PGP encryptor initialization"),
@@ -781,7 +797,6 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("symbole : 1 à 10 lettres ou chiffres (ex. ETH)", "symbol: 1 to 10 letters or digits (e.g. ETH)"),
     ("identifiant de chaîne invalide", "invalid chain ID"),
     ("enregistrement des réseaux ajoutés", "could not save the added networks"),
-    ("20 réseaux ajoutés au plus", "20 added networks at most"),
     ("historique indisponible : aucun explorateur indiqué pour ce réseau ajouté", "history unavailable: no explorer given for this added network"),
     (
         "adresse Bitcoin mal formée (version SegWit, encodage ou longueur incohérents)",
@@ -834,6 +849,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("Protection annulée (confirmation refusée).", "Shielding cancelled (confirmation declined)."),
     ("fonds protégés pas encore prêts (synchronisation en cours)", "shielded funds not ready yet (sync in progress)"),
     ("adresse Zcash Sapling seule (zs…) pas prise en charge — demandez une adresse u1… ou t1…", "Sapling-only Zcash address (zs…) not supported — ask for a u1… or t1… address"),
+    ("une adresse tex1… ne prend que des ZEC transparents : payez-la depuis la carte Zcash (au besoin, envoyez-y d'abord ces fonds, à votre adresse t1…)", "a tex1… address only takes transparent ZEC: pay it from the Zcash card (if needed, first send these funds there, to your own t1… address)"),
     ("adresse Zcash protégée invalide (u1… attendue)", "invalid shielded Zcash address (u1… expected)"),
     ("adresse Zcash protégée inconnue de ce portefeuille", "shielded Zcash address unknown to this wallet"),
     ("compte Zcash protégé introuvable", "shielded Zcash account not found"),
@@ -842,6 +858,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     // Monero (core/src/monero.rs)
     ("envoi vers votre propre adresse Monero", "transfer to your own Monero address"),
     ("Monero : synchronisation en cours, réessayez dans un instant", "Monero: sync in progress, try again in a moment"),
+    ("Monero : ce solde compte peut-être des fonds déjà dépensés — verrouillez le portefeuille, puis déverrouillez-le pour finir l'analyse", "Monero: this balance may include funds already spent — lock the wallet, then unlock it to finish the scan"),
     ("Monero : synchronisation pas encore faite, réessayez dans un instant", "Monero: not synced yet, try again in a moment"),
     ("Monero : synchronisation pas encore lancée", "Monero: sync not started yet"),
     ("adresse Monero d'un réseau de test (stagenet/testnet) : refusée", "Monero address from a test network (stagenet/testnet): refused"),
@@ -853,6 +870,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("adresse de nœud invalide : hôte manquant", "invalid node address: missing host"),
     ("nœud distant : https:// obligatoire (http:// seulement pour un nœud local)", "remote node: https:// required (http:// only for a local node)"),
     ("enregistrement du nœud Monero impossible", "could not save the Monero node"),
+    ("adresse de votre nœud Monero illisible — choisissez-le de nouveau dans les réglages", "the address of your Monero node cannot be read — choose it again in Settings"),
     ("réanalyse Zcash protégée : demande impossible", "shielded Zcash rescan: request failed"),
     ("suppression du nœud Monero impossible", "could not remove the Monero node"),
     ("état Monero illisible", "unreadable Monero state"),
@@ -1013,6 +1031,10 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ),
     ("suppression de l'ancien coffre impossible", "could not remove the old vault"),
     (
+        "écriture du certificat de l'appareil impossible",
+        "could not write the device certificate",
+    ),
+    (
         "écriture du secret de l'appareil impossible (coffre OS indisponible)",
         "could not write the device secret (OS credential store unavailable)",
     ),
@@ -1026,10 +1048,8 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("trop de décimales (6 maximum pour l'USDC)", "too many decimals (6 maximum for USDC)"),
     ("montant USDC trop grand (dépassement arithmétique)", "USDC amount too large (arithmetic overflow)"),
     // core/src/external_wallets.rs
-    ("sérialisation des wallets externes", "external wallet serialization"),
     ("écriture des wallets externes", "writing external wallets"),
     // core/src/address_book.rs
-    ("sérialisation du carnet d'adresses", "address book serialization"),
     ("écriture du carnet d'adresses", "writing the address book"),
     // core/src/hardware.rs, core/src/ledger/, core/src/trezor/
     ("compte matériel introuvable", "hardware wallet account not found"),
@@ -1114,6 +1134,7 @@ const LEDGER_PREFIX_TRANSLATIONS: &[(&str, &str)] = &[
         "transaction refused by the Ledger Bitcoin app: inconsistent data",
     ),
     ("le Ledger n'est pas sur le bon réseau : ouvrez l'application", "the Ledger is not on the right network: open the app"),
+    ("Ledger : longueur de commande incorrecte", "Ledger: wrong command length"),
     ("Ledger : mémoire insuffisante pour cette opération", "Ledger: not enough memory for this operation"),
     ("Ledger : paramètre de commande refusé (version d'application trop ancienne ?)", "Ledger: command parameter refused (app version too old?)"),
     ("le Ledger a renvoyé l'erreur", "the Ledger returned error"),
@@ -1121,51 +1142,6 @@ const LEDGER_PREFIX_TRANSLATIONS: &[(&str, &str)] = &[
     ("le Trezor a renvoyé une erreur : ", "the Trezor returned an error: "),
     ("lecture USB depuis le Trezor impossible : ", "USB read from the Trezor failed: "),
 ];
-
-/// Refusal to add a network (core/src/custom_networks.rs) that carries a value.
-fn translate_custom_network_error(msg: &str) -> Option<String> {
-    let chain = |s: &str| {
-        s.replace("identifiant de chaîne", "chain ID")
-            .replace(" au lieu de ", " instead of ")
-    };
-    let url_reason = |reason: &str| match reason {
-        "https://… attendu" => Some("https://… expected"),
-        "hôte manquant" => Some("missing host"),
-        "identifiants dans l'adresse refusés" => Some("credentials in the address refused"),
-        "« # » refusé" => Some("« # » refused"),
-        "« ? » refusé" => Some("« ? » refused"),
-        "https:// obligatoire (http:// seulement pour un nœud local)" => {
-            Some("https:// required (http:// only for a local node)")
-        }
-        _ => None,
-    };
-    if let Some(reason) = msg.strip_prefix("adresse du RPC : ") {
-        return url_reason(reason).map(|en| format!("RPC address: {en}"));
-    }
-    if let Some(reason) = msg.strip_prefix("adresse de l'explorateur : ") {
-        return url_reason(reason).map(|en| format!("explorer address: {en}"));
-    }
-    if let Some(rest) = msg.strip_prefix("ce réseau est déjà dans l'app (") {
-        return Some(format!(
-            "this network is already in the app ({}",
-            chain(rest)
-        ));
-    }
-    if let Some(rest) = msg.strip_prefix("réseau déjà ajouté (") {
-        return Some(format!("network already added ({}", chain(rest)));
-    }
-    if let Some(rest) = msg.strip_prefix("réseau ajouté introuvable (") {
-        return Some(format!("added network not found ({}", chain(rest)));
-    }
-    if let Some(rest) = msg.strip_prefix("ce RPC répond pour un autre réseau (") {
-        return Some(format!(
-            "this RPC answers for another network ({}",
-            chain(rest)
-        ));
-    }
-    msg.strip_prefix("RPC injoignable ou invalide : ")
-        .map(|rest| format!("RPC unreachable or invalid: {rest}"))
-}
 
 /// Messages with an interpolated value (index, RPC method, amount...): an exact match
 /// cannot work, so they are rebuilt by splitting around the fixed part of the message.
@@ -1214,6 +1190,10 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             "état de la chaîne Zcash illisible : ",
             "unreadable Zcash chain state: ",
         ),
+        (
+            "version du réseau Zcash illisible : ",
+            "unreadable Zcash network version: ",
+        ),
         ("paiement invalide (", "invalid payment ("),
         (
             "demande de paiement invalide (",
@@ -1257,38 +1237,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             .replacen(" : ", ": ", 1);
         return Some(format!("Zcash server{rest}"));
     }
-    // The device secret or private key that cannot be reached (never a wrong password).
-    for (fr, en) in [
-        (
-            "secret de l'appareil introuvable (ni coffre OS, ni fichier)",
-            "device secret not found (neither in the OS credential store nor in a file)",
-        ),
-        (
-            "clé privée de l'appareil introuvable (ni coffre OS, ni fichier)",
-            "device private key not found (neither in the OS credential store nor in a file)",
-        ),
-    ] {
-        if let Some(detail) = msg.strip_prefix(fr) {
-            let detail = detail.replacen(" (coffre OS : ", " (OS credential store: ", 1);
-            return Some(format!("{en}{detail}"));
-        }
-    }
-    // A biometric file that cannot be read or removed.
-    for file in [
-        "device_vault_biometric.bin",
-        "device_vault_biometric.asc",
-        "device_biometric_sealed_secret.bin",
-        "device_biometric_key_meta.json",
-        "device_biometric_pubkey.asc",
-        "device_biometric_privkey.asc",
-    ] {
-        if msg == format!("lecture de {file}") {
-            return Some(format!("reading {file}"));
-        }
-        if msg == format!("suppression de {file} impossible") {
-            return Some(format!("could not remove {file}"));
-        }
-    }
     if let Some(amount) = msg
         .strip_prefix("ADA insuffisants : il faut au moins ")
         .and_then(|r| r.strip_suffix(" ADA (dépôt et frais du réseau compris)"))
@@ -1305,14 +1253,7 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             "amount too small for the Bitcoin network: at least {amount} BTC to this address"
         ));
     }
-    if let Some(en) = translate_custom_network_error(msg) {
-        return Some(en);
-    }
-    use openpgp_wallet_core::wallet_flow::{MAYBE_SENT_PREFIX, MAYBE_SENT_SUFFIX};
-    if let Some(id) = msg
-        .strip_prefix(MAYBE_SENT_PREFIX)
-        .and_then(|rest| rest.strip_suffix(MAYBE_SENT_SUFFIX))
-    {
+    if let Some(id) = wallet_flow::maybe_sent_id(msg) {
         return Some(format!("connection lost while sending: transaction {id} may have gone through — check the history before sending again"));
     }
     if let Some(n) = msg
@@ -1357,16 +1298,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
     {
         return Some(format!("{en}{rest}"));
     }
-    for device in ["Ledger", "Trezor"] {
-        if let Some(label) = msg
-            .strip_prefix(&format!("ce {device} ne correspond pas au compte « "))
-            .and_then(|rest| {
-                rest.strip_suffix(" » (autre appareil ou autre phrase de récupération)")
-            })
-        {
-            return Some(format!("this {device} does not match the account \"{label}\" (another device or another recovery phrase)"));
-        }
-    }
     if let Some(label) = msg
         .strip_prefix("le compte « ")
         .and_then(|rest| rest.strip_suffix(" » n'est pas sur ce réseau"))
@@ -1408,42 +1339,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             ));
         }
     }
-    if let Some(rest) = msg.strip_prefix("ZEC insuffisants : ") {
-        return Some(format!("insufficient ZEC: {rest}"));
-    }
-    // "NEAR Intents ne confirme pas votre adresse d'arrivée — échange refusé" (NEAR
-    // Intents does not confirm your destination address: swap refused)
-    for provider in ["NEAR Intents", "Chainflip"] {
-        if let Some(what) = msg
-            .strip_prefix(&format!("{provider} ne confirme pas "))
-            .and_then(|rest| rest.strip_suffix(" — échange refusé"))
-        {
-            let what = match what {
-                "un dépôt en attente" => "a pending deposit",
-                "l'adresse de dépôt" => "the deposit address",
-                "les cryptos de l'échange" => "the cryptos of the swap",
-                "le montant" => "the amount",
-                "le type de dépôt" => "the deposit type",
-                "votre adresse d'arrivée" => "your destination address",
-                "votre adresse de remboursement" => "your refund address",
-                "le minimum de réception" => "the minimum received",
-                "le minimum de réception annoncé" => "the announced minimum received",
-                "l'échéance" | "l'échéance du canal" => "the deadline",
-                "une échéance assez lointaine" => "a deadline far enough away",
-                "des commissions raisonnables" => "reasonable fees",
-                "ces cryptos" => "these cryptos",
-                "un canal en attente de dépôt" => "a channel waiting for a deposit",
-                "le canal" => "the channel",
-                "le prix minimum" => "the minimum price",
-                "un canal encore ouvert" => "an open channel",
-                other => other,
-            };
-            return Some(format!("{provider} does not confirm {what} — swap refused"));
-        }
-    }
-    if let Some(rest) = msg.strip_prefix("SwapKit a refusé la demande : ") {
-        return Some(format!("SwapKit refused the request: {rest}"));
-    }
     if let Some(rest) = msg.strip_prefix("aucune route SwapKit pour cet échange") {
         return Some(format!("no SwapKit route for this swap{rest}"));
     }
@@ -1480,15 +1375,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             rest.replace(" disponibles, ", " available, ")
                 .replace(" de frais requis", " in fees required")
         ));
-    }
-    if let Some(rest) = msg.strip_prefix("transaction Tron refusée : ") {
-        return Some(format!("Tron transaction refused: {rest}"));
-    }
-    if let Some(rest) = msg.strip_prefix("nœud Tron : réponse ") {
-        return Some(format!("Tron node: response {rest}"));
-    }
-    if let Some(rest) = msg.strip_prefix("nœud Tron : ") {
-        return Some(format!("Tron node: {rest}"));
     }
     if let Some(rest) = msg
         .strip_prefix("paramètre Tron ")
@@ -1532,15 +1418,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             "abnormally high XRP network fee ({rest} XRP) — try again later"
         ));
     }
-    if let Some(rest) = msg.strip_prefix("transaction XRP refusée : ") {
-        return Some(format!(
-            "XRP transaction refused: {}",
-            rest.replace(
-                " — frais du réseau prélevés (identifiant ",
-                " — network fee charged (ID "
-            )
-        ));
-    }
     if let Some(rest) = msg.strip_prefix("nœud XRP : réponse ") {
         return Some(format!("XRP node: response {rest}"));
     }
@@ -1582,9 +1459,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
         return Some(format!(
             "abnormally high Stellar network fee ({rest} XLM) — try again later"
         ));
-    }
-    if let Some(rest) = msg.strip_prefix("transaction Stellar refusée : ") {
-        return Some(format!("Stellar transaction refused: {rest}"));
     }
     if let Some(hash) = msg
         .strip_prefix("réseau Stellar lent : transaction ")
@@ -1956,21 +1830,33 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
     {
         return Some(format!("another account touched by the operation would end up below Solana's minimum reserve ({reserve} SOL); the network would refuse it — try a larger amount"));
     }
-    if let Some(rest) = msg.strip_prefix("transaction Zcash refusée par le réseau : ") {
-        return Some(format!("Zcash transaction refused by the network: {rest}"));
+    if let Some((reason, txid)) = msg
+        .strip_prefix("transaction Zcash refusée par le réseau : ")
+        .and_then(|rest| rest.rsplit_once(openpgp_wallet_core::zcash::REFUSED_FOR_NOW))
+        .and_then(|(reason, end)| {
+            let txid = end.strip_prefix(" (identifiant ")?.strip_suffix(')')?;
+            Some((reason, txid))
+        })
+    {
+        return Some(format!("Zcash transaction refused by the network: {reason} — a server may still try it again: check the history in a few minutes before you start again (ID {txid})"));
     }
-    if let Some(rest) = msg.strip_prefix("le réseau Zcash a changé de version") {
-        return Some(format!(
-            "the Zcash network was upgraded{rest} — update the app before sending"
-        ));
+    if let Some(txid) = msg
+        .strip_prefix("transaction Zcash envoyée (")
+        .and_then(|rest| {
+            rest.strip_suffix(") mais pas encore acceptée par le réseau — vérifiez l'historique dans quelques minutes avant de recommencer")
+        })
+    {
+        return Some(format!("Zcash transaction sent ({txid}) but not accepted by the network yet — check the history in a few minutes before you start again"));
     }
-    if let Some(rest) = msg.strip_prefix("devis LI.FI refusé : ") {
-        return Some(format!("LI.FI quote refused: {rest}"));
+    if let Some((announced, known)) = msg
+        .strip_prefix("le réseau Zcash a changé de version (branche ")
+        .and_then(|rest| rest.strip_suffix(") — mettez l'app à jour avant d'envoyer"))
+        .and_then(|rest| rest.split_once(", l'app connaît "))
+    {
+        return Some(format!("the Zcash network was upgraded (branch {announced}, this app knows {known}) — update the app before sending"));
     }
-    for name in ["THORChain", "Maya"] {
-        if let Some(rest) = msg.strip_prefix(&format!("devis {name} refusé : ")) {
-            return Some(format!("{name} quote refused: {rest}"));
-        }
+    if let Some(rest) = msg.strip_prefix("swap Jupiter refusé : ") {
+        return Some(format!("Jupiter swap refused: {rest}"));
     }
     for name in ["Etherscan", "Routescan"] {
         if let Some(rest) = msg.strip_prefix(&format!("{name} a refusé la demande : ")) {
@@ -2047,11 +1933,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             "the name \"{name}\" already belongs to someone else on {network}"
         ));
     }
-    if let Some(rest) = msg.strip_prefix("transaction refusée par ") {
-        if let Some((network, reason)) = rest.split_once(" : ") {
-            return Some(format!("transaction refused by {network}: {reason}"));
-        }
-    }
     if let Some(rest) = msg.strip_prefix("XMR insuffisants pour les frais (") {
         return Some(format!(
             "insufficient XMR for the fee ({}",
@@ -2108,9 +1989,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
     if let Some(rest) = msg.strip_prefix("rien à protéger pour l'instant (") {
         return Some(format!("nothing to shield for now ({rest}"));
     }
-    if let Some(rest) = msg.strip_prefix("envoi Zcash protégé impossible (") {
-        return Some(format!("shielded Zcash transfer impossible ({rest}"));
-    }
     if let Some(rest) = msg.strip_prefix("transaction Zcash protégée : construction impossible (")
     {
         return Some(format!(
@@ -2130,12 +2008,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             "no LI.FI route with a verifiable recipient (bridges excluded: {rest}"
         ));
     }
-    if let Some(rest) = msg.strip_prefix("devis CoW refusé : ") {
-        return Some(format!("CoW quote refused: {rest}"));
-    }
-    if let Some(rest) = msg.strip_prefix("ordre CoW refusé : ") {
-        return Some(format!("CoW order refused: {rest}"));
-    }
     if let Some(rest) = msg.strip_prefix("profil actif introuvable (index ") {
         return Some(format!("active profile not found (index {rest}"));
     }
@@ -2144,16 +2016,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
     }
     if let Some(rest) = msg.strip_prefix("profil introuvable (index ") {
         return Some(format!("profile not found (index {rest}"));
-    }
-    if let Some(rest) = msg.strip_prefix("adresse non-testnet (préfixe 'tb' attendu, trouvé '") {
-        return Some(format!(
-            "non-testnet address (prefix 'tb' expected, found '{rest}"
-        ));
-    }
-    if let Some(rest) = msg.strip_prefix("adresse non-mainnet (préfixe 'bc' attendu, trouvé '") {
-        return Some(format!(
-            "non-mainnet address (prefix 'bc' expected, found '{rest}"
-        ));
     }
     if let Some(rest) = msg.strip_prefix("erreur RPC ") {
         if let Some((method, err)) = rest.split_once(" : ") {
@@ -2194,7 +2056,15 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
             .replace("disponibles", "available")
             .replace("de frais de gas requis", "gas fee required")
             .replace("de frais requis", "fee required")
-            .replace(" requis", " required");
+            .replace("de frais/rent requis", "fee/rent required")
+            .replace("unité(s)", "unit(s)")
+            .replace(" requises", " required")
+            .replace(" requis", " required")
+            .replace("jusqu'à ", "up to ")
+            .replace(
+                "nécessaires (montant + frais du réseau)",
+                "needed (amount + network fee)",
+            );
         return Some(format!("insufficient funds: {translated}"));
     }
     if let Some(rest) = msg.strip_suffix(
@@ -2316,16 +2186,46 @@ fn translate_error(msg: &str) -> String {
     if !UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
         return msg.to_string();
     }
+    in_english(msg)
+}
+
+/// `msg` in English. A message not in the tables (most likely a raw error from a
+/// third-party library, already in English/technical: reqwest, serde_json,
+/// io::Error...): left as is rather than risking a wrong translation.
+fn in_english(msg: &str) -> String {
+    to_english(msg).unwrap_or_else(|| msg.to_string())
+}
+
+/// The English version of a message of the core, if it is one.
+fn to_english(msg: &str) -> Option<String> {
+    to_english_within(msg, MAX_MESSAGE_PARTS)
+}
+
+/// How many messages one inside another are translated: an error of the core with its
+/// causes has a handful. The words of a node or of a swap service can end up in there, and
+/// they must not decide how deep this goes.
+const MAX_MESSAGE_PARTS: usize = 16;
+
+fn to_english_within(msg: &str, parts: usize) -> Option<String> {
+    let parts = parts.checked_sub(1)?;
     if let Some((_, en)) = EXACT_ERROR_TRANSLATIONS.iter().find(|(fr, _)| *fr == msg) {
-        return en.to_string();
+        return Some(en.to_string());
     }
-    if let Some(en) = translate_dynamic_error(msg) {
-        return en;
-    }
-    // A message not in the table (most likely a raw error from a third-party library,
-    // already in English/technical: reqwest, serde_json, io::Error...): left as is
-    // rather than risking a wrong translation.
-    msg.to_string()
+    let inner = |text: &str| to_english_within(text, parts).unwrap_or_else(|| text.to_string());
+    translate_dynamic_error(msg)
+        .or_else(|| english::version_of(msg, inner))
+        .or_else(|| {
+            // An error followed by its causes (`{:#}`): ": " stands between them, where
+            // the core's own texts have a space before their colons.
+            let (at, _) = msg
+                .match_indices(": ")
+                .find(|(at, _)| !msg[..*at].ends_with(' '))?;
+            Some(format!(
+                "{}: {}",
+                to_english_within(&msg[..at], parts)?,
+                inner(&msg[at + 2..])
+            ))
+        })
 }
 
 /// Picks the French or English text according to the current UI language. Used for
@@ -2608,43 +2508,47 @@ struct CreateWalletDto {
 /// e.g. the Windows startup folder), and the next one still took the content in
 /// base64 from JS, which meant the kit had gone through the webview first.
 #[tauri::command]
-fn save_backup_file(
+async fn save_backup_file(
     kit_id: String,
     part: u8,
     kind: String,
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
-    // Copied out of the state so the lock isn't held while the dialog is open.
-    let (suggested_name, bytes) = with_pending_kit(&app, &kit_id, |kit| {
-        let share = kit.share(part)?;
-        match kind.as_str() {
-            "share" => Ok((
-                format!("{}_share.asc", share.label),
-                Zeroizing::new(share.encrypted_share.clone()),
-            )),
-            "privkey" => Ok((
-                format!("{}_privkey.asc", share.label),
-                Zeroizing::new(share.privkey_armored.clone()),
-            )),
-            _ => Err(translate_error("type de fichier de sauvegarde inconnu")),
-        }
-    })?;
+    run_blocking(move || {
+        // Copied out of the state so the lock isn't held while the dialog is open.
+        let (suggested_name, bytes) = with_pending_kit(&app, &kit_id, |kit| {
+            let share = kit.share(part)?;
+            match kind.as_str() {
+                "share" => Ok((
+                    format!("{}_share.asc", share.label),
+                    Zeroizing::new(share.encrypted_share.clone()),
+                )),
+                "privkey" => Ok((
+                    format!("{}_privkey.asc", share.label),
+                    Zeroizing::new(share.privkey_armored.clone()),
+                )),
+                _ => Err(translate_error("type de fichier de sauvegarde inconnu")),
+            }
+        })?;
 
-    let chosen = app
-        .dialog()
-        .file()
-        .set_file_name(&suggested_name)
-        .blocking_save_file();
+        let chosen = app
+            .dialog()
+            .file()
+            .set_file_name(&suggested_name)
+            .blocking_save_file();
 
-    match chosen {
-        Some(file_path) => {
-            let path = file_path.into_path().t_err()?;
-            std::fs::write(path, &*bytes)
-                .map_err(|e| translate_error(&format!("écriture du fichier impossible : {e}")))?;
-            Ok(true)
+        match chosen {
+            Some(file_path) => {
+                let path = file_path.into_path().t_err()?;
+                std::fs::write(path, &*bytes).map_err(|e| {
+                    translate_error(&format!("écriture du fichier impossible : {e}"))
+                })?;
+                Ok(true)
+            }
+            None => Ok(false), // the user cancelled the dialog
         }
-        None => Ok(false), // the user cancelled the dialog
-    }
+    })
+    .await
 }
 
 /// Allowlist of the block explorer domains the app actually uses (see
@@ -2808,10 +2712,45 @@ struct SecureConfirmState(std::sync::Mutex<std::collections::HashMap<String, Pen
 
 static NEXT_CONFIRM: AtomicU64 = AtomicU64::new(1);
 static OPEN_CONFIRMS: AtomicU64 = AtomicU64::new(0);
+/// Times the wallet locked since the app started.
+static LOCKS: AtomicU64 = AtomicU64::new(0);
+
+/// The wallet locks: what still waits for a confirmation is refused. Whoever answers after that may
+/// not be the person who typed the password, and a new backup kit would be shown to them.
+fn refuse_open_confirmations(app: &tauri::AppHandle) {
+    LOCKS.fetch_add(1, Ordering::SeqCst);
+    let state = app.state::<SecureConfirmState>();
+    let mut open = state.0.lock().unwrap_or_else(|p| p.into_inner());
+    for (_, pending) in open.drain() {
+        let _ = pending.answer.send(false);
+    }
+}
+
+/// Dialog of the operating system, for what moves funds or lets someone in: `true` if confirmed.
+/// The lock cannot close it, unlike the secure window: confirmed after a lock, it counts for no.
+fn ask_native(
+    app: &tauri::AppHandle,
+    kind: MessageDialogKind,
+    title: &str,
+    message: impl Into<String>,
+) -> bool {
+    let locks = LOCKS.load(Ordering::SeqCst);
+    let confirmed = app
+        .dialog()
+        .message(message)
+        .title(title)
+        .kind(kind)
+        .buttons(MessageDialogButtons::OkCancel)
+        .blocking_show();
+    confirmed && LOCKS.load(Ordering::SeqCst) == locks
+}
 
 /// The main window is disabled while a confirmation is open (as under an OS
 /// dialog), then re-enabled and brought back to the front.
-struct MainWindowDisabled(Option<tauri::WebviewWindow>);
+struct MainWindowDisabled {
+    main: Option<tauri::WebviewWindow>,
+    to_front: bool,
+}
 
 impl MainWindowDisabled {
     fn new(app: &tauri::AppHandle) -> Self {
@@ -2821,16 +2760,21 @@ impl MainWindowDisabled {
                 let _ = main.set_enabled(false);
             }
         }
-        Self(main)
+        Self {
+            main,
+            to_front: true,
+        }
     }
 }
 
 impl Drop for MainWindowDisabled {
     fn drop(&mut self) {
         if OPEN_CONFIRMS.fetch_sub(1, Ordering::SeqCst) == 1 {
-            if let Some(main) = &self.0 {
+            if let Some(main) = &self.main {
                 let _ = main.set_enabled(true);
-                let _ = main.set_focus();
+                if self.to_front {
+                    let _ = main.set_focus();
+                }
             }
         }
     }
@@ -2853,6 +2797,7 @@ fn finish_confirm(app: &tauri::AppHandle, label: &str, accepted: bool) {
 /// block there, and the window needs that thread). Closed with its X button, or
 /// impossible to open: refusal.
 fn secure_confirm(app: &tauri::AppHandle, details: SecureConfirmDetails) -> bool {
+    let locks = LOCKS.load(Ordering::SeqCst);
     let label = format!("confirm-{}", NEXT_CONFIRM.fetch_add(1, Ordering::SeqCst));
     let title = details.title.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -2900,7 +2845,7 @@ fn secure_confirm(app: &tauri::AppHandle, details: SecureConfirmDetails) -> bool
             return false;
         }
     };
-    let disabled = MainWindowDisabled::new(app);
+    let mut disabled = MainWindowDisabled::new(app);
     {
         let app = app.clone();
         let label = label.clone();
@@ -2925,11 +2870,16 @@ fn secure_confirm(app: &tauri::AppHandle, details: SecureConfirmDetails) -> bool
         });
     }
     let accepted = receiver.recv().unwrap_or(false);
+    let locked = LOCKS.load(Ordering::SeqCst) != locks;
+    // Refused by the lock: a user busy in another program keeps the keyboard there.
+    if locked {
+        disabled.to_front = window.is_focused().unwrap_or(false);
+    }
     // Main window re-enabled BEFORE closing: otherwise Windows brings another
     // application to the front.
     drop(disabled);
     let _ = window.destroy();
-    accepted
+    accepted && !locked
 }
 
 /// Comparison of the typed phrase: case and repeated spaces ignored.
@@ -3057,17 +3007,19 @@ fn on_main_thread<T: Send + 'static>(
 ///
 /// Since 2026-10-07: the secure window (see `secure_confirm`), with a phrase to
 /// type.
-fn confirm_reset_window(app: &tauri::AppHandle) -> bool {
+fn confirm_reset_window(app: &tauri::AppHandle, dir: &Path) -> bool {
+    let mut paragraphs = vec![
+        text("Il sera effacé de cet ordinateur.", "It will be erased from this computer."),
+        text(
+            "Pour le retrouver, il vous faudra 2 parts de votre kit de sauvegarde. Sans elles, vos fonds seront perdus.",
+            "To get it back, you will need 2 shares of your backup kit. Without them, your funds will be lost.",
+        ),
+    ];
+    paragraphs.extend(frost_not_in_the_kit(dir));
     let mut details = SecureConfirmDetails::new(
         "trash",
         ("Supprimer le portefeuille ?", "Delete the wallet?"),
-        vec![
-            text("Il sera effacé de cet ordinateur.", "It will be erased from this computer."),
-            text(
-                "Pour le retrouver, il vous faudra 2 parts de votre kit de sauvegarde. Sans elles, vos fonds seront perdus.",
-                "To get it back, you will need 2 shares of your backup kit. Without them, your funds will be lost.",
-            ),
-        ],
+        paragraphs,
         ("Supprimer", "Delete"),
     );
     details.danger = true;
@@ -3077,6 +3029,34 @@ fn confirm_reset_window(app: &tauri::AppHandle) -> bool {
     ));
     details.phrase_prompt = Some(text("Pour confirmer, écrivez :", "To confirm, type:"));
     secure_confirm(app, details)
+}
+
+/// Said only when a wallet is there to replace: a restore on a new computer replaces nothing.
+fn what_a_restore_replaces(dir: &Path) -> Option<String> {
+    api::device_vault_exists(dir).then(|| {
+        text(
+            "Il remplacera celui de cet ordinateur.",
+            "It will replace the one on this computer.",
+        )
+    })
+}
+
+/// The backup kit does not hold a FROST account, whose files stay on this computer: only the
+/// wallet and the password that opened them last can sign with them (`zcash_frost`, the key
+/// of a seat). The same words in every case, since the app cannot tell them apart here: the
+/// account opens today, it has been locked since an earlier restore, or no wallet is left.
+/// Nothing is said of a testnet account, whose coins have no value.
+fn frost_not_in_the_kit(dir: &Path) -> Option<String> {
+    use openpgp_wallet_core::zcash_frost::{has_account, Net, Slot};
+    [Slot::Current, Slot::Old]
+        .into_iter()
+        .any(|slot| has_account(dir, Net::Main, slot))
+        .then(|| {
+            text(
+                "Votre compte FROST n'est pas dans ce kit. Il ne s'ouvre qu'avec le portefeuille et le mot de passe qui l'ont ouvert en dernier : un autre mot de passe le laisse fermé. Si vous pouvez encore l'ouvrir, videz-le d'abord (page FROST).",
+                "Your FROST account is not in that kit. It only opens with the wallet and the password that opened it last: another password leaves it locked. If you can still open it, empty it first (FROST page).",
+            )
+        })
 }
 
 /// Deletes the local vault (see `api::reset_wallet`): lets the user go back to
@@ -3091,15 +3071,16 @@ fn confirm_reset_window(app: &tauri::AppHandle) -> bool {
 async fn reset_wallet(app: tauri::AppHandle) -> Result<(), String> {
     run_blocking(move || {
         let dir = data_dir(&app)?;
-        if !confirm_reset_window(&app) {
+        if !confirm_reset_window(&app, &dir) {
             return Err(translate_error(
                 "Réinitialisation annulée (confirmation refusée).",
             ));
         }
         forget_session(&app);
-        api::reset_wallet(&dir).t_err()?;
-        forget_wallet_connections(&app);
-        Ok(())
+        let erased = api::reset_wallet(&dir);
+        // Stopped by a file held by another program, the wallet may still be here.
+        settle_wallet_connections(&app, erased.is_err() && api::device_vault_exists(&dir));
+        erased.t_err()
     })
     .await
 }
@@ -3282,13 +3263,7 @@ async fn register_affiliate_name(
                 "Nom d'affiliation « {name} » sur {network}\n\n{action_fr} : {deposit}\nFrais réseau : {fee}\nPayé par, appartenant à, et frais versés à : {address}\n\nUne fois inscrit, les échanges depuis Bitcoin (et Zcash sur Maya) incluent les 0,80 % d'affiliation de l'app. Ce dépôt est irréversible.\n\nConfirmer ?"
             )
         };
-        let confirmed = app
-            .dialog()
-            .message(message)
-            .title(lang("Confirmer l'inscription du nom", "Confirm the name registration"))
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel)
-            .blocking_show();
+        let confirmed = ask_native(&app, MessageDialogKind::Warning, lang("Confirmer l'inscription du nom", "Confirm the name registration"), message);
         if !confirmed {
             return Err(translate_error("Inscription annulée (confirmation refusée)."));
         }
@@ -3523,7 +3498,7 @@ fn list_archived_profiles(app: tauri::AppHandle) -> Result<Vec<ProfileLabelDto>,
 /// through the "receive" screen would go straight to them. The same defense as
 /// `confirm_transaction_native`: a confirmation outside the main page (see
 /// `secure_confirm`), so it cannot be faked or bypassed from a compromised frontend.
-fn confirm_restore_window(app: &tauri::AppHandle, check: &api::RestoreCheck) -> bool {
+fn confirm_restore_window(app: &tauri::AppHandle, dir: &Path, check: &api::RestoreCheck) -> bool {
     let short = |address: &str| {
         let chars: Vec<char> = address.chars().collect();
         if chars.len() <= 20 {
@@ -3537,31 +3512,33 @@ fn confirm_restore_window(app: &tauri::AppHandle, check: &api::RestoreCheck) -> 
         }
     };
     let english = UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
+    let mut paragraphs: Vec<String> = what_a_restore_replaces(dir).into_iter().collect();
+    paragraphs.extend([
+        if check.verified {
+            text(
+                "Parts vérifiées : elles viennent du même kit et redonnent bien son portefeuille.",
+                "Shares verified: they come from the same kit and give back its wallet.",
+            )
+        } else {
+            text(
+                "Sauvegarde faite avant les vérifications : assurez-vous que ces adresses sont bien les vôtres.",
+                "Backup made before checks existed: make sure these addresses are yours.",
+            )
+        },
+        if english { format!("Ethereum address: {}", short(&check.addresses.evm)) } else { format!("Adresse Ethereum : {}", short(&check.addresses.evm)) },
+        if english { format!("Bitcoin address: {}", short(&check.addresses.btc_mainnet)) } else { format!("Adresse Bitcoin : {}", short(&check.addresses.btc_mainnet)) },
+        text(
+            "Utilisez uniquement les parts de votre propre kit, jamais celles qu'on vous aurait données.",
+            "Only use the shares of your own kit, never ones someone gave you.",
+        ),
+    ]);
+    paragraphs.extend(frost_not_in_the_kit(dir));
     secure_confirm(
         app,
         SecureConfirmDetails::new(
             "swap",
             ("Restaurer ce portefeuille ?", "Restore this wallet?"),
-            vec![
-                text("Il remplacera celui de cet ordinateur.", "It will replace the one on this computer."),
-                if check.verified {
-                    text(
-                        "Parts vérifiées : elles viennent du même kit et redonnent bien son portefeuille.",
-                        "Shares verified: they come from the same kit and give back its wallet.",
-                    )
-                } else {
-                    text(
-                        "Sauvegarde faite avant les vérifications : assurez-vous que ces adresses sont bien les vôtres.",
-                        "Backup made before checks existed: make sure these addresses are yours.",
-                    )
-                },
-                if english { format!("Ethereum address: {}", short(&check.addresses.evm)) } else { format!("Adresse Ethereum : {}", short(&check.addresses.evm)) },
-                if english { format!("Bitcoin address: {}", short(&check.addresses.btc_mainnet)) } else { format!("Adresse Bitcoin : {}", short(&check.addresses.btc_mainnet)) },
-                text(
-                    "Utilisez uniquement les parts de votre propre kit, jamais celles qu'on vous aurait données.",
-                    "Only use the shares of your own kit, never ones someone gave you.",
-                ),
-            ],
+            paragraphs,
             ("Restaurer", "Restore"),
         ),
     )
@@ -3886,22 +3863,22 @@ fn restore_wallet_from_usb_blocking(
         (&second.0, &second.1, &second.2),
     )
     .t_err()?;
-    if !confirm_restore_window(&app, &check) {
+    if !confirm_restore_window(&app, &dir, &check) {
         return Err(translate_error(
             "Restauration annulée (confirmation refusée).",
         ));
     }
-    // The old wallet's keys are forgotten before its state is erased.
+    // See `restore_wallet_blocking`.
     forget_session(&app);
-    let addresses = api::restore_wallet(
+    let restored = api::restore_wallet(
         &dir,
         &new_password,
         (&first.0, &first.1, &first.2),
         (&second.0, &second.1, &second.2),
-    )
-    .t_err()?;
+    );
+    settle_wallet_connections(&app, !api::wallet_was_replaced(&restored));
+    let addresses = restored.t_err()?;
     state.0.lock().unwrap_or_else(|p| p.into_inner()).clear();
-    forget_wallet_connections(&app);
     remember_addresses(&app, 0, &addresses);
     Ok(addresses.into())
 }
@@ -3936,59 +3913,62 @@ fn restore_file_slot(part: u8, kind: &str) -> Result<usize, String> {
 /// user cancelled. Until this version the UI read the files itself and sent them in
 /// base64, so the two shares and their private keys went through the webview.
 #[tauri::command]
-fn restore_pick_file(
+async fn restore_pick_file(
     part: u8,
     kind: String,
     app: tauri::AppHandle,
 ) -> Result<Option<String>, String> {
-    let slot = restore_file_slot(part, &kind)?;
-    let english = UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
-    let Some(file_path) = app
-        .dialog()
-        .file()
-        .add_filter(
-            if english {
-                "Backup file"
-            } else {
-                "Fichier de sauvegarde"
-            },
-            &["asc"],
-        )
-        .add_filter(
-            if english {
-                "All files"
-            } else {
-                "Tous les fichiers"
-            },
-            &["*"],
-        )
-        .blocking_pick_file()
-    else {
-        return Ok(None); // the user cancelled the dialog
-    };
-    let path = file_path.into_path().t_err()?;
-    let too_big = std::fs::metadata(&path)
-        .map_err(|e| translate_error(&format!("lecture du fichier impossible : {e}")))?
-        .len()
-        > BACKUP_FILE_MAX_BYTES;
-    if too_big {
-        return Err(translate_error(
-            "fichier anormalement gros pour une sauvegarde",
-        ));
-    }
-    let bytes = Zeroizing::new(
-        std::fs::read(&path)
-            .map_err(|e| translate_error(&format!("lecture du fichier impossible : {e}")))?,
-    );
-    app.state::<FileRestoreState>()
-        .0
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())[slot] = Some(bytes);
-    Ok(Some(
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-    ))
+    run_blocking(move || {
+        let slot = restore_file_slot(part, &kind)?;
+        let english = UI_LANG_IS_ENGLISH.load(Ordering::Relaxed);
+        let Some(file_path) = app
+            .dialog()
+            .file()
+            .add_filter(
+                if english {
+                    "Backup file"
+                } else {
+                    "Fichier de sauvegarde"
+                },
+                &["asc"],
+            )
+            .add_filter(
+                if english {
+                    "All files"
+                } else {
+                    "Tous les fichiers"
+                },
+                &["*"],
+            )
+            .blocking_pick_file()
+        else {
+            return Ok(None); // the user cancelled the dialog
+        };
+        let path = file_path.into_path().t_err()?;
+        let too_big = std::fs::metadata(&path)
+            .map_err(|e| translate_error(&format!("lecture du fichier impossible : {e}")))?
+            .len()
+            > BACKUP_FILE_MAX_BYTES;
+        if too_big {
+            return Err(translate_error(
+                "fichier anormalement gros pour une sauvegarde",
+            ));
+        }
+        let bytes = Zeroizing::new(
+            std::fs::read(&path)
+                .map_err(|e| translate_error(&format!("lecture du fichier impossible : {e}")))?,
+        );
+        app.state::<FileRestoreState>()
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())[slot] = Some(bytes);
+        Ok(Some(
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        ))
+    })
+    .await
 }
 
 /// Forgets the backup files chosen (restore abandoned).
@@ -4048,7 +4028,7 @@ fn restore_wallet_blocking(
         (&share2, &priv2, &passphrase2),
     )
     .t_err()?;
-    if !confirm_restore_window(&app, &check) {
+    if !confirm_restore_window(&app, &dir, &check) {
         return Err(translate_error(
             "Restauration annulée (confirmation refusée).",
         ));
@@ -4056,42 +4036,60 @@ fn restore_wallet_blocking(
 
     // A restore still only recreates a single default profile (see
     // `api::restore_wallet`): any extra profile labels created on the old device are
-    // not part of the Shamir backup. The old wallet's keys are forgotten before its
-    // state is erased.
+    // not part of the Shamir backup. The old wallet's keys are forgotten before its state is
+    // erased, and its connections once it has been replaced, which can also be the case when
+    // the restore ends with an error.
     forget_session(&app);
-    let addresses = api::restore_wallet(
+    let restored = api::restore_wallet(
         &dir,
         &new_password,
         (&share1, &priv1, &passphrase1),
         (&share2, &priv2, &passphrase2),
-    )
-    .t_err()?;
+    );
+    settle_wallet_connections(&app, !api::wallet_was_replaced(&restored));
+    let addresses = restored.t_err()?;
     restore_files_clear(app.clone());
-    // New wallet: the old one's connections and addresses no longer apply.
-    forget_wallet_connections(&app);
     remember_addresses(&app, 0, &addresses);
     Ok(addresses.into())
 }
 
+/// After a reset or a restore, finished or stopped on the way: the connections to dApps go
+/// with the wallet they were made with. If it is still here (`wallet_stays`), they are only
+/// written again, since their file may already be erased.
+fn settle_wallet_connections(app: &tauri::AppHandle, wallet_stays: bool) {
+    if !wallet_stays {
+        forget_wallet_connections(app);
+    } else if let Ok(client) = wc_client(app) {
+        client.save_again();
+    }
+}
+
 /// Reset/restore: the connected dApps were connected to the OLD wallet, so they are
-/// disconnected and the remembered addresses forgotten.
+/// disconnected, with no way left to reach the next one, and their requests and the
+/// remembered addresses forgotten.
 fn forget_wallet_connections(app: &tauri::AppHandle) {
     if let Ok(client) = wc_client(app) {
         client.disconnect_all();
     }
+    app.state::<WcState>()
+        .prepared
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
     forget_session(app);
 }
 
-/// Locking (button, or inactivity): shielded Zcash and Monero view keys, remembered
-/// addresses and prepared dApp requests are forgotten until the next unlock.
-/// Background sync stops for lack of keys, and no command answers for a profile any
-/// more. WalletConnect connections stay (resumed on unlock).
+/// Locking (button, or inactivity): shielded Zcash and Monero view keys and remembered
+/// addresses are forgotten until the next unlock. Background sync stops for lack of keys,
+/// and no command answers for a profile any more. WalletConnect connections stay (resumed
+/// on unlock), and so does a request on screen: signing it takes the password.
 #[tauri::command]
 fn lock_session(app: tauri::AppHandle) {
     forget_session(&app);
 }
 
 fn forget_session(app: &tauri::AppHandle) {
+    refuse_open_confirmations(app);
     // A kit not saved yet is not kept past a lock: it can be regenerated.
     forget_pending_kit(app.clone());
     // Sends still within their cancellation delay: cancelled.
@@ -4104,11 +4102,6 @@ fn forget_session(app: &tauri::AppHandle) {
     {
         let _ = sender.send(false);
     }
-    app.state::<WcState>()
-        .prepared
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clear();
     app.state::<ProfileAddressCache>()
         .0
         .lock()
@@ -4550,24 +4543,43 @@ fn history_dtos<E: std::fmt::Display>(
 }
 
 /// History of a crypto on a network.
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct HistoryDto {
     entries: Vec<TxEntryDto>,
     /// Network with no usable history source: the address's page on the network's
     /// explorer, to open instead (`entries` empty).
     explorer_url: Option<String>,
     /// Why, if known: "limited" (free-tier limit reached: NodeReal for BNB Chain,
-    /// Alchemy for Base and Polygon, Blockscout's official API for Arbitrum).
+    /// Alchemy for Base and Polygon, Blockscout's official API for Ethereum and Arbitrum,
+    /// TronGrid for TRON, Taostats for Bittensor).
     reason: Option<&'static str>,
+    /// Transactions of the address this version of the app cannot read (Zcash, after a
+    /// network upgrade newer than the app): said above the list, which is not complete.
+    unreadable: usize,
 }
 
 impl HistoryDto {
     fn read(entries: Result<Vec<TxEntryDto>, String>) -> Result<Self, String> {
         Ok(Self {
             entries: entries?,
-            explorer_url: None,
-            reason: None,
+            ..Self::default()
         })
+    }
+
+    /// Or, if the source answers `limited` (its limit is reached), the explorer's page.
+    fn read_unless(
+        limited: &str,
+        explorer_url: String,
+        entries: Result<Vec<TxEntryDto>, String>,
+    ) -> Result<Self, String> {
+        match entries {
+            Err(e) if e == translate_error(limited) => Ok(Self {
+                explorer_url: Some(explorer_url),
+                reason: Some("limited"),
+                ..Self::default()
+            }),
+            entries => Self::read(entries),
+        }
     }
 
     /// EVM history: with no usable source (BNB Chain without a NodeReal key in this
@@ -4580,9 +4592,8 @@ impl HistoryDto {
     ) -> Result<Self, String> {
         if !history::evm_history_available(net) {
             return Ok(Self {
-                entries: Vec::new(),
                 explorer_url: Some(explorer_url),
-                reason: None,
+                ..Self::default()
             });
         }
         match read() {
@@ -4593,17 +4604,16 @@ impl HistoryDto {
                     ) =>
             {
                 Ok(Self {
-                    entries: Vec::new(),
                     explorer_url: Some(explorer_url),
                     reason: Some("limited"),
+                    ..Self::default()
                 })
             }
             // Explorer blocked with no usable key: its page, without an error.
             Err(e) if e == translate_error(openpgp_wallet_core::blockscout::BLOCKSCOUT_BLOCKED) => {
                 Ok(Self {
-                    entries: Vec::new(),
                     explorer_url: Some(explorer_url),
-                    reason: None,
+                    ..Self::default()
                 })
             }
             entries => Self::read(entries),
@@ -4672,24 +4682,41 @@ async fn get_tx_history(
                 |id| format!("https://xmrchain.net/tx/{id}"),
             ))
         }
-        "zec_mainnet" => HistoryDto::read(history_dtos(
-            || history::zec_history(&address),
-            Some(price_history::Asset::Pair("ZECUSDT")),
-            8,
-            |id| format!("https://blockchair.com/zcash/transaction/{id}"),
-        )),
+        "zec_mainnet" => {
+            let mut unreadable = 0;
+            let entries = history_dtos(
+                || {
+                    history::zec_history(&address).map(|(entries, skipped)| {
+                        unreadable = skipped;
+                        entries
+                    })
+                },
+                Some(price_history::Asset::Pair("ZECUSDT")),
+                8,
+                |id| format!("https://blockchair.com/zcash/transaction/{id}"),
+            )?;
+            Ok(HistoryDto {
+                entries,
+                unreadable,
+                ..HistoryDto::default()
+            })
+        }
         "doge_mainnet" => HistoryDto::read(history_dtos(
             || openpgp_wallet_core::doge::history(&address, HISTORY_LIMIT as usize),
             Some(price_history::Asset::Pair("DOGEUSDT")),
             8,
             |id| format!("https://blockchair.com/dogecoin/transaction/{id}"),
         )),
-        "tron_mainnet" => HistoryDto::read(history_dtos(
-            || openpgp_wallet_core::tron::history(&address, HISTORY_LIMIT as usize),
-            Some(price_history::Asset::Pair("TRXUSDT")),
-            6,
-            |id| format!("https://tronscan.org/#/transaction/{id}"),
-        )),
+        "tron_mainnet" => HistoryDto::read_unless(
+            openpgp_wallet_core::tron::HISTORY_LIMITED,
+            openpgp_wallet_core::tron::explorer_address_url(&address),
+            history_dtos(
+                || openpgp_wallet_core::tron::history(&address, HISTORY_LIMIT as usize),
+                Some(price_history::Asset::Pair("TRXUSDT")),
+                6,
+                |id| format!("https://tronscan.org/#/transaction/{id}"),
+            ),
+        ),
         "xrp_mainnet" => HistoryDto::read(history_dtos(
             || {
                 openpgp_wallet_core::xrp::history(
@@ -4761,26 +4788,20 @@ async fn get_tx_history(
             let explorer = openpgp_wallet_core::bittensor::explorer_address_url(&address);
             if !openpgp_wallet_core::bittensor::history_available() {
                 return Ok(HistoryDto {
-                    entries: Vec::new(),
                     explorer_url: Some(explorer),
-                    reason: None,
+                    ..HistoryDto::default()
                 });
             }
-            match history_dtos(
-                || openpgp_wallet_core::bittensor::history(&address, HISTORY_LIMIT as usize),
-                Some(price_history::Asset::Pair("TAOUSDT")),
-                9,
-                openpgp_wallet_core::bittensor::explorer_tx_url,
-            ) {
-                Err(e) if e == translate_error(openpgp_wallet_core::bittensor::HISTORY_LIMITED) => {
-                    Ok(HistoryDto {
-                        entries: Vec::new(),
-                        explorer_url: Some(explorer),
-                        reason: Some("limited"),
-                    })
-                }
-                entries => HistoryDto::read(entries),
-            }
+            HistoryDto::read_unless(
+                openpgp_wallet_core::bittensor::HISTORY_LIMITED,
+                explorer,
+                history_dtos(
+                    || openpgp_wallet_core::bittensor::history(&address, HISTORY_LIMIT as usize),
+                    Some(price_history::Asset::Pair("TAOUSDT")),
+                    9,
+                    openpgp_wallet_core::bittensor::explorer_tx_url,
+                ),
+            )
         }
         "sol_devnet" | "sol_mainnet" => {
             let net = sol_network(&network)?;
@@ -4835,8 +4856,10 @@ async fn get_token_tx_history(
                     },
                 )
             }
-            openpgp_wallet_core::tokens::TokenKind::Trc20 { contract } => {
-                HistoryDto::read(history_dtos(
+            openpgp_wallet_core::tokens::TokenKind::Trc20 { contract } => HistoryDto::read_unless(
+                openpgp_wallet_core::tron::HISTORY_LIMITED,
+                openpgp_wallet_core::tron::explorer_address_url(&address),
+                history_dtos(
                     || {
                         openpgp_wallet_core::tron::trc20_history(
                             &address,
@@ -4847,8 +4870,8 @@ async fn get_token_tx_history(
                     asset,
                     decimals,
                     |id| format!("https://tronscan.org/#/transaction/{id}"),
-                ))
-            }
+                ),
+            ),
             // xStocks included: Token-2022 associated account, amounts in displayed units.
             openpgp_wallet_core::tokens::TokenKind::Spl { .. }
             | openpgp_wallet_core::tokens::TokenKind::Spl2022 { .. } => {
@@ -5164,14 +5187,14 @@ fn confirm_transaction_native(
     warning: Option<&str>,
     token_line: Option<&str>,
 ) -> bool {
-    app.dialog()
-        .message(transaction_confirmation_text(
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer le virement", "Confirm the transfer"),
+        transaction_confirmation_text(
             network, to, amount, from_label, fee_line, warning, token_line,
-        ))
-        .title(lang("Confirmer le virement", "Confirm the transfer"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+        ),
+    )
 }
 
 /// Text of `confirm_transaction_native`, kept separate so it can be tested without
@@ -7121,7 +7144,7 @@ async fn run_blocking<T: Send + 'static>(
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(work)
         .await
-        .map_err(|e| format!("opération interrompue : {e}"))?
+        .map_err(|e| translate_error(&format!("opération interrompue : {e}")))?
 }
 
 #[tauri::command]
@@ -7613,12 +7636,7 @@ Network fee: {fee} ADA
 Confirm?", format_ada(plan.withdrawal), format_ada(plan.refund)),
         ),
     };
-    app.dialog()
-        .message(body)
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(app, MessageDialogKind::Warning, title, body)
 }
 
 /// Cardano staking operation: prepared, confirmed (native dialog), cancellation
@@ -7919,12 +7937,7 @@ Confirm?"
             ),
         ),
     };
-    app.dialog()
-        .message(body)
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(app, MessageDialogKind::Warning, title, body)
 }
 
 /// Native Solana staking operation: prepared and simulated, confirmed (native
@@ -8213,12 +8226,12 @@ fn confirm_swap_native(
             "Échange via {protocol} (protocole externe, non audité par cette app)\n\nDepuis le profil : {from_label}\nEnvoi : {amount}\nRéception attendue : ~{expected_out} {to_symbol}\n{vault_line}{arrival_line}{approval_line}{network_fee_line}\nInclut les frais propres à {protocol} (réseau/liquidité){affiliate_fr}.\nC'est irréversible, et une fois envoyé cette app ne peut plus ni suivre ni annuler l'opération.\n\nConfirmer cet échange ?"
         )
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 #[tauri::command]
@@ -8778,12 +8791,12 @@ fn confirm_swapkit_native(
             "Échange via {provider} (par SwapKit — protocoles externes, non audités par cette app)\n\nDepuis le profil : {from_label}\nEnvoi : {amount_line}\nRéception attendue : ~{expected_line}\nMinimum garanti : {min_line} (confirmé par {provider} lui-même)\nDépôt vers : {deposit} (adresse de dépôt de {provider}, valable ~{minutes_left} min)\n{arrival}\nRemboursement si l'échange échoue : {refund}\n{fee_line}\nFrais de SwapKit {fee_percent} % ; frais propres à {provider} déjà déduits de la réception.\nC'est irréversible.\n\nConfirmer cet échange ?"
         )
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 /// Deposit sent: what is needed to track the swap with the provider.
@@ -8900,6 +8913,11 @@ async fn swapkit_swap_transaction(
             )
             .on(from.network),
         )?;
+        // The confirmation waits for as long as the user takes: a deposit sent past its deadline
+        // would reach an address that no longer swaps it (same rule as MoonPay Trade's).
+        if !verified.in_time() {
+            return Err(translate_error("le devis SwapKit a expiré pendant la confirmation — rien n'a été envoyé, relancez l'échange"));
+        }
 
         let sent = send_deposit(
             prepared,
@@ -9337,12 +9355,12 @@ fn confirm_moonpay_native(
             }
         }
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 #[derive(Serialize)]
@@ -9544,12 +9562,12 @@ fn confirm_jupiter_swap_native(
             "Échange via Jupiter (protocole externe, non audité par cette app)\n\nDepuis le profil : {from_label}\nEnvoi : {amount}\nRéception attendue : ~{expected_out} {to_symbol}\n{fee_line}\n\nLa transaction de swap elle-même est construite par Jupiter, pas par cette app. Avant signature, elle est simulée et refusée si elle prenait plus que le montant envoyé et les frais réseau, ou livrait moins que le montant affiché (glissement de 0,5 %).\nC'est irréversible.\n\nConfirmer cet échange ?"
         )
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 #[tauri::command]
@@ -9797,12 +9815,12 @@ fn confirm_cow_swap_native(
             "Échange via CoW Protocol (protocole externe, non audité par cette app)\n\nDepuis le profil : {from_label}\nRéseau : {network_name}\nVente : {sell_line} (dont ≈ {network_fee} de frais réseau de CoW)\nRéception attendue : ~{expected_out}\nMinimum garanti : {min_out} (sinon l'ordre n'est pas exécuté)\nLes fonds arriveront sur : {receiver}\n(vérifiez qu'il s'agit bien de votre propre adresse)\nInclut {fee_percent} % de frais d'intégration (≈ {partner_fee}).\nOrdre valable environ {minutes} minutes ; {expiry}\n{transaction_lines}\n{closing}\n\nConfirmer cet échange ?"
         )
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 /// Native dialog lines for the transaction that accompanies the order: EthFlow
@@ -9852,6 +9870,20 @@ fn cow_transaction_lines(
 struct CowOrderDto {
     uid: String,
     explorer_url: Option<String>,
+    /// CoW's answer was lost: it may have the order or not (see `cow_order_sent`).
+    uncertain: bool,
+}
+
+/// The identifier of an order handed to CoW, and whether its answer was lost. Such an order is
+/// followed like the others: CoW may execute it, and it is no transaction, so no history lists it.
+fn cow_order_sent<E: std::fmt::Display>(sent: Result<String, E>) -> Result<(String, bool), E> {
+    match sent {
+        Ok(uid) => Ok((uid, false)),
+        Err(e) => match wallet_flow::maybe_sent_id(&e.to_string()) {
+            Some(uid) => Ok((uid.to_string(), true)),
+            None => Err(e),
+        },
+    }
 }
 
 #[tauri::command]
@@ -9930,12 +9962,13 @@ async fn cow_swap_transaction(
         )?;
 
         // Native coin: EthFlow transaction; token: signed order.
-        let uid = if sell.native {
-            api::send_cow_eth_flow(&dir, &password, net, &order, gas_price, profile_index)
-                .t_err()?
-                .1
+        let (uid, uncertain) = if sell.native {
+            let (_, uid) =
+                api::send_cow_eth_flow(&dir, &password, net, &order, gas_price, profile_index)
+                    .t_err()?;
+            (uid, false)
         } else {
-            api::send_cow_swap(
+            cow_order_sent(api::send_cow_swap(
                 &dir,
                 &password,
                 net,
@@ -9943,12 +9976,13 @@ async fn cow_swap_transaction(
                 &order,
                 gas_price,
                 profile_index,
-            )
+            ))
             .t_err()?
         };
         Ok(CowOrderDto {
             explorer_url: cow::explorer_order_url(&network, &uid),
             uid,
+            uncertain,
         })
     })
     .await
@@ -10073,10 +10107,32 @@ fn lifi_duration(secs: u64) -> String {
     lang(&format!("≈ {minutes} min"), &format!("≈ {minutes} min")).to_string()
 }
 
+/// What the app knows of the arrival address of a LI.FI swap: forced by LI.FI's
+/// contract (read in a simulation, or in the transaction where the nodes do not
+/// simulate), or left to the bridge.
+fn lifi_receiver_line(verified: bool, simulated: bool, bridge: &str) -> String {
+    match (verified, simulated) {
+        (true, true) => lang(
+            "(adresse vérifiée par l'app dans une simulation de la transaction — vérifiez qu'il s'agit bien de la vôtre)",
+            "(address checked by the app in a simulation of the transaction — verify this is really yours)",
+        )
+        .to_string(),
+        (true, false) => lang(
+            "(adresse vérifiée par l'app dans la transaction elle-même — vérifiez qu'il s'agit bien de la vôtre)",
+            "(address checked by the app in the transaction itself — verify this is really yours)",
+        )
+        .to_string(),
+        (false, _) => lang(
+            &format!("⚠ Seul le pont {bridge} décide où les fonds arrivent : l'app a vérifié ce qui quitte votre portefeuille, mais ne peut pas vérifier l'adresse d'arrivée."),
+            &format!("⚠ Only the {bridge} bridge decides where the funds arrive: the app checked what leaves your wallet, but cannot verify the arrival address."),
+        )
+        .to_string(),
+    }
+}
+
 /// Native confirmation of a LI.FI swap: bridge, amounts, destination address and
-/// how well that address was verified (checked in the simulation, or handled
-/// off-chain by the bridge from Solana), fees, transactions; text built solely from
-/// the quote verified on the Rust side.
+/// what the app knows of it (`lifi_receiver_line`), fees, transactions; text built
+/// solely from the quote verified on the Rust side.
 #[allow(clippy::too_many_arguments)]
 fn confirm_lifi_swap_native(
     app: &tauri::AppHandle,
@@ -10088,35 +10144,25 @@ fn confirm_lifi_swap_native(
     bridge: &str,
     duration: &str,
     destination: &str,
-    receiver_verified: bool,
+    receiver_line: &str,
     fee_lines: &str,
 ) -> bool {
     let from_label = dialog_label(from_label);
     let message = if UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
-        let receiver_line = if receiver_verified {
-            "(address checked by the app in a simulation of the transaction — verify this is really yours)".to_string()
-        } else {
-            format!("⚠ This address is handled off-chain by the {bridge} bridge: the app checked what leaves your wallet, but cannot verify the arrival address.")
-        };
         format!(
             "Swap via LI.FI (external aggregator, not audited by this app)\n\nFrom profile: {from_label}\nRoute: {route}\nSending: {sell_line}\nBridge chosen by LI.FI: {bridge} (estimated time {duration})\nExpected to receive: ~{expected_out}\nMinimum announced by LI.FI: {min_out} (guaranteed by the bridge, not verifiable by this app)\nFunds will arrive at: {destination}\n{receiver_line}\n{fee_lines}\nIncludes a 0.80% affiliate fee, plus LI.FI's and the bridge's own fees.\nThis is irreversible.\n\nConfirm this swap?"
         )
     } else {
-        let receiver_line = if receiver_verified {
-            "(adresse vérifiée par l'app dans une simulation de la transaction — vérifiez qu'il s'agit bien de la vôtre)".to_string()
-        } else {
-            format!("⚠ Cette adresse est gérée hors chaîne par le pont {bridge} : l'app a vérifié ce qui quitte votre portefeuille, mais ne peut pas vérifier l'adresse d'arrivée.")
-        };
         format!(
             "Échange via LI.FI (agrégateur externe, non audité par cette app)\n\nDepuis le profil : {from_label}\nTrajet : {route}\nEnvoi : {sell_line}\nPont choisi par LI.FI : {bridge} (durée estimée {duration})\nRéception attendue : ~{expected_out}\nMinimum annoncé par LI.FI : {min_out} (garanti par le pont, non vérifiable par cette app)\nLes fonds arriveront sur : {destination}\n{receiver_line}\n{fee_lines}\nInclut 0,80 % de frais d'affiliation, plus les frais de LI.FI et du pont.\nC'est irréversible.\n\nConfirmer cet échange ?"
         )
     };
-    app.dialog()
-        .message(message)
-        .title(lang("Confirmer l'échange", "Confirm the swap"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang("Confirmer l'échange", "Confirm the swap"),
+        message,
+    )
 }
 
 #[derive(Serialize)]
@@ -10218,7 +10264,11 @@ async fn lifi_swap_transaction(
             &quote.tool_name,
             &lifi_duration(quote.duration_secs),
             &quote.to_address,
-            receiver_verified,
+            &lifi_receiver_line(
+                receiver_verified,
+                openpgp_wallet_core::lifi::simulates(from_net),
+                &quote.tool_name,
+            ),
             &fee_lines,
         ) {
             return Err(translate_error("Échange annulé (confirmation refusée)."));
@@ -10636,17 +10686,19 @@ fn get_own_certificate(app: tauri::AppHandle) -> Result<CertInfoDto, String> {
 #[tauri::command]
 fn list_recipients(app: tauri::AppHandle) -> Result<Vec<RecipientDto>, String> {
     let dir = data_dir(&app)?;
-    messaging::list_recipients(&dir)
-        .map(|v| v.into_iter().map(Into::into).collect())
-        .t_err()
+    Ok(messaging::list_recipients(&dir)
+        .into_iter()
+        .map(Into::into)
+        .collect())
 }
 
 #[tauri::command]
-fn add_recipient(
+async fn add_recipient(
     label: String,
     pubkey_armored: String,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    run_blocking(move || {
     let dir = data_dir(&app)?;
 
     if let Some((old_fingerprint, new_fingerprint)) =
@@ -10675,22 +10727,20 @@ fn add_recipient(
                  ceci pourrait être une tentative de substitution. Remplacer quand même ?"
             )
         };
-        let confirmed = app
-            .dialog()
-            .message(message)
-            .title(lang(
-                "Clé du destinataire modifiée",
-                "Recipient key changed",
-            ))
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel)
-            .blocking_show();
+        let confirmed = ask_native(
+            &app,
+            MessageDialogKind::Warning,
+            lang("Clé du destinataire modifiée", "Recipient key changed"),
+            message,
+        );
         if !confirmed {
             return Err(translate_error("Ajout annulé (clé différente refusée)."));
         }
     }
 
     messaging::add_recipient(&dir, &label, &pubkey_armored).t_err()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -11126,6 +11176,8 @@ struct MoneroStatusDto {
     locked: String,
     /// Chain fully scanned (the balance is up to date).
     synced: bool,
+    /// Funds of the past, perhaps spent already, until the next unlock.
+    to_check: bool,
 }
 
 /// The profile's detailed Monero balance (local state, no network call): the card
@@ -11138,6 +11190,7 @@ async fn xmr_status(profile_index: u32, app: tauri::AppHandle) -> Result<MoneroS
             unlocked: openpgp_wallet_core::monero::format_xmr(balance.unlocked),
             locked: openpgp_wallet_core::monero::format_xmr(balance.locked),
             synced: balance.synced,
+            to_check: balance.to_check,
         })
     })
     .await
@@ -11280,15 +11333,16 @@ fn remove_custom_network(chain_id: u64, app: tauri::AppHandle) -> Result<(), Str
 /// Monero node chosen in Settings (`None`: the default public nodes).
 #[tauri::command]
 fn xmr_node(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    Ok(api::xmr_node(&data_dir(&app)?))
+    api::xmr_node(&data_dir(&app)?).t_err()
 }
 
 /// "Rescan from the beginning" (Settings): Monero and shielded Zcash reread from
 /// the app's fixed birthday (funds older than the wallet's creation on this
 /// device).
 #[tauri::command]
-fn rescan_private_funds(app: tauri::AppHandle) -> Result<(), String> {
-    api::rescan_private_funds(&data_dir(&app)?).t_err()?;
+async fn rescan_private_funds(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    run_blocking(move || api::rescan_private_funds(&dir).t_err()).await?;
     XMR_SYNC_KICK.store(true, Ordering::SeqCst);
     Ok(())
 }
@@ -11435,12 +11489,12 @@ struct ShieldedBalanceDto {
 }
 
 fn shielded_dialog(app: &tauri::AppHandle, title: (&str, &str), message: String) -> bool {
-    app.dialog()
-        .message(message)
-        .title(lang(title.0, title.1))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+    ask_native(
+        app,
+        MessageDialogKind::Warning,
+        lang(title.0, title.1),
+        message,
+    )
 }
 
 /// Shields the profile's transparent ZEC (t1 → the same profile's shielded address)
@@ -11652,6 +11706,24 @@ fn quoted_block(lines: impl IntoIterator<Item = String>, max_lines: usize) -> St
         ));
     }
     out.join("\n")
+}
+
+/// A WalletConnect event with the reason it carries in the language of the interface.
+fn in_the_ui_language(
+    mut event: openpgp_wallet_core::walletconnect::engine::WcEvent,
+) -> openpgp_wallet_core::walletconnect::engine::WcEvent {
+    use openpgp_wallet_core::walletconnect::engine::WcEvent;
+    if let WcEvent::Proposal {
+        incompatible: Some(text),
+        ..
+    }
+    | WcEvent::RelayStatus {
+        error: Some(text), ..
+    } = &mut event
+    {
+        *text = translate_error(text);
+    }
+    event
 }
 
 fn host_of(url: &str) -> String {
@@ -11980,19 +12052,19 @@ fn confirm_dapp_request_native(app: &tauri::AppHandle, text: &str, danger: bool)
         "Confirmer ? C'est irréversible.",
         "Confirm? This is irreversible.",
     );
-    app.dialog()
-        .message(format!("{text}\n\n{footer}"))
-        .title(lang(
-            "Demande d'une application (WalletConnect)",
-            "Application request (WalletConnect)",
-        ))
-        .kind(if danger {
+    ask_native(
+        app,
+        if danger {
             MessageDialogKind::Warning
         } else {
             MessageDialogKind::Info
-        })
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show()
+        },
+        lang(
+            "Demande d'une application (WalletConnect)",
+            "Application request (WalletConnect)",
+        ),
+        format!("{text}\n\n{footer}"),
+    )
 }
 
 #[tauri::command]
@@ -12043,13 +12115,7 @@ async fn wc_approve_session(
                 "Connecter « {site} » à votre portefeuille ?\nSite (déclaré par la dApp, NON vérifié) : {url}\n\nProfil « {label} » — le site verra ces adresses :\n{evm}\n{solana}\n\nIl pourra ensuite DEMANDER des signatures : chacune exigera votre mot de passe et une confirmation comme celle-ci. Ne connectez que des sites de confiance, ouverts depuis leur vraie adresse."
             )
         };
-        let confirmed = app
-            .dialog()
-            .message(message)
-            .title(lang("Connexion d'une application (WalletConnect)", "Application connection (WalletConnect)"))
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel)
-            .blocking_show();
+        let confirmed = ask_native(&app, MessageDialogKind::Warning, lang("Connexion d'une application (WalletConnect)", "Application connection (WalletConnect)"), message);
         if !confirmed {
             let _ = client.reject(proposal_id);
             return Ok(false);
@@ -12096,7 +12162,8 @@ async fn wc_prepare_request(
             Ok(p) => p,
             Err(e) => {
                 let message = format!("{e:#}");
-                let _ = client.respond(request_id, Err((5000, message.clone())));
+                // The site: always in English, whatever the language of the app.
+                let _ = client.respond(request_id, Err((5000, in_english(&message))));
                 return Err(translate_error(&message));
             }
         };
@@ -12122,9 +12189,25 @@ async fn wc_prepare_request(
     .await
 }
 
+/// The site cannot be told that its transaction left: its request ran out of time while it
+/// was being sent.
+const WC_SENT_TOO_LATE: &str = "la transaction est partie, mais la demande du site a expiré — vérifiez l'historique avant de recommencer depuis le site";
+
+/// What the user learns once the site was given its answer. `sent`: a transaction left.
+/// `waiting`: the site still waited for it; one that did not may ask for the same payment
+/// again.
+fn site_answered(sent: bool, waiting: bool, answered: Result<(), String>) -> Result<bool, String> {
+    match answered {
+        Ok(()) if waiting || !sent => Ok(true),
+        Err(e) if !sent => Err(e),
+        _ => Err(translate_error(WC_SENT_TOO_LATE)),
+    }
+}
+
 /// Signs a prepared request, after the password AND the native dialog. Declining in
 /// the dialog = refusal sent to the dApp. A signing failure (wrong password…): the
-/// request stays pending and the user can try again.
+/// request stays pending and the user can try again. Never a refusal, nor a second try, for
+/// a transaction that may have left: the site gets its identifier.
 #[tauri::command]
 async fn wc_approve_request(
     request_id: u64,
@@ -12218,6 +12301,11 @@ async fn wc_approve_request(
                 return Ok(false);
             }
         }
+        // The dialog and the countdown can outlast the request (15 minutes at most):
+        // nothing is signed for a site that no longer waits.
+        if client.pending_request(request_id).is_none() {
+            return Err(translate_error("demande introuvable ou expirée"));
+        }
         match api::sign_dapp_request(
             &dir,
             &password,
@@ -12225,14 +12313,28 @@ async fn wc_approve_request(
             &session.account(),
             &prepared,
         ) {
-            Ok(result) => client.respond(request_id, Ok(result)).t_err().map(|_| true),
+            Ok(result) => {
+                let waiting = client.pending_request(request_id).is_some();
+                site_answered(
+                    prepared.sent("").is_some(),
+                    waiting,
+                    client.respond(request_id, Ok(result)).t_err(),
+                )
+            }
             Err(e) => {
+                let message = e.to_string();
+                if let Some(sent) =
+                    wallet_flow::maybe_sent_id(&message).and_then(|id| prepared.sent(id))
+                {
+                    let _ = client.respond(request_id, Ok(sent));
+                    return Err(translate_error(&message));
+                }
                 state
                     .prepared
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .insert(request_id, (prepared_topic, prepared));
-                Err(translate_error(&e.to_string()))
+                Err(translate_error(&message))
             }
         }
     })
@@ -12414,7 +12516,7 @@ pub fn run() {
                 let handle = app.handle().clone();
                 let sink: openpgp_wallet_core::walletconnect::EventSink =
                     std::sync::Arc::new(move |event| {
-                        let _ = handle.emit("wc-event", &event);
+                        let _ = handle.emit("wc-event", &in_the_ui_language(event));
                     });
                 match openpgp_wallet_core::walletconnect::WalletConnect::start(&dir, sink) {
                     Ok(client) => {
@@ -12618,6 +12720,27 @@ mod tests {
             Some("+123.45678901")
         );
         assert_eq!(format_signed_amount(None, 9), None);
+    }
+
+    /// A history whose service has reached its limit gives the explorer's page, which the app
+    /// can open; any other error is shown, and an empty list stays one.
+    #[test]
+    fn a_limited_history_gives_the_explorers_page() {
+        use openpgp_wallet_core::tron::{explorer_address_url, HISTORY_LIMITED};
+        let page = explorer_address_url(" TNXoiAJ3dct8Fjg4M9fkLFh9S2v9TXc32G ");
+        assert_eq!(
+            page,
+            "https://tronscan.org/#/address/TNXoiAJ3dct8Fjg4M9fkLFh9S2v9TXc32G"
+        );
+        assert!(external_link_allowed(&page));
+        let read = |entries| HistoryDto::read_unless(HISTORY_LIMITED, page.clone(), entries);
+        let limited = read(Err(translate_error(HISTORY_LIMITED))).unwrap();
+        assert_eq!(limited.explorer_url.as_deref(), Some(page.as_str()));
+        assert_eq!(limited.reason, Some("limited"));
+        let other = translate_error("nœud Tron injoignable");
+        assert_eq!(read(Err(other.clone())).err(), Some(other));
+        let empty = read(Ok(Vec::new())).unwrap();
+        assert!(empty.entries.is_empty() && empty.explorer_url.is_none());
     }
 
     /// Links opened in the browser: the explorers of each EVM network (transactions,
@@ -12933,34 +13056,34 @@ mod tests {
     #[test]
     fn ledger_errors_are_translated_with_their_values() {
         assert_eq!(
-            translate_dynamic_error("opération refusée sur le Ledger (0x6985)").unwrap(),
+            to_english("opération refusée sur le Ledger (0x6985)").unwrap(),
             "operation refused on the Ledger (0x6985)"
         );
         assert_eq!(
-            translate_dynamic_error("le Ledger a renvoyé l'erreur 0x1234").unwrap(),
+            to_english("le Ledger a renvoyé l'erreur 0x1234").unwrap(),
             "the Ledger returned error 0x1234"
         );
         assert_eq!(
-            translate_dynamic_error(
+            to_english(
                 "le Ledger n'est pas sur le bon réseau : ouvrez l'application « Bitcoin Test »"
             )
             .unwrap(),
             "the Ledger is not on the right network: open the app « Bitcoin Test »"
         );
         assert_eq!(
-            translate_dynamic_error("ce Ledger ne correspond pas au compte « Épargne » (autre appareil ou autre phrase de récupération)").unwrap(),
+            to_english("ce Ledger ne correspond pas au compte « Épargne » (autre appareil ou autre phrase de récupération)").unwrap(),
             "this Ledger does not match the account \"Épargne\" (another device or another recovery phrase)"
         );
         assert_eq!(
-            translate_dynamic_error("ce Trezor ne correspond pas au compte « B » (autre appareil ou autre phrase de récupération)").unwrap(),
+            to_english("ce Trezor ne correspond pas au compte « B » (autre appareil ou autre phrase de récupération)").unwrap(),
             "this Trezor does not match the account \"B\" (another device or another recovery phrase)"
         );
         assert_eq!(
-            translate_dynamic_error("le compte « A » n'est pas sur ce réseau").unwrap(),
+            to_english("le compte « A » n'est pas sur ce réseau").unwrap(),
             "the account \"A\" is not on this network"
         );
         assert_eq!(
-            translate_dynamic_error("données refusées par le Trezor : Invalid path").unwrap(),
+            to_english("données refusées par le Trezor : Invalid path").unwrap(),
             "data refused by the Trezor: Invalid path"
         );
         assert!(EXACT_ERROR_TRANSLATIONS
@@ -12974,20 +13097,18 @@ mod tests {
     fn swap_halt_and_rent_errors_are_translated() {
         use openpgp_wallet_core::{sol_rpc, thorchain_rpc};
         assert_eq!(
-            translate_dynamic_error(&thorchain_rpc::halted_message("THORChain", &["Solana"])).unwrap(),
+            to_english(&thorchain_rpc::halted_message("THORChain", &["Solana"])).unwrap(),
             "THORChain has paused swaps on Solana for now (incident or maintenance on their side) — try again later or choose another provider"
         );
-        assert!(translate_dynamic_error(&thorchain_rpc::halted_message(
+        assert!(to_english(&thorchain_rpc::halted_message(
             "Maya",
             &["Bitcoin", "Zcash"]
         ))
         .unwrap()
         .starts_with("Maya has paused swaps on Bitcoin and Zcash for now"));
-        assert!(
-            translate_dynamic_error(&thorchain_rpc::halted_message("Maya", &[]))
-                .unwrap()
-                .starts_with("Maya has paused swaps for now")
-        );
+        assert!(to_english(&thorchain_rpc::halted_message("Maya", &[]))
+            .unwrap()
+            .starts_with("Maya has paused swaps for now"));
         // Node unreachable: default reserve (0.00065024 SOL).
         let rpc = sol_rpc::SolRpc::new("http://127.0.0.1:1");
         let rent = |index: u64| {
@@ -12998,10 +13119,10 @@ mod tests {
             .unwrap()
             .to_string()
         };
-        assert!(translate_dynamic_error(&rent(0))
+        assert!(to_english(&rent(0))
             .unwrap()
             .starts_with("SOL balance too tight: at least 0.00065024 SOL must remain"));
-        assert!(translate_dynamic_error(&rent(2)).unwrap().starts_with("another account touched by the operation would end up below Solana's minimum reserve (0.00065024 SOL)"));
+        assert!(to_english(&rent(2)).unwrap().starts_with("another account touched by the operation would end up below Solana's minimum reserve (0.00065024 SOL)"));
     }
 
     /// Swaps from Bitcoin and Zcash: `core`'s dynamic messages translated (forms
@@ -13009,26 +13130,23 @@ mod tests {
     #[test]
     fn bitcoin_and_zcash_swap_errors_are_translated() {
         assert_eq!(
-            translate_dynamic_error("montant trop faible pour Maya : au moins 0.0013944 ZEC (en dessous, le dépôt serait ignoré ou son remboursement impossible)").unwrap(),
+            to_english("montant trop faible pour Maya : au moins 0.0013944 ZEC (en dessous, le dépôt serait ignoré ou son remboursement impossible)").unwrap(),
             "amount too small for Maya: at least 0.0013944 ZEC (below that, the deposit would be ignored or its refund impossible)"
         );
         assert_eq!(
-            translate_dynamic_error(
-                "frais LI.FI de la transaction Bitcoin au-delà de 1,05 % — refusé"
-            )
-            .unwrap(),
+            to_english("frais LI.FI de la transaction Bitcoin au-delà de 1,05 % — refusé").unwrap(),
             "LI.FI fees in the Bitcoin transaction above 1.05% — refused"
         );
         assert_eq!(
-            translate_dynamic_error("frais réseau Bitcoin anormalement élevés dans la transaction LI.FI (101913 sat pour ~244 vB, plafond 50 sat/vB) — refusé").unwrap(),
+            to_english("frais réseau Bitcoin anormalement élevés dans la transaction LI.FI (101913 sat pour ~244 vB, plafond 50 sat/vB) — refusé").unwrap(),
             "abnormally high Bitcoin network fee in the LI.FI transaction (101913 sat for ~244 vB, cap 50 sat/vB) — refused"
         );
         assert_eq!(
-            translate_dynamic_error("les frais Zcash ont augmenté depuis la confirmation (0.00025000 au lieu de 0.00020000 ZEC) — relancez l'échange").unwrap(),
+            to_english("les frais Zcash ont augmenté depuis la confirmation (0.00025000 au lieu de 0.00020000 ZEC) — relancez l'échange").unwrap(),
             "Zcash fees increased since the confirmation (0.00025000 instead of 0.00020000 ZEC) — start again"
         );
         assert_eq!(
-            translate_dynamic_error("devis Maya refusé : amount less than dust threshold").unwrap(),
+            to_english("devis Maya refusé : amount less than dust threshold").unwrap(),
             "Maya quote refused: amount less than dust threshold"
         );
         // Bitcoin recipient: dust (real message from `api::btc_recipient`), address
@@ -13041,7 +13159,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert_eq!(
-            translate_dynamic_error(&dust).unwrap(),
+            to_english(&dust).unwrap(),
             "amount too small for the Bitcoin network: at least 0.00000546 BTC to this address"
         );
         for refused in [
@@ -13096,21 +13214,19 @@ mod tests {
         for refusal in refusals {
             let fr = refusal.unwrap_err().to_string();
             let translated = EXACT_ERROR_TRANSLATIONS.iter().any(|(text, _)| *text == fr)
-                || translate_dynamic_error(&fr).is_some();
+                || to_english(&fr).is_some();
             assert!(translated, "{fr}");
         }
         assert_eq!(
-            translate_dynamic_error(
+            to_english(
                 "ce RPC répond pour un autre réseau (identifiant de chaîne 8453 au lieu de 10)"
             )
             .unwrap(),
             "this RPC answers for another network (chain ID 8453 instead of 10)"
         );
         assert_eq!(
-            translate_dynamic_error(
-                "ce réseau est déjà dans l'app (Ethereum, identifiant de chaîne 1)"
-            )
-            .unwrap(),
+            to_english("ce réseau est déjà dans l'app (Ethereum, identifiant de chaîne 1)")
+                .unwrap(),
             "this network is already in the app (Ethereum, chain ID 1)"
         );
 
@@ -13191,26 +13307,48 @@ mod tests {
             );
         }
         assert_eq!(
-            translate_dynamic_error(
-                "NEAR Intents ne confirme pas votre adresse d'arrivée — échange refusé"
-            )
-            .unwrap(),
+            to_english("NEAR Intents ne confirme pas votre adresse d'arrivée — échange refusé")
+                .unwrap(),
             "NEAR Intents does not confirm your destination address — swap refused"
         );
         assert_eq!(
-            translate_dynamic_error("Chainflip ne confirme pas le prix minimum — échange refusé")
-                .unwrap(),
+            to_english("Chainflip ne confirme pas le prix minimum — échange refusé").unwrap(),
             "Chainflip does not confirm the minimum price — swap refused"
         );
         assert_eq!(
-            translate_dynamic_error("TRX insuffisants : 1.000000 TRX disponibles, 2.000000 TRX + 0.270000 TRX de frais requis").unwrap(),
+            to_english("TRX insuffisants : 1.000000 TRX disponibles, 2.000000 TRX + 0.270000 TRX de frais requis").unwrap(),
             "insufficient TRX: 1.000000 TRX available, 2.000000 TRX + 0.270000 TRX in fees required"
         );
         assert_eq!(
-            translate_dynamic_error("transaction Tron refusée : CONTRACT_VALIDATE_ERROR x")
-                .unwrap(),
+            to_english("transaction Tron refusée : CONTRACT_VALIDATE_ERROR x").unwrap(),
             "Tron transaction refused: CONTRACT_VALIDATE_ERROR x"
         );
+        // What stands inside the message is translated too.
+        for (message, english) in [
+            (
+                "NEAR Intents ne confirme pas un dépôt simple, sans memo — échange refusé",
+                "NEAR Intents does not confirm a plain deposit, without a memo — swap refused",
+            ),
+            (
+                "transaction Tron refusée : erreur inconnue",
+                "Tron transaction refused: unknown error",
+            ),
+            ("nœud Tron : erreur inconnue", "Tron node: unknown error"),
+            (
+                "nœud Tron : réponse 502 Bad Gateway",
+                "Tron node: response 502 Bad Gateway",
+            ),
+            (
+                "ordre CoW refusé : erreur inconnue",
+                "CoW order refused: unknown error",
+            ),
+            (
+                "ordre CoW refusé : InsufficientBalance x",
+                "CoW order refused: InsufficientBalance x",
+            ),
+        ] {
+            assert_eq!(to_english(message).as_deref(), Some(english), "{message}");
+        }
     }
 
     /// FROST messages: each one `core` names has its English text, and so do its other
@@ -13272,14 +13410,13 @@ mod tests {
                     .any(|(fr, _)| *fr == message);
                 // No French left around the values: its colons follow a space.
                 let variable = message != literal
-                    && translate_dynamic_error(&message).is_some_and(|en| !en.contains(" : "));
+                    && to_english(&message).is_some_and(|en| !en.contains(" : "));
                 assert!(fixed || variable, "no English text: {message}");
             }
         }
         assert!(errors > 50, "errors not found in the code");
         assert_eq!(
-            translate_dynamic_error("serveur Zcash https://x:443 injoignable : transport error")
-                .unwrap(),
+            to_english("serveur Zcash https://x:443 injoignable : transport error").unwrap(),
             "Zcash server https://x:443 unreachable: transport error"
         );
         for (fr, en) in [
@@ -13296,9 +13433,151 @@ mod tests {
                 source.contains(&format!("\"{fr}\"")),
                 "no longer in the code: {fr}"
             );
-            assert_eq!(
-                translate_dynamic_error(&format!("{fr} (x)")),
-                Some(format!("{en} (x)"))
+            assert_eq!(to_english(&format!("{fr} (x)")), Some(format!("{en} (x)")));
+        }
+    }
+
+    /// Every message Jupiter's client can answer with, in English.
+    #[test]
+    fn jupiter_errors_are_translated() {
+        let source = include_str!("../../../core/src/jupiter_rpc.rs");
+        for (written, english) in [
+            (
+                "requête de {what} Jupiter impossible",
+                [
+                    "could not ask Jupiter for a quote",
+                    "could not ask Jupiter for the swap",
+                ],
+            ),
+            (
+                "réponse de {what} Jupiter illisible",
+                ["unreadable Jupiter quote", "unreadable Jupiter swap"],
+            ),
+            (
+                "réponse de {what} Jupiter incomplète",
+                ["incomplete Jupiter quote", "incomplete Jupiter swap"],
+            ),
+            (
+                "{what} Jupiter refusé : {message}",
+                ["Jupiter quote refused: x", "Jupiter swap refused: x"],
+            ),
+        ] {
+            assert!(
+                source.contains(&format!("\"{written}\"")),
+                "no longer in the code: {written}"
+            );
+            for (what, english) in ["devis", "swap"].into_iter().zip(english) {
+                let message = written.replace("{what}", what).replace("{message}", "x");
+                let translated = EXACT_ERROR_TRANSLATIONS
+                    .iter()
+                    .find(|(fr, _)| *fr == message)
+                    .map(|(_, en)| en.to_string())
+                    .or_else(|| to_english(&message));
+                assert_eq!(translated.as_deref(), Some(english));
+            }
+        }
+    }
+
+    /// "Checked in a simulation" is only said when there was one, and an address that only
+    /// the bridge decides is never said to be checked.
+    #[test]
+    fn the_arrival_address_of_a_lifi_swap_is_described_as_checked_or_not() {
+        let line = |verified, simulated| lifi_receiver_line(verified, simulated, "Mayan (Swift)");
+        assert!(line(true, true).contains("vérifiée par l'app dans une simulation"));
+        assert!(line(true, false).contains("vérifiée par l'app dans la transaction elle-même"));
+        for simulated in [true, false] {
+            let warning = line(false, simulated);
+            assert!(warning.starts_with("⚠ Seul le pont Mayan (Swift) décide"));
+            assert!(warning.contains("ne peut pas vérifier l'adresse d'arrivée"));
+        }
+    }
+
+    /// The words of a service inside a message do not decide how deep the translation goes:
+    /// past a number of causes that no error of the core has, they are left as they are.
+    #[test]
+    fn a_long_chain_of_messages_does_not_exhaust_the_stack() {
+        let link = "coffre local introuvable: ";
+        let english = to_english(&link.repeat(3_000)).unwrap();
+        assert!(english.starts_with("local vault not found: local vault not found: "));
+        assert!(english.ends_with(&link.repeat(2_900)));
+    }
+
+    /// Only a Mainnet FROST account is worth a line before the wallet goes.
+    #[test]
+    fn a_frost_account_is_said_not_to_be_in_the_kit() {
+        let dir = std::env::temp_dir().join(format!("wallet-frost-kit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(frost_not_in_the_kit(&dir).is_none());
+        std::fs::write(dir.join("zcash_frost_test.json"), "{}").unwrap();
+        assert!(frost_not_in_the_kit(&dir).is_none());
+        for name in ["zcash_frost_main_old.json", "zcash_frost_main.json"] {
+            std::fs::write(dir.join(name), "{}").unwrap();
+            let line = frost_not_in_the_kit(&dir).unwrap();
+            assert!(
+                line.contains("un autre mot de passe le laisse fermé")
+                    && line.contains("videz-le d'abord"),
+                "{name}: {line}"
+            );
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "It will replace the one on this computer" is only said when there is one.
+    #[test]
+    fn a_restore_on_a_new_computer_replaces_nothing() {
+        let dir = std::env::temp_dir().join(format!("wallet-new-computer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(what_a_restore_replaces(&dir).is_none());
+        // The vault of a wallet, then the one that 2.20.2 and older wrote.
+        for vault in ["device_vault_password.bin", "device_vault.asc"] {
+            std::fs::write(dir.join(vault), "x").unwrap();
+            assert!(what_a_restore_replaces(&dir).is_some(), "{vault}");
+            std::fs::remove_file(dir.join(vault)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a Zcash send answers when the network refuses it, does not confirm it in
+    /// time, or was upgraded: written that way in the code, and fully in English.
+    #[test]
+    fn zcash_send_errors_are_translated() {
+        use openpgp_wallet_core::zcash::{REFUSED_FOR_NOW, STILL_WAITING};
+        let source = include_str!("../../../core/src/zcash.rs");
+        for (written, message, english) in [
+            (
+                "transaction Zcash refusée par le réseau : {message}{REFUSED_FOR_NOW} (identifiant {txid})",
+                format!("transaction Zcash refusée par le réseau : bad-txns{REFUSED_FOR_NOW} (identifiant ab12)"),
+                "Zcash transaction refused by the network: bad-txns — a server may still try it again: check the history in a few minutes before you start again (ID ab12)",
+            ),
+            (
+                "transaction Zcash envoyée ({txid}) mais pas encore acceptée par le réseau — vérifiez l'historique dans quelques minutes avant de recommencer",
+                "transaction Zcash envoyée (ab12) mais pas encore acceptée par le réseau — vérifiez l'historique dans quelques minutes avant de recommencer".to_string(),
+                "Zcash transaction sent (ab12) but not accepted by the network yet — check the history in a few minutes before you start again",
+            ),
+            (
+                "le réseau Zcash a changé de version (branche {:08x}, l'app connaît {:08x}) — mettez l'app à jour avant d'envoyer",
+                "le réseau Zcash a changé de version (branche 12345678, l'app connaît 9abcdef0) — mettez l'app à jour avant d'envoyer".to_string(),
+                "the Zcash network was upgraded (branch 12345678, this app knows 9abcdef0) — update the app before sending",
+            ),
+        ] {
+            assert!(source.contains(&format!("\"{written}\"")), "no longer in the code: {written}");
+            assert_eq!(to_english(&message).as_deref(), Some(english));
+        }
+        for fixed in [
+            STILL_WAITING,
+            "hauteur hors limites",
+            "branche de consensus illisible",
+        ] {
+            assert!(
+                source.contains(&format!("\"{fixed}\"")),
+                "no longer in the code: {fixed}"
+            );
+            assert!(
+                EXACT_ERROR_TRANSLATIONS.iter().any(|(fr, _)| *fr == fixed),
+                "no English text: {fixed}"
             );
         }
     }
@@ -13340,27 +13619,32 @@ mod tests {
             assert!(EXACT_ERROR_TRANSLATIONS.iter().any(|(fr, _)| *fr == message), "sans traduction : {message}");
         }
         assert_eq!(
-            translate_dynamic_error("XRP insuffisants : 0.500000 XRP envoyables (1.000000 XRP restent bloqués par la réserve du réseau), 2.000000 XRP + 0.000010 XRP de frais demandés").unwrap(),
+            to_english("XRP insuffisants : 0.500000 XRP envoyables (1.000000 XRP restent bloqués par la réserve du réseau), 2.000000 XRP + 0.000010 XRP de frais demandés").unwrap(),
             "insufficient XRP: 0.500000 XRP sendable (1.000000 XRP stay locked by the network reserve), 2.000000 XRP + 0.000010 XRP in fees requested"
         );
         assert_eq!(
-            translate_dynamic_error("ce destinataire n'est pas encore activé : envoyez-lui au moins 1.000000 XRP (réserve du réseau)").unwrap(),
+            to_english("ce destinataire n'est pas encore activé : envoyez-lui au moins 1.000000 XRP (réserve du réseau)").unwrap(),
             "this recipient is not activated yet: send it at least 1.000000 XRP (network reserve)"
         );
         assert_eq!(
-            translate_dynamic_error("transaction XRP refusée : terNO_ACCOUNT x").unwrap(),
+            to_english("transaction XRP refusée : terNO_ACCOUNT x").unwrap(),
             "XRP transaction refused: terNO_ACCOUNT x"
         );
         assert_eq!(
-            translate_dynamic_error("transaction XRP refusée : tecNO_DST_INSUF_XRP x — frais du réseau prélevés (identifiant AB12)").unwrap(),
-            "XRP transaction refused: tecNO_DST_INSUF_XRP x — network fee charged (ID AB12)"
+            to_english("transaction XRP refusée : erreur inconnue").unwrap(),
+            "XRP transaction refused: unknown error"
+        );
+        // Kept as it is by the interface, which looks for "check the history" (friendlyError).
+        assert_eq!(
+            to_english("le paiement XRP échoue pour l'instant (tecNO_DST_INSUF_XRP x), mais il peut encore passer — vérifiez l'historique avant de renvoyer (identifiant AB12)").unwrap(),
+            "the XRP payment is failing for now (tecNO_DST_INSUF_XRP x), but it can still go through — check the history before sending again (ID AB12)"
         );
         assert_eq!(
-            translate_dynamic_error("les frais XRP ont augmenté depuis la confirmation (0.000020 au lieu de 0.000010 XRP) — relancez l'envoi").unwrap(),
+            to_english("les frais XRP ont augmenté depuis la confirmation (0.000020 au lieu de 0.000010 XRP) — relancez l'envoi").unwrap(),
             "XRP fees increased since the confirmation (0.000020 instead of 0.000010 XRP) — start again"
         );
         assert_eq!(
-            translate_dynamic_error(
+            to_english(
                 "frais du réseau XRP anormalement élevés (0.002000 XRP) — réessayez plus tard"
             )
             .unwrap(),
@@ -13415,24 +13699,23 @@ mod tests {
             );
         }
         assert_eq!(
-            translate_dynamic_error("XLM insuffisants : 0.5000000 XLM envoyables (1.0000000 XLM restent bloqués par la réserve du réseau), 2.0000000 XLM + 0.0018460 XLM de frais demandés").unwrap(),
+            to_english("XLM insuffisants : 0.5000000 XLM envoyables (1.0000000 XLM restent bloqués par la réserve du réseau), 2.0000000 XLM + 0.0018460 XLM de frais demandés").unwrap(),
             "insufficient XLM: 0.5000000 XLM sendable (1.0000000 XLM stay locked by the network reserve), 2.0000000 XLM + 0.0018460 XLM in fees requested"
         );
         assert_eq!(
-            translate_dynamic_error("ce destinataire n'est pas encore activé : envoyez-lui au moins 1.0000000 XLM (réserve du réseau)").unwrap(),
+            to_english("ce destinataire n'est pas encore activé : envoyez-lui au moins 1.0000000 XLM (réserve du réseau)").unwrap(),
             "this recipient is not activated yet: send it at least 1.0000000 XLM (network reserve)"
         );
         assert_eq!(
-            translate_dynamic_error("transaction Stellar refusée : tx_failed op_underfunded")
-                .unwrap(),
+            to_english("transaction Stellar refusée : tx_failed op_underfunded").unwrap(),
             "Stellar transaction refused: tx_failed op_underfunded"
         );
         assert_eq!(
-            translate_dynamic_error("réseau Stellar lent : transaction ab12 envoyée mais pas encore confirmée — vérifiez l'historique avant de renvoyer").unwrap(),
+            to_english("réseau Stellar lent : transaction ab12 envoyée mais pas encore confirmée — vérifiez l'historique avant de renvoyer").unwrap(),
             "slow Stellar network: transaction ab12 sent but not confirmed yet — check the history before sending again"
         );
         assert_eq!(
-            translate_dynamic_error("les frais Stellar ont augmenté depuis la confirmation (0.0020000 au lieu de 0.0018460 XLM) — relancez l'envoi").unwrap(),
+            to_english("les frais Stellar ont augmenté depuis la confirmation (0.0020000 au lieu de 0.0018460 XLM) — relancez l'envoi").unwrap(),
             "Stellar fees increased since the confirmation (0.0020000 instead of 0.0018460 XLM) — start again"
         );
     }
@@ -13479,19 +13762,19 @@ mod tests {
             );
         }
         assert_eq!(
-            translate_dynamic_error("NEAR insuffisants : 0.5 NEAR envoyables (0.00182 NEAR restent réservés au stockage du compte), 2 NEAR + 0.0005 NEAR de frais demandés").unwrap(),
+            to_english("NEAR insuffisants : 0.5 NEAR envoyables (0.00182 NEAR restent réservés au stockage du compte), 2 NEAR + 0.0005 NEAR de frais demandés").unwrap(),
             "insufficient NEAR: 0.5 NEAR sendable (0.00182 NEAR stay reserved for the account storage), 2 NEAR + 0.0005 NEAR in fees requested"
         );
         assert_eq!(
-            translate_dynamic_error("ce destinataire n'est pas encore activé : envoyez-lui au moins 0.00182 NEAR (stockage du compte)").unwrap(),
+            to_english("ce destinataire n'est pas encore activé : envoyez-lui au moins 0.00182 NEAR (stockage du compte)").unwrap(),
             "this recipient is not activated yet: send it at least 0.00182 NEAR (account storage)"
         );
         assert_eq!(
-            translate_dynamic_error("transaction NEAR refusée : INVALID_TRANSACTION x").unwrap(),
+            to_english("transaction NEAR refusée : INVALID_TRANSACTION x").unwrap(),
             "NEAR transaction refused: INVALID_TRANSACTION x"
         );
         assert_eq!(
-            translate_dynamic_error("les frais NEAR ont augmenté depuis la confirmation (0.0006 au lieu de 0.0005 NEAR) — relancez l'envoi").unwrap(),
+            to_english("les frais NEAR ont augmenté depuis la confirmation (0.0006 au lieu de 0.0005 NEAR) — relancez l'envoi").unwrap(),
             "NEAR fees increased since the confirmation (0.0006 instead of 0.0005 NEAR) — start again"
         );
     }
@@ -13527,19 +13810,19 @@ mod tests {
             assert!(EXACT_ERROR_TRANSLATIONS.iter().any(|(fr, _)| *fr == message), "sans traduction : {message}");
         }
         assert_eq!(
-            translate_dynamic_error("ADA insuffisants : 5.000000 ADA dépensables, 4.500000 ADA + frais demandés, et la monnaie rendue doit porter au moins 0.986990 ADA — envoyez le maximum ou un montant plus petit").unwrap(),
+            to_english("ADA insuffisants : 5.000000 ADA dépensables, 4.500000 ADA + frais demandés, et la monnaie rendue doit porter au moins 0.986990 ADA — envoyez le maximum ou un montant plus petit").unwrap(),
             "insufficient ADA: 5.000000 ADA spendable, 4.500000 ADA + fees requested, and the change must carry at least 0.986990 ADA — send the maximum or a smaller amount"
         );
         assert_eq!(
-            translate_dynamic_error("montant trop petit : chaque envoi Cardano porte au moins 0.986990 ADA (minimum du réseau)").unwrap(),
+            to_english("montant trop petit : chaque envoi Cardano porte au moins 0.986990 ADA (minimum du réseau)").unwrap(),
             "amount too small: every Cardano transfer carries at least 0.986990 ADA (network minimum)"
         );
         assert_eq!(
-            translate_dynamic_error("transaction Cardano refusée : x").unwrap(),
+            to_english("transaction Cardano refusée : x").unwrap(),
             "Cardano transaction refused: x"
         );
         assert_eq!(
-            translate_dynamic_error("les frais Cardano ont augmenté depuis la confirmation (0.180000 au lieu de 0.170000 ADA) — relancez l'envoi").unwrap(),
+            to_english("les frais Cardano ont augmenté depuis la confirmation (0.180000 au lieu de 0.170000 ADA) — relancez l'envoi").unwrap(),
             "Cardano fees increased since the confirmation (0.180000 instead of 0.170000 ADA) — start again"
         );
     }
@@ -13693,7 +13976,7 @@ mod tests {
                 "the MoonPay Trade swap would deliver less than the guaranteed minimum to your address (10 instead of at least 12) — refusing to sign",
             ),
         ] {
-            assert_eq!(translate_dynamic_error(fr).as_deref(), Some(en));
+            assert_eq!(to_english(fr).as_deref(), Some(en));
         }
     }
 
@@ -13751,7 +14034,7 @@ mod tests {
             ),
             ("adresse d'un autre réseau que Bittensor (format SS58 0 au lieu de 42)", "address from another network than Bittensor (SS58 format 0 instead of 42)"),
         ] {
-            assert_eq!(translate_dynamic_error(fr).as_deref(), Some(en));
+            assert_eq!(to_english(fr).as_deref(), Some(en));
         }
     }
 
@@ -13793,15 +14076,15 @@ mod tests {
             );
         }
         assert_eq!(
-            translate_dynamic_error("STX insuffisants : 1.000000 STX disponibles (5.000000 STX bloqués par le stacking), 2.000000 STX + 0.003000 STX de frais demandés").unwrap(),
+            to_english("STX insuffisants : 1.000000 STX disponibles (5.000000 STX bloqués par le stacking), 2.000000 STX + 0.003000 STX de frais demandés").unwrap(),
             "insufficient STX: 1.000000 STX available (5.000000 STX locked by stacking), 2.000000 STX + 0.003000 STX in fees requested"
         );
         assert_eq!(
-            translate_dynamic_error("transaction Stacks refusée : BadNonce").unwrap(),
+            to_english("transaction Stacks refusée : BadNonce").unwrap(),
             "Stacks transaction refused: BadNonce"
         );
         assert_eq!(
-            translate_dynamic_error("les frais Stacks ont augmenté depuis la confirmation (0.004000 au lieu de 0.003000 STX) — relancez l'envoi").unwrap(),
+            to_english("les frais Stacks ont augmenté depuis la confirmation (0.004000 au lieu de 0.003000 STX) — relancez l'envoi").unwrap(),
             "Stacks fees increased since the confirmation (0.004000 instead of 0.003000 STX) — start again"
         );
     }
@@ -13862,7 +14145,7 @@ mod tests {
             ("nœud Tezos : réponse 502 Bad Gateway", "Tezos node: response 502 Bad Gateway"),
             ("constante Tezos cost_per_byte illisible", "unreadable Tezos constant cost_per_byte"),
         ] {
-            assert_eq!(translate_dynamic_error(fr).as_deref(), Some(en), "{fr}");
+            assert_eq!(to_english(fr).as_deref(), Some(en), "{fr}");
         }
     }
 
@@ -13908,19 +14191,19 @@ mod tests {
             );
         }
         assert_eq!(
-            translate_dynamic_error("DOGE insuffisants : 12.00000000 DOGE demandés, 3.49885600 DOGE envoyables au plus (frais déduits)").unwrap(),
+            to_english("DOGE insuffisants : 12.00000000 DOGE demandés, 3.49885600 DOGE envoyables au plus (frais déduits)").unwrap(),
             "insufficient DOGE: 12.00000000 DOGE requested, 3.49885600 DOGE sendable at most (fees deducted)"
         );
         assert_eq!(
-            translate_dynamic_error("les frais Dogecoin ont augmenté depuis la confirmation (0.12000000 au lieu de 0.11000000 DOGE) — relancez l'envoi").unwrap(),
+            to_english("les frais Dogecoin ont augmenté depuis la confirmation (0.12000000 au lieu de 0.11000000 DOGE) — relancez l'envoi").unwrap(),
             "Dogecoin fees increased since the confirmation (0.12000000 instead of 0.11000000 DOGE) — start again"
         );
         assert_eq!(
-            translate_dynamic_error("transaction Dogecoin refusée : Missing inputs").unwrap(),
+            to_english("transaction Dogecoin refusée : Missing inputs").unwrap(),
             "Dogecoin transaction refused: Missing inputs"
         );
         assert_eq!(
-            translate_dynamic_error("service Dogecoin : réponse 429 Too Many Requests").unwrap(),
+            to_english("service Dogecoin : réponse 429 Too Many Requests").unwrap(),
             "Dogecoin service: response 429 Too Many Requests"
         );
         for prefix in [
@@ -13962,6 +14245,162 @@ mod tests {
         ] {
             assert!(sources.iter().any(|s| s.contains(message)), "message absent du code : {message}");
             assert!(EXACT_ERROR_TRANSLATIONS.iter().any(|(fr, _)| *fr == message), "sans traduction : {message}");
+        }
+    }
+
+    /// An order whose answer was lost is followed: CoW may have it.
+    #[test]
+    fn a_cow_order_whose_answer_was_lost_is_followed() {
+        let uid = format!("0x{}", "ab".repeat(56));
+        let lost = cow_order_sent(Err(wallet_flow::maybe_sent(&uid)));
+        assert_eq!(lost.unwrap(), (uid.clone(), true));
+        assert_eq!(cow_order_sent(Ok::<_, &str>(uid.clone())), Ok((uid, false)));
+        // What must not change: nothing was ordered.
+        for error in [
+            "ordre CoW refusé : InsufficientBalance",
+            "autorisation envoyée (0xab) mais pas encore confirmée par le réseau — relancez l'échange dans un instant (l'autorisation restera acquise)",
+        ] {
+            assert_eq!(cow_order_sent(Err(error)), Err(error));
+        }
+    }
+
+    /// A site answered too late has not learned that its payment left: the user is told, whether
+    /// the answer went out or not. What was only signed has nothing to warn of.
+    #[test]
+    fn a_payment_the_site_no_longer_waits_for_is_told() {
+        let failed = || Err("demande introuvable ou expirée".to_string());
+        assert_eq!(site_answered(true, true, Ok(())), Ok(true));
+        for (waiting, answered) in [(false, Ok(())), (false, failed()), (true, failed())] {
+            let told = site_answered(true, waiting, answered).unwrap_err();
+            assert_eq!(told, translate_error(WC_SENT_TOO_LATE));
+        }
+        assert_eq!(site_answered(false, false, Ok(())), Ok(true));
+        let told = site_answered(false, true, failed());
+        assert_eq!(told.unwrap_err(), failed().unwrap_err());
+    }
+
+    /// The code of a function of this file, whatever the line ends that Git gave it.
+    fn code_of(name: &str) -> &'static str {
+        let (_, code) = include_str!("lib.rs").split_once(name).unwrap();
+        code.split_once("\n}").unwrap().0.trim_end()
+    }
+
+    /// What waits for a confirmation when the wallet locks is refused: the secure window closes,
+    /// and every dialog of the operating system goes through the function that looks at the lock.
+    #[test]
+    fn the_lock_refuses_what_waits_for_a_confirmation() {
+        assert!(code_of("\nfn forget_session(").contains("refuse_open_confirmations(app);"));
+        let refuse = code_of("\nfn refuse_open_confirmations(");
+        assert!(refuse.contains("LOCKS.fetch_add(1") && refuse.contains("answer.send(false)"));
+        let ask = code_of("\nfn ask_native(");
+        let (_, answered) = ask.split_once(".blocking_show();").unwrap();
+        assert!(answered.contains("confirmed && LOCKS.load(Ordering::SeqCst) == locks"));
+        let (code, _) = include_str!("lib.rs").split_once("\nmod tests {").unwrap();
+        assert_eq!(code.matches(".blocking_show()").count(), 1);
+        assert!(code_of("\nfn secure_confirm(").ends_with("\n    accepted && !locked"));
+    }
+
+    /// A command that is not `async` runs on the main thread: a dialog opened from there freezes the
+    /// window, and the lock waits behind it.
+    #[test]
+    fn no_dialog_is_opened_from_the_main_thread() {
+        let (code, _) = include_str!("lib.rs").split_once("\nmod tests {").unwrap();
+        let mut looked_at = 0;
+        for command in code.split("\n#[tauri::command]").skip(1) {
+            let (body, _) = command.split_once("\n}").unwrap();
+            let line = body.lines().find(|l| l.contains("fn ")).unwrap();
+            if line.starts_with("async fn ") {
+                continue;
+            }
+            looked_at += 1;
+            for dialog in [
+                "blocking_",
+                "_native(",
+                "secure_confirm(",
+                "shielded_dialog(",
+            ] {
+                assert!(!body.contains(dialog), "{line} {dialog}");
+            }
+        }
+        assert!(looked_at > 40);
+    }
+
+    /// A SwapKit deposit is dated by its provider: looked at again between the user's answer, which
+    /// can take hours, and the payment.
+    #[test]
+    fn a_deposit_never_leaves_past_its_deadline() {
+        let code = code_of("\nasync fn swapkit_swap_transaction(");
+        let (_, answered) = code.split_once("swap_grace_period(").unwrap();
+        let (checked, _) = answered.split_once("send_deposit(").unwrap();
+        assert!(checked.contains("if !verified.in_time() {"));
+    }
+
+    /// The request of a site that is on screen when the wallet locks itself can still be
+    /// signed, with the password. Another wallet never gets it.
+    #[test]
+    fn the_lock_keeps_the_request_of_a_site() {
+        assert!(!code_of("\nfn forget_session(").contains("WcState"));
+        assert!(code_of("\nfn forget_wallet_connections(").contains(".prepared"));
+    }
+
+    /// The sites are only disconnected once the outcome of a reset or of a restore is known:
+    /// one that fails can leave the wallet, and its sites, where they were.
+    #[test]
+    fn the_sites_stay_with_the_wallet_they_know() {
+        let not_erased = "erased.is_err() && api::device_vault_exists(&dir)";
+        let not_replaced = "!api::wallet_was_replaced(&restored)";
+        for (command, change, stays) in [
+            ("\nasync fn reset_wallet(", "api::reset_wallet(", not_erased),
+            (
+                "\nfn restore_wallet_from_usb_blocking(",
+                "api::restore_wallet(",
+                not_replaced,
+            ),
+            (
+                "\nfn restore_wallet_blocking(",
+                "api::restore_wallet(",
+                not_replaced,
+            ),
+        ] {
+            let (before, after) = code_of(command).split_once(change).unwrap();
+            assert!(before.contains("forget_session(&app);"), "{command}");
+            assert!(!before.contains("_connections("), "{command}");
+            let (at_once, _) = after.split_once("t_err()").unwrap();
+            let settled = format!("settle_wallet_connections(&app, {stays});");
+            assert!(at_once.contains(&settled), "{command}");
+        }
+        let (_, gone) = code_of("\nfn settle_wallet_connections(")
+            .split_once("if !wallet_stays {")
+            .unwrap();
+        assert!(gone.trim_start().starts_with("forget_wallet_connections("));
+    }
+
+    /// The browser's own dialogs never open in the app: the dialog plugin replaces them with
+    /// calls that the page has no right to make, and must not get (a system dialog is only
+    /// ever opened by this file). Messages and questions go through `showNotice`.
+    #[test]
+    fn the_page_never_uses_the_browsers_dialogs() {
+        assert!(!include_str!("../capabilities/default.json").contains("dialog:"));
+        for (name, source) in [
+            ("main.js", include_str!("../../src/main.js")),
+            ("charts.js", include_str!("../../src/charts.js")),
+            ("confirm.js", include_str!("../../src/confirm.js")),
+            ("index.html", include_str!("../../src/index.html")),
+            ("confirm.html", include_str!("../../src/confirm.html")),
+        ] {
+            for (n, line) in source.lines().enumerate() {
+                let calls = ["alert(", "confirm(", "prompt("].iter().any(|dialog| {
+                    line.match_indices(dialog).any(|(at, _)| {
+                        !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    })
+                });
+                assert!(
+                    !calls || line.trim_start().starts_with("//"),
+                    "{name}:{}: {}",
+                    n + 1,
+                    line.trim()
+                );
+            }
         }
     }
 
@@ -14043,6 +14482,8 @@ mod tests {
         for message in [
             vault::WRONG_PASSWORD,
             vault::WRONG_BIOMETRIC_SECRET,
+            api::RESTORED_BUT_INCOMPLETE,
+            api::WINDOWS_HELLO_NOT_READY,
             "coffre de l'appareil illisible",
             "coffre de l'appareil : coûts Argon2 refusés",
             "coffre de l'appareil : secret de taille inattendue",
@@ -14052,6 +14493,7 @@ mod tests {
             "vérification du nouveau coffre de l'appareil",
             "vérification du nouveau coffre de l'appareil : contenu différent",
             "suppression de l'ancien coffre impossible",
+            "écriture du certificat de l'appareil impossible",
             "écriture du secret de l'appareil impossible (coffre OS indisponible)",
             "suppression du fichier du secret de l'appareil impossible",
             "secret biométrique de taille inattendue",
@@ -14088,6 +14530,10 @@ mod tests {
                 "device secret not found (neither in the OS credential store nor in a file) (OS credential store: x)",
             ),
             (
+                "secret de l'appareil introuvable (ni coffre OS, ni fichier) (coffre OS : lecture depuis le coffre natif de l'OS: x)",
+                "device secret not found (neither in the OS credential store nor in a file) (OS credential store: cannot read from the system credential store: x)",
+            ),
+            (
                 "clé privée de l'appareil introuvable (ni coffre OS, ni fichier)",
                 "device private key not found (neither in the OS credential store nor in a file)",
             ),
@@ -14107,7 +14553,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                translate_dynamic_error(message).as_deref(),
+                to_english(message).as_deref(),
                 Some(english),
                 "{message}"
             );
@@ -14159,7 +14605,7 @@ mod tests {
             ("sauvegarde incomplète sur la clé USB (part.asc absent)", "(part.asc missing)"),
             ("fichier de sauvegarde anormalement gros sur la clé USB (part.asc)", "(part.asc)"),
         ] {
-            assert!(translate_dynamic_error(message).is_some_and(|en| en.contains(english)), "{message}");
+            assert!(to_english(message).is_some_and(|en| en.contains(english)), "{message}");
         }
     }
 

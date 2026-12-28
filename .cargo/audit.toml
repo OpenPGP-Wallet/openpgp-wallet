@@ -5,7 +5,7 @@
 # (subtraction, division, Montgomery multiplication) could branch on secret data.
 # Ignored only because no fix reaches this dependency tree yet: there is no fixed
 # 0.5 release, and crypto-bigint 0.5.5 comes from k256 0.13 (Bitcoin, EVM and
-# Zcash keys), from Sequoia's cx448 (still on 0.5 in sequoia-openpgp 2.5.1) and
+# Zcash keys), from Sequoia's cx448 (still on 0.5 in sequoia-openpgp 2.6.0) and
 # from the Monero crates (monero-ed25519). Exploiting it needs an attacker able to
 # measure the timing or microarchitectural behavior of these operations on the
 # device. Listed in the v2.15.0 release notes. Remove this entry once k256,
@@ -30,4 +30,12 @@
 # builds), with no target-cpu or target-feature flag, so that code is never
 # compiled. Remove this entry once ed25519-dalek and the Monero crates are on
 # curve25519-dalek 5.1.0 or later.
-ignore = ["RUSTSEC-2026-0387", "RUSTSEC-2026-0459", "RUSTSEC-2026-0620"]
+#
+# RUSTSEC-2026-0724, zbus < 6.9.0: a message with an unknown header field can cut a
+# program off from D-Bus, the message bus of Linux desktops (local denial of service).
+# Ignored because the published app, for Windows, does not contain it: zbus comes from
+# tauri-plugin-opener, which uses it on Linux and the BSDs only (`cargo tree -i zbus
+# --target x86_64-pc-windows-msvc` prints nothing). No update reaches it yet:
+# tauri-plugin-opener 2.7.3, the latest, still requires zbus 5. Remove this entry once
+# tauri-plugin-opener is on zbus 6.9.0 or later.
+ignore = ["RUSTSEC-2026-0387", "RUSTSEC-2026-0459", "RUSTSEC-2026-0620", "RUSTSEC-2026-0724"]
