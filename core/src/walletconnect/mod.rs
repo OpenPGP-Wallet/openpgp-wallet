@@ -18,6 +18,7 @@ pub mod engine;
 mod relay;
 pub mod uri;
 
+use crate::durable;
 use anyhow::{anyhow, Context, Result};
 use engine::{Action, Engine, PendingRequest, PersistedState, Session, WcEvent};
 use std::path::{Path, PathBuf};
@@ -67,16 +68,23 @@ impl Inner {
         network
     }
 
-    /// Atomic write (temporary file, then rename): a power cut mid-write never leaves a
-    /// truncated file.
+    /// Whole or not at all, even after a power cut (see `durable`). The engine stays locked
+    /// meanwhile: the relay thread and a command never write the same temporary file at once.
     fn save(&self) -> Result<()> {
-        let content = serde_json::to_string_pretty(&self.engine().state)
-            .context("sérialisation de l'état WalletConnect")?;
-        let tmp = self.data_dir.join(format!("{STATE_FILE}.tmp"));
-        std::fs::write(&tmp, content).context("écriture de l'état WalletConnect")?;
-        std::fs::rename(&tmp, self.data_dir.join(STATE_FILE))
-            .context("écriture de l'état WalletConnect")
+        let path = self.data_dir.join(STATE_FILE);
+        let engine = self.engine();
+        durable::write_json(&path, &engine.state).context("écriture de l'état WalletConnect")
     }
+}
+
+/// The saved state. A file that is there but cannot be read for now is an error: started
+/// again from nothing and saved, it would lose every connection. A damaged one is not kept
+/// aside: it holds connection keys, and nothing the user could get back from it.
+fn saved_state(data_dir: &Path) -> Result<PersistedState> {
+    let path = data_dir.join(STATE_FILE);
+    let state = durable::json_to_change(&path)?;
+    let _ = std::fs::remove_file(path.with_extension("damaged"));
+    Ok(state)
 }
 
 /// Session as displayed (without any key).
@@ -98,12 +106,8 @@ impl WalletConnect {
     /// Loads the saved state and starts the relay thread (which only connects when
     /// there is a channel to listen to).
     pub fn start(data_dir: &Path, events: EventSink) -> Result<Self> {
-        let state: PersistedState = std::fs::read_to_string(data_dir.join(STATE_FILE))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
         let inner = Arc::new(Inner {
-            engine: Mutex::new(Engine::new(state)?),
+            engine: Mutex::new(Engine::new(saved_state(data_dir)?)?),
             data_dir: data_dir.to_path_buf(),
             events,
         });
@@ -217,5 +221,38 @@ impl WalletConnect {
             .proposal(id)
             .map(|p| p.peer.clone())
             .ok_or_else(|| anyhow!("proposition de connexion introuvable ou expirée"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Held by another program (a folder has its name), the connections are neither forgotten
+    /// nor written over; damaged, they are started again and no key is left behind.
+    #[test]
+    fn saved_connections_are_never_written_over_unread() {
+        let dir = std::env::temp_dir().join(format!("pgp_wallet_wc_state_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = || WalletConnect::start(&dir, Arc::new(|_| {}));
+        let path = dir.join(STATE_FILE);
+        std::fs::create_dir(&path).unwrap();
+        let error = start().map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("rien n'a été changé"), "{error}");
+        std::fs::remove_dir(&path).unwrap();
+
+        let first = start().unwrap().inner.engine().state.client_seed.clone();
+        assert_eq!(first.len(), 64);
+        assert_eq!(start().unwrap().inner.engine().state.client_seed, first);
+
+        std::fs::write(&path, &std::fs::read(&path).unwrap()[..40]).unwrap();
+        assert_ne!(start().unwrap().inner.engine().state.client_seed, first);
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [STATE_FILE]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

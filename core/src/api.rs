@@ -1663,7 +1663,8 @@ fn restore_wallet_with(
 /// Local state tied to a seed (shielded Zcash database, Monero state), deleted when
 /// this device's wallet changes. Also the recipients already paid: otherwise the
 /// "new address" warning would disappear for a different wallet (at worst, a few
-/// extra warnings if the same wallet comes back).
+/// extra warnings if the same wallet comes back). And what a write cut short, or a
+/// damaged file set aside, may have left of them (see `durable`).
 ///
 /// Background syncs are stopped first (see `seed_state`). A file that cannot be
 /// deleted is an error: the reset or restore stops BEFORE touching the vault,
@@ -1680,7 +1681,11 @@ fn remove_seed_bound_state(data_dir: &Path) -> Result<()> {
             "zcash_shielded.sqlite-wal",
             "zcash_shielded.sqlite-shm",
             "monero_wallet.json",
+            "monero_wallet.tmp",
+            "monero_wallet.damaged",
             "sent_recipients.json",
+            "sent_recipients.json.tmp",
+            "sent_recipients.damaged",
         ] {
             remove_with_retry(&data_dir.join(file)).map_err(|_| {
                 anyhow::anyhow!("effacement de {file} impossible : le fichier est encore ouvert (autre programme ?) — rien n'a été supprimé, fermez l'app puis recommencez")
@@ -9360,6 +9365,8 @@ mod tests {
             "external_wallets.json",
             "hardware_accounts.json",
             "custom_networks.json",
+            "sent_recipients.json",
+            "recipients.json",
         ] {
             std::fs::create_dir_all(dir.join(file)).unwrap();
         }
@@ -9368,10 +9375,30 @@ mod tests {
         assert!(crate::external_wallets::list_wallets(&dir).is_empty());
         assert!(crate::hardware::list_accounts(&dir).is_empty());
         assert!(crate::custom_networks::list(&dir).is_empty());
+        assert!(crate::sent_recipients::addresses(&dir).is_empty());
+        assert!(crate::messaging::list_recipients(&dir).is_empty());
 
         let address = "0xDad77910DbDFdE764fC21FCD4E74D71bBACA6D8D";
         let (network, label) = ("evm_mainnet", "Alice");
-        let changes: [(&str, Result<()>); 12] = [
+        let key = generate_pgp_identity(label, "mot de passe").unwrap().0;
+        let key = std::str::from_utf8(&key).unwrap();
+        let changes: [(&str, Result<()>); 16] = [
+            (
+                "address paid",
+                crate::sent_recipients::record_sent(&dir, network, address),
+            ),
+            (
+                "message key",
+                crate::messaging::add_recipient(&dir, label, key),
+            ),
+            (
+                "message key replaced",
+                crate::messaging::recipient_key_change(&dir, label, key).map(|_| ()),
+            ),
+            (
+                "no message key",
+                crate::messaging::remove_recipient(&dir, label),
+            ),
             ("profile", create_profile(&dir, None, label).map(|_| ())),
             ("archive", archive_profile(&dir, 0)),
             ("unarchive", unarchive_profile(&dir, 0)),
@@ -9942,7 +9969,11 @@ mod tests {
         let files = [
             "zcash_shielded.sqlite",
             "monero_wallet.json",
+            "monero_wallet.tmp",
+            "monero_wallet.damaged",
             "sent_recipients.json",
+            "sent_recipients.json.tmp",
+            "sent_recipients.damaged",
         ];
         let plant = || {
             files

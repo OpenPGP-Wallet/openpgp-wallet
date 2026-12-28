@@ -8764,7 +8764,11 @@ function renderRecipientList() {
     const removeBtn = document.createElement("button");
     removeBtn.textContent = t("message.removeRecipient");
     removeBtn.addEventListener("click", async () => {
-      await invoke("remove_recipient", { label: r.label });
+      try {
+        await invoke("remove_recipient", { label: r.label });
+      } catch (e) {
+        showNotice(String(e));
+      }
       loadRecipients();
     });
 

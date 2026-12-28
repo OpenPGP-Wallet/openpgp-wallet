@@ -764,8 +764,6 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     // core/src/messaging.rs
     ("clé publique PGP invalide", "invalid PGP public key"),
     ("au moins un destinataire est requis", "at least one recipient is required"),
-    ("lecture du carnet de destinataires", "reading the recipient book"),
-    ("carnet de destinataires corrompu", "recipient book corrupted"),
     ("écriture du carnet de destinataires", "writing the recipient book"),
     ("initialisation de l'armure PGP", "PGP armor initialization"),
     ("initialisation du chiffreur PGP", "PGP encryptor initialization"),
@@ -10597,9 +10595,10 @@ fn get_own_certificate(app: tauri::AppHandle) -> Result<CertInfoDto, String> {
 #[tauri::command]
 fn list_recipients(app: tauri::AppHandle) -> Result<Vec<RecipientDto>, String> {
     let dir = data_dir(&app)?;
-    messaging::list_recipients(&dir)
-        .map(|v| v.into_iter().map(Into::into).collect())
-        .t_err()
+    Ok(messaging::list_recipients(&dir)
+        .into_iter()
+        .map(Into::into)
+        .collect())
 }
 
 #[tauri::command]
