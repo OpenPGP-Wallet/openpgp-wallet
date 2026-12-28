@@ -1142,7 +1142,7 @@ const I18N = {
     "swap.twoStepHint":
       "Pas de route directe : l'échange se fait en 2 étapes. 1) {from} → {via} ({first}), reçu sur votre propre adresse. 2) Dès que {via} est arrivé, l'app vous propose {via} → {to} ({second}), avec une seconde confirmation.",
     "swap.previewRoute": "Étape 1 sur 2 : vers {via} ({first}). Ensuite, {via} → {to} ({second}) vous sera proposé dès l'arrivée de {via}.",
-    "swap.routeStep1Sent": "Étape 1 envoyée : l'étape 2 vous sera proposée dès l'arrivée de {via}.",
+    "swap.routeStep1Sent": "L'étape 2 vous sera proposée dès l'arrivée de {via}.",
     "swap.routeWaiting": "Échange en 2 étapes vers {to} : en attente de l'arrivée de {via} (étape 1). Entre deux réseaux, cela peut prendre jusqu'à une heure.",
     "swap.routeReady": "Étape 1 terminée : +{amount} {via} reçus. Étape 2 prête : {via} → {to}.",
     "swap.routeReadyToast": "{via} reçu : l'étape 2 de votre échange est prête.",
@@ -1171,6 +1171,7 @@ const I18N = {
     "swap.previewCostHigh":
       "Coût élevé pour cet échange : vérifiez le montant. Sur un petit montant, les frais fixes du réseau pèsent lourd.",
     "swap.cowOrderSent": "Ordre envoyé à CoW — en attente d'exécution (au plus {minutes} min).",
+    "swap.cowOrderMaybe": "Connexion perdue pendant l'envoi : CoW a peut-être l'ordre, et peut l'exécuter pendant {minutes} min au plus. Vérifiez-le avant d'en passer un autre.",
     "swap.cowOrderFilled": "Ordre exécuté : les fonds sont arrivés.",
     "swap.cowOrderExpired": "Ordre expiré sans être exécuté : rien n'a été échangé.",
     "swap.cowOrderCancelled": "Ordre annulé : rien n'a été échangé.",
@@ -1983,7 +1984,7 @@ const I18N = {
     "swap.twoStepHint":
       "No direct route: the swap takes 2 steps. 1) {from} → {via} ({first}), received on your own address. 2) As soon as the {via} arrives, the app offers {via} → {to} ({second}), with a second confirmation.",
     "swap.previewRoute": "Step 1 of 2: to {via} ({first}). Then {via} → {to} ({second}) will be offered as soon as the {via} arrives.",
-    "swap.routeStep1Sent": "Step 1 sent: step 2 will be offered as soon as the {via} arrives.",
+    "swap.routeStep1Sent": "Step 2 will be offered as soon as the {via} arrives.",
     "swap.routeWaiting": "2-step swap to {to}: waiting for the {via} to arrive (step 1). Across networks this can take up to an hour.",
     "swap.routeReady": "Step 1 done: +{amount} {via} received. Step 2 ready: {via} → {to}.",
     "swap.routeReadyToast": "{via} received: step 2 of your swap is ready.",
@@ -2009,6 +2010,7 @@ const I18N = {
     "swap.previewCostTitle": "Gap between the value sent and the value received at market price, fees included",
     "swap.previewCostHigh": "High cost for this swap: check the amount. On a small amount, fixed network fees weigh heavily.",
     "swap.cowOrderSent": "Order sent to CoW — waiting for execution (at most {minutes} min).",
+    "swap.cowOrderMaybe": "Connection lost while sending: CoW may have the order, and can execute it for at most {minutes} min. Check it before placing another one.",
     "swap.cowOrderFilled": "Order executed: the funds have arrived.",
     "swap.cowOrderExpired": "Order expired without being executed: nothing was swapped.",
     "swap.cowOrderCancelled": "Order cancelled: nothing was swapped.",
@@ -2668,8 +2670,8 @@ function showNotice(message, action = null) {
       focused?.focus({ preventScroll: true });
       resolve(accepted);
     };
-    // textContent, never innerHTML: an error can carry text from the network.
-    document.getElementById("notice-text").textContent = String(message);
+    // Words, or nodes of the page; never innerHTML: an error can carry text from the network.
+    document.getElementById("notice-text").replaceChildren(message);
     noticeAcceptBtn.textContent = action ?? "";
     noticeAcceptBtn.classList.toggle("hidden", !action);
     noticeCloseBtn.textContent = t(action ? "common.cancel" : "common.close");
@@ -2699,10 +2701,11 @@ const outcomeIsSeen = (modal, el) => el.isConnected && !modal.classList.contains
 
 function showPaymentDone(modal, el) {
   if (outcomeIsSeen(modal, el)) return;
-  // Its words only: the label of a link would read as one more sentence.
-  const words = el.cloneNode(true);
-  words.querySelectorAll("button").forEach((button) => button.remove());
-  showNotice(words.textContent.trim());
+  // The line itself: its link still opens the order or the transfer, and what becomes of it
+  // still changes the words.
+  const line = document.createDocumentFragment();
+  line.append(...el.childNodes);
+  showNotice(line);
 }
 
 function showPaymentError(modal, el, message) {
@@ -8490,8 +8493,8 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
     refreshAllBalances();
   } catch (e) {
     showPaymentError(swapPreviewModal, errorEl, String(e));
-    // As for a send. A CoW order is no transaction: no history lists it by its identifier.
-    const maybeSent = step.protocol === "cow" ? null : maybeSentId(String(e));
+    // As for a send.
+    const maybeSent = maybeSentId(String(e));
     if (maybeSent) {
       rememberRecentSend(fromCoin, fromNetwork, fromAddress, maybeSent, amount, true);
       refreshAllBalances();
@@ -8691,7 +8694,7 @@ function trackCowOrder(successEl, network, order) {
   const setText = (key, vars) => {
     text.textContent = t(key, vars);
   };
-  setText("swap.cowOrderSent", { minutes: 30 });
+  setText(order.uncertain ? "swap.cowOrderMaybe" : "swap.cowOrderSent", { minutes: 30 });
   successEl.replaceChildren(text);
   if (order.explorer_url) {
     const link = document.createElement("button");
@@ -8726,6 +8729,8 @@ function trackCowOrder(successEl, network, order) {
       setText("swap.cowOrderUnknown");
       return;
     }
+    // CoW knows it, whatever became of its answer.
+    if (status) setText("swap.cowOrderSent", { minutes: 30 });
     setTimeout(poll, COW_ORDER_POLL_MS);
   };
   setTimeout(poll, COW_ORDER_POLL_MS);

@@ -9801,6 +9801,20 @@ fn cow_transaction_lines(
 struct CowOrderDto {
     uid: String,
     explorer_url: Option<String>,
+    /// CoW's answer was lost: it may have the order or not (see `cow_order_sent`).
+    uncertain: bool,
+}
+
+/// The identifier of an order handed to CoW, and whether its answer was lost. Such an order is
+/// followed like the others: CoW may execute it, and it is no transaction, so no history lists it.
+fn cow_order_sent<E: std::fmt::Display>(sent: Result<String, E>) -> Result<(String, bool), E> {
+    match sent {
+        Ok(uid) => Ok((uid, false)),
+        Err(e) => match wallet_flow::maybe_sent_id(&e.to_string()) {
+            Some(uid) => Ok((uid.to_string(), true)),
+            None => Err(e),
+        },
+    }
 }
 
 #[tauri::command]
@@ -9879,12 +9893,13 @@ async fn cow_swap_transaction(
         )?;
 
         // Native coin: EthFlow transaction; token: signed order.
-        let uid = if sell.native {
-            api::send_cow_eth_flow(&dir, &password, net, &order, gas_price, profile_index)
-                .t_err()?
-                .1
+        let (uid, uncertain) = if sell.native {
+            let (_, uid) =
+                api::send_cow_eth_flow(&dir, &password, net, &order, gas_price, profile_index)
+                    .t_err()?;
+            (uid, false)
         } else {
-            api::send_cow_swap(
+            cow_order_sent(api::send_cow_swap(
                 &dir,
                 &password,
                 net,
@@ -9892,12 +9907,13 @@ async fn cow_swap_transaction(
                 &order,
                 gas_price,
                 profile_index,
-            )
+            ))
             .t_err()?
         };
         Ok(CowOrderDto {
             explorer_url: cow::explorer_order_url(&network, &uid),
             uid,
+            uncertain,
         })
     })
     .await
@@ -14152,6 +14168,22 @@ mod tests {
 
     /// A site answered too late has not learned that its payment left: the user is told, whether
     /// the answer went out or not. What was only signed has nothing to warn of.
+    /// An order whose answer was lost is followed: CoW may have it.
+    #[test]
+    fn a_cow_order_whose_answer_was_lost_is_followed() {
+        let uid = format!("0x{}", "ab".repeat(56));
+        let lost = cow_order_sent(Err(wallet_flow::maybe_sent(&uid)));
+        assert_eq!(lost.unwrap(), (uid.clone(), true));
+        assert_eq!(cow_order_sent(Ok::<_, &str>(uid.clone())), Ok((uid, false)));
+        // What must not change: nothing was ordered.
+        for error in [
+            "ordre CoW refusé : InsufficientBalance",
+            "autorisation envoyée (0xab) mais pas encore confirmée par le réseau — relancez l'échange dans un instant (l'autorisation restera acquise)",
+        ] {
+            assert_eq!(cow_order_sent(Err(error)), Err(error));
+        }
+    }
+
     #[test]
     fn a_payment_the_site_no_longer_waits_for_is_told() {
         let failed = || Err("demande introuvable ou expirée".to_string());
