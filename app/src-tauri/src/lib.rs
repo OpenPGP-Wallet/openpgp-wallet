@@ -14163,6 +14163,20 @@ mod tests {
         }
     }
 
+    /// The page keeps in view a payment that may have left: it knows it by these words, in
+    /// both languages.
+    #[test]
+    fn the_page_knows_a_payment_that_may_have_left() {
+        let page = include_str!("../../src/main.js");
+        assert!(
+            page.contains(r"/transaction (\S+) (?:est peut-être partie|may have gone through)/")
+        );
+        let message = wallet_flow::maybe_sent("0xab").to_string();
+        assert!(message.contains("transaction 0xab est peut-être partie"));
+        let message = to_english(&message).unwrap();
+        assert!(message.contains("transaction 0xab may have gone through"));
+    }
+
     /// Token contracts and mints written in the UI (payment requests only: a send only
     /// passes the token identifier) identical to the Rust registry, both ways, networks
     /// included, so a QR code cannot designate a different contract from the one sends

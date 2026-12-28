@@ -881,6 +881,7 @@ const I18N = {
     "wallet.historyViewLink": "Voir ↗",
     "wallet.historyConfirmed": "Confirmée",
     "wallet.historyPending": "En attente",
+    "wallet.historyMaybeSent": "Peut-être partie",
     "wallet.historyFailed": "Échouée",
     "wallet.feeCalculating": "Calcul des frais…",
     "wallet.feeAddressUnavailable": "Adresse indisponible.",
@@ -1719,6 +1720,7 @@ const I18N = {
     "wallet.historyViewLink": "View ↗",
     "wallet.historyConfirmed": "Confirmed",
     "wallet.historyPending": "Pending",
+    "wallet.historyMaybeSent": "May have been sent",
     "wallet.historyFailed": "Failed",
     "wallet.feeCalculating": "Calculating fees…",
     "wallet.feeAddressUnavailable": "Address unavailable.",
@@ -5707,47 +5709,65 @@ function normalizeTxId(id) {
   return String(id).toLowerCase().replace(/^0x/, "");
 }
 
-function rememberRecentSend(coin, network, id, amount) {
+// `uncertain`: its answer was lost, so it may never have left (see `maybeSentId`).
+function rememberRecentSend(coin, network, id, amount, uncertain = false) {
   const address = addressForCoin(coin, network);
   if (!address || typeof id !== "string" || !id) return;
-  const send = { coin, network, address, id, amount, at: Date.now(), explorerUrl: null };
+  const send = { coin, network, address, id, amount, uncertain, at: Date.now(), explorerUrl: null };
   recentSends.push(send);
   invoke("tx_explorer_url", { network, tx: id }).then((url) => { send.explorerUrl = url; }).catch(() => {});
 }
 
-// Sends for `network`/`address` still missing from `entries`, newest first. Listed
-// = same identifier. TAO's history designates a transaction by block and position, not
-// by its hash: there, each send newer than the oldest one expected stands in for one of
-// them, once, oldest to newest. Not on the other networks: a payment that failed, or an
-// earlier one, would hide the one just made.
+// The transaction of a "maybe sent" message (`wallet_flow::maybe_sent`), in either language;
+// `null` for any other message.
+function maybeSentId(message) {
+  return message.match(/transaction (\S+) (?:est peut-être partie|may have gone through)/)?.[1] ?? null;
+}
+
+// Sends of `coin` for `network`/`address` still missing from `entries`, newest first (a
+// network's coin and its tokens share the address, never a send). Listed = same identifier.
+// TAO's history designates a transaction by block and position, not by its hash: there, a
+// send stands in, once, for the one made closest to it, of the same amount if there is one.
+// Not on the other networks: a payment that failed, or an earlier one, would hide the one
+// just made.
 const taoStandIns = new Set();
 
-function recentSendsAwaiting(network, address, entries) {
+function recentSendsAwaiting(coin, network, address, entries) {
   const now = Date.now();
-  const ids = new Set(entries.map((tx) => normalizeTxId(tx.id)));
+  const listed = new Map(entries.map((tx) => [normalizeTxId(tx.id), tx]));
   const mine = recentSends.filter((send) => send.network === network && send.address === address && now - send.at < RECENT_SEND_MAX_AGE_MS);
-  let waiting = mine.filter((send) => !ids.has(normalizeTxId(send.id))).sort((a, b) => a.at - b.at);
-  if (waiting.length && network === "tao_mainnet") {
-    const since = waiting[0].at / 1000 - 120;
-    const newer = entries.filter((tx) => tx.kind === "sent" && !taoStandIns.has(tx.id) && tx.timestamp_unix != null && tx.timestamp_unix >= since).slice(-waiting.length);
-    newer.forEach((tx) => taoStandIns.add(tx.id));
-    waiting = waiting.slice(newer.length);
+  // A token transfer that failed is listed with the network's coin, which paid the fee, and
+  // never with the token.
+  for (const send of mine) {
+    if (listed.get(normalizeTxId(send.id))?.status === "failed") send.failed = true;
+  }
+  let waiting = mine.filter((send) => send.coin === coin && !listed.has(normalizeTxId(send.id))).sort((a, b) => b.at - a.at);
+  if (network === "tao_mainnet") {
+    for (const tx of [...entries].reverse()) {
+      if (tx.kind !== "sent" || tx.timestamp_unix == null || taoStandIns.has(tx.id)) continue;
+      const gap = (send) => Math.abs(send.at / 1000 - tx.timestamp_unix);
+      const near = waiting.filter((send) => send.at / 1000 - 120 <= tx.timestamp_unix).sort((a, b) => gap(a) - gap(b));
+      const stoodFor = near.find((send) => Number(send.amount) === Math.abs(Number(tx.amount))) ?? near[0];
+      if (!stoodFor) continue;
+      taoStandIns.add(tx.id);
+      waiting = waiting.filter((send) => send !== stoodFor);
+    }
   }
   for (let i = recentSends.length - 1; i >= 0; i--) {
     const send = recentSends[i];
-    const forget = now - send.at >= RECENT_SEND_MAX_AGE_MS || (send.network === network && send.address === address && !waiting.includes(send));
-    if (forget) recentSends.splice(i, 1);
+    const here = send.coin === coin && send.network === network && send.address === address;
+    if (now - send.at >= RECENT_SEND_MAX_AGE_MS || (here && !waiting.includes(send))) recentSends.splice(i, 1);
   }
-  return waiting.reverse();
+  return waiting;
 }
 
-// History row for a pending send, in the same format as the others.
+// History row for a send the history does not list, in the same format as the others.
 function recentSendEntry(send) {
   const price = TEST_NETWORKS.includes(send.network) ? null : priceForCoin(send.coin);
   return {
     id: send.id,
     timestamp_unix: Math.floor(send.at / 1000),
-    status: "pending",
+    status: send.failed ? "failed" : send.uncertain ? "uncertain" : "pending",
     kind: "sent",
     amount: `-${send.amount}`,
     usd_value: price != null ? Number(send.amount) * price : null,
@@ -5769,6 +5789,7 @@ function recheckHistoryLater(container, reload) {
 function historyStatusLabel(status) {
   if (status === "confirmed") return t("wallet.historyConfirmed");
   if (status === "pending") return t("wallet.historyPending");
+  if (status === "uncertain") return t("wallet.historyMaybeSent");
   if (status === "failed") return t("wallet.historyFailed");
   return status;
 }
@@ -5897,10 +5918,10 @@ async function renderHistory(coin, container, networkEl) {
   const { symbol, decimals, custom } = ASSET_BY_COIN[coin] ?? {};
   // Sends of this session that `entries` does not list (yet), looked for again a little later.
   const showWaiting = (entries) => {
-    const waiting = recentSendsAwaiting(network, address, entries);
+    const waiting = recentSendsAwaiting(coin, network, address, entries);
     // Amount as entered, never cut.
     waiting.forEach((send) => container.appendChild(buildHistoryRow(recentSendEntry(send), symbol)));
-    if (waiting.length) recheckHistoryLater(container, () => renderHistory(coin, container, networkEl));
+    if (waiting.some((send) => !send.failed)) recheckHistoryLater(container, () => renderHistory(coin, container, networkEl));
   };
   try {
     // Tokens (Rust registry): a dedicated command; the UI only sends the token
@@ -7268,6 +7289,12 @@ sendPreviewConfirmBtn.addEventListener("click", withBusyButton(sendPreviewConfir
     refreshBalance(context.card);
   } catch (e) {
     showError(errorEl, String(e));
+    // It may have left: kept in view, so that it is not made again too soon.
+    const maybeSent = maybeSentId(String(e));
+    if (maybeSent) {
+      rememberRecentSend(context.coin, network, maybeSent, amount, true);
+      refreshBalance(context.card);
+    }
   } finally {
     document.getElementById("send-password").value = "";
   }

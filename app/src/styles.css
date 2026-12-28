@@ -3005,6 +3005,10 @@ h2 .coin-icon-inline,
   color: var(--muted);
 }
 
+.history-status-uncertain {
+  color: var(--warning);
+}
+
 .history-status-failed {
   color: var(--danger);
 }
