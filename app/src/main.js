@@ -2611,7 +2611,9 @@ function showView(name) {
   for (const [key, el] of Object.entries(views)) {
     el.classList.toggle("hidden", key !== name);
   }
-  if (name === "dashboard") updateBackupReminder();
+  if (name !== "dashboard") return;
+  updateBackupReminder();
+  restartAutoLock();
 }
 
 // A background event (sync, monitoring) arriving outside the dashboard (locked,
@@ -2714,20 +2716,20 @@ function moveToNotice(el) {
   showNotice(line);
 }
 
-// On screen, but perhaps nobody is there to read it: the lock looks at the date (see
-// `closeWindows`).
-const dateOutcome = (el) => {
-  el.dataset.toldAt = Date.now();
+// On screen, but perhaps nobody is there to read it: the next move of the user takes the mark off
+// (see `resetAutoLockTimer`), and the lock keeps a line that still has it (see `closeWindows`).
+const markUnread = (el) => {
+  el.dataset.unread = "";
 };
 
 function showPaymentDone(modal, el) {
-  if (outcomeIsSeen(modal, el)) dateOutcome(el);
+  if (outcomeIsSeen(modal, el)) markUnread(el);
   else moveToNotice(el);
 }
 
 function showPaymentError(modal, el, message) {
   showError(el, message);
-  if (outcomeIsSeen(modal, el)) dateOutcome(el);
+  if (outcomeIsSeen(modal, el)) markUnread(el);
   else moveToNotice(el);
 }
 
@@ -2745,7 +2747,16 @@ noticeAcceptBtn.addEventListener("click", () => answerNotice?.(true));
 noticeCloseBtn.addEventListener("click", () => answerNotice?.(false));
 // Heard before the windows behind, which stay open; the countdown of a send is in front.
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || !answerNotice || sendCountdown) return;
+  if (!answerNotice || sendCountdown || !["Escape", "Enter", " "].includes(e.key)) return;
+  // Nobody for a minute: the message may have come meanwhile. The key that brings the user back, or
+  // wakes the screen up, does not close it unread, even held down.
+  if (e.repeat || Date.now() - lastActivityReset > 60 * 1000) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    resetAutoLockTimer();
+    return;
+  }
+  if (e.key !== "Escape") return;
   e.stopImmediatePropagation();
   answerNotice(false);
 }, true);
@@ -3455,16 +3466,17 @@ thorAddressConfirmBtn.addEventListener("click", withBusyButton(thorAddressConfir
 // (the passwords of a new kit, a drive being written, a shared account being set up) and what waits for
 // an answer, or to be read. A question of the page is answered by no (see `showNotice`). A
 // payment that is leaving keeps its window open (see `withoutExit`). What became of a payment
-// since the last move of the user has not been read: it stays, in a message.
+// since the last move of the user has not been read: it stays, in a message. So does a swap still
+// on its way: how it ends will be written there.
 const OPEN_WHEN_LOCKED = ["regenerate-backup-result-modal", "usb-modal", "backup-check-modal", "frost-modal", "wc-proposal-modal", "wc-request-modal", "send-countdown-modal", "notice-modal"];
 
 function closeWindows() {
   for (const modal of document.querySelectorAll(".modal-overlay:not(.hidden)")) {
     const question = modal === noticeModal && !noticeAcceptBtn.classList.contains("hidden");
     if (OPEN_WHEN_LOCKED.includes(modal.id) && !question) continue;
-    const unread = [...modal.querySelectorAll("[data-told-at]:not(.hidden)")].filter((line) => line.dataset.toldAt > lastActivityReset);
+    const kept = question ? [] : [...modal.querySelectorAll("p:not(.hidden)")].filter((line) => "unread" in line.dataset || line.querySelector("[data-on-its-way]"));
     modal.querySelector('[id$="-cancel"], [id$="-close"], [id$="-close-x"], [id$="-back"]')?.click();
-    if (modal.classList.contains("hidden")) unread.forEach(moveToNotice);
+    if (modal.classList.contains("hidden")) kept.forEach(moveToNotice);
   }
   // Every password field, shown in clear or not (see `enhancePasswordField`).
   document.querySelectorAll("[data-pw-enhanced]").forEach((input) => {
@@ -3502,21 +3514,27 @@ function autoLock() {
   if (!views.dashboard.classList.contains("hidden")) lockWallet();
 }
 
-function resetAutoLockTimer() {
-  // Throttle: "mousemove"/"scroll" can fire hundreds of times per second, and
-  // recreating a setTimeout each time is pointless work for a 10-minute delay.
-  // One-second precision is plenty and avoids that churn during any mouse movement.
-  const now = Date.now();
-  const idle = now - lastActivityReset;
-  if (idle >= 0 && idle < 1000) return;
-  // The time was over, and its timer had not run yet: the computer slept.
-  if (idle > AUTO_LOCK_MS) autoLock();
-  lastActivityReset = now;
-  if (autoLockTimer) clearTimeout(autoLockTimer);
+function restartAutoLock() {
+  lastActivityReset = Date.now();
+  clearTimeout(autoLockTimer);
   autoLockTimer = setTimeout(autoLock, AUTO_LOCK_MS);
 }
 
-["mousemove", "keydown", "mousedown", "scroll"].forEach((evt) => {
+function resetAutoLockTimer() {
+  // Throttle: "mousemove"/"wheel" can fire hundreds of times per second, and
+  // recreating a setTimeout each time is pointless work for a 10-minute delay.
+  // One-second precision is plenty and avoids that churn during any mouse movement.
+  const idle = Date.now() - lastActivityReset;
+  if (idle >= 0 && idle < 1000) return;
+  // The time was over, and its timer had not run yet: the computer slept.
+  if (idle > AUTO_LOCK_MS) autoLock();
+  restartAutoLock();
+  // Somebody is there: what is on screen is read, except behind a message.
+  if (!answerNotice) document.querySelectorAll("[data-unread]").forEach((line) => delete line.dataset.unread);
+}
+
+// What only a user does: the page can scroll by itself, when a line above comes or goes.
+["mousemove", "keydown", "mousedown", "wheel", "touchstart"].forEach((evt) => {
   document.addEventListener(evt, resetAutoLockTimer, { passive: true });
 });
 resetAutoLockTimer();
@@ -7443,7 +7461,7 @@ async function showSentTransaction(successEl, network, tx) {
   id.textContent = tx;
   successEl.replaceChildren(text, id);
   successEl.classList.remove("hidden");
-  dateOutcome(successEl);
+  markUnread(successEl);
   const url = await invoke("tx_explorer_url", { network, tx }).catch(() => null);
   if (!url) return;
   const link = document.createElement("button");
@@ -8674,9 +8692,13 @@ const SWAP_BAD_NEWS = new Set([
   "swap.swapkit.refunded", "swap.swapkit.failed", "swap.swapkit.unknown",
 ]);
 
+// Still followed: the lock keeps its line (see `closeWindows`).
+const SWAP_ON_ITS_WAY = new Set(["swap.cowOrderSent", "swap.cowOrderMaybe", "swap.lifiSent", "swap.swapkit.sent", "swap.swapkit.processing"]);
+
 function showSwapNews(text, key, vars) {
   const words = t(key, vars);
-  if (text.parentElement && text.textContent !== words) dateOutcome(text.parentElement);
+  if (text.parentElement && text.textContent !== words) markUnread(text.parentElement);
+  text.toggleAttribute("data-on-its-way", SWAP_ON_ITS_WAY.has(key));
   text.textContent = words;
   text.classList.toggle("bad-news", SWAP_BAD_NEWS.has(key));
 }
