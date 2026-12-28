@@ -2715,6 +2715,16 @@ function showPaymentError(modal, el, message) {
   if (!outcomeIsSeen(modal, el)) showNotice(friendlyError(message) ?? message);
 }
 
+// What happens to a payment long after its window was closed: `line` (the nodes just written)
+// goes in a message, unless it is on screen, or in a message that still waits for its turn.
+function tellIfUnseen(...line) {
+  const root = line[0].getRootNode();
+  if (root instanceof DocumentFragment || (root === document && !line[0].closest(".hidden"))) return;
+  const message = document.createDocumentFragment();
+  message.append(...line);
+  showNotice(message);
+}
+
 noticeAcceptBtn.addEventListener("click", () => answerNotice?.(true));
 noticeCloseBtn.addEventListener("click", () => answerNotice?.(false));
 // Heard before the windows behind, which stay open; the countdown of a send is in front.
@@ -8466,20 +8476,21 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
     // recognize its arrival (and the amount received) afterwards.
     const routeAddress = pair.via ? addressForCoin(pair.via.coin, pair.via.network) : "";
     const routeBefore = pair.via ? await readAssetBalance(pair.via.coin, pair.via.network, routeAddress) : null;
-    // If the first step fails in the end, there is no second one to wait for.
+    // A swap that fails in the end says so, and has no second step to wait for.
     const routeNote = document.createElement("span");
     let route = null;
-    const firstStepFailed = () => {
+    const swapFailed = (...line) => {
       routeNote.remove();
       if (route && pendingRoute === route) savePendingRoute(null);
+      tellIfUnseen(...line);
     };
 
     if (step.protocol === "cow") {
       const order = await invoke("cow_swap_transaction", { password, network: fromNetwork, fromCoin, toCoin, amount, profileIndex });
-      trackCowOrder(successEl, fromNetwork, order, firstStepFailed);
+      trackCowOrder(successEl, fromNetwork, order, swapFailed);
     } else if (step.protocol === "lifi") {
       const transfer = await invoke("lifi_swap_transaction", { password, fromCoin, fromNetwork, toCoin, toNetwork, amount, destination, profileIndex });
-      trackLifiTransfer(successEl, transfer, firstStepFailed);
+      trackLifiTransfer(successEl, transfer, swapFailed);
     } else if (step.protocol === "moonpay") {
       const sent = await invoke("moonpay_swap_transaction", { password, fromCoin, fromNetwork, toCoin, toNetwork, amount, destination, profileIndex });
       successEl.textContent = sent.deposit
@@ -8488,7 +8499,7 @@ swapPreviewConfirmBtn.addEventListener("click", withBusyButton(swapPreviewConfir
       successEl.classList.remove("hidden");
     } else if (step.protocol === "swapkit") {
       const sent = await invoke("swapkit_swap_transaction", { password, fromCoin, fromNetwork, toCoin, toNetwork, amount, destination, profileIndex });
-      trackSwapkitSwap(successEl, sent, firstStepFailed);
+      trackSwapkitSwap(successEl, sent, swapFailed);
     } else {
       const txResult = step.protocol === "jupiter"
         ? await invoke("jupiter_swap_transaction", { password, fromCoin, toCoin, amount, profileIndex })
@@ -8646,7 +8657,8 @@ function trackLifiTransfer(successEl, transfer, onFailed) {
   link.addEventListener("click", () => {
     invoke("open_external_link", { url: transfer.explorer_url }).catch((e) => showNotice(t("wallet.linkError", { err: e })));
   });
-  successEl.replaceChildren(text, " ", link);
+  const line = [text, " ", link];
+  successEl.replaceChildren(...line);
   successEl.classList.remove("hidden");
 
   const started = Date.now();
@@ -8667,7 +8679,7 @@ function trackLifiTransfer(successEl, transfer, onFailed) {
     }[status] ?? (status?.startsWith("DONE") ? "swap.lifiDone" : null);
     if (final) {
       setText(final);
-      if (final !== "swap.lifiDone") onFailed();
+      if (final !== "swap.lifiDone") onFailed(...line);
       removePendingSwap(pendingId);
       refreshAllBalances();
       return;
@@ -8704,7 +8716,7 @@ function trackSwapkitSwap(successEl, sent, onFailed) {
     }
     if (state === "completed" || state === "refunded" || state === "failed") {
       show(state);
-      if (state !== "completed") onFailed();
+      if (state !== "completed") onFailed(text);
       removePendingSwap(pendingId);
       refreshAllBalances();
       return;
@@ -8723,7 +8735,7 @@ function trackCowOrder(successEl, network, order, onFailed) {
   const text = document.createElement("span");
   const setText = (key, vars) => showSwapNews(text, key, vars);
   setText(order.uncertain ? "swap.cowOrderMaybe" : "swap.cowOrderSent", { minutes: 30 });
-  successEl.replaceChildren(text);
+  const line = [text];
   if (order.explorer_url) {
     const link = document.createElement("button");
     link.type = "button";
@@ -8732,11 +8744,13 @@ function trackCowOrder(successEl, network, order, onFailed) {
     link.addEventListener("click", () => {
       invoke("open_external_link", { url: order.explorer_url }).catch((e) => showNotice(t("wallet.linkError", { err: e })));
     });
-    successEl.append(" ", link);
+    line.push(" ", link);
   }
+  successEl.replaceChildren(...line);
   successEl.classList.remove("hidden");
 
   const started = Date.now();
+  let expired = 0;
   const poll = async () => {
     let status;
     try {
@@ -8749,9 +8763,12 @@ function trackCowOrder(successEl, network, order, onFailed) {
       refreshAllBalances();
       return;
     }
-    if (status === "expired" || status === "cancelled") {
+    // CoW's server calls expired an order executed in its last seconds, until it has recorded
+    // the trade (read in its source): believed at the third look.
+    if (status === "expired") expired += 1;
+    if (status === "cancelled" || expired === 3) {
       setText(status === "expired" ? "swap.cowOrderExpired" : "swap.cowOrderCancelled");
-      onFailed();
+      onFailed(...line);
       return;
     }
     if (Date.now() - started > COW_ORDER_MAX_WAIT_MS) {
