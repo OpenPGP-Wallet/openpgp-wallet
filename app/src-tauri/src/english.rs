@@ -194,6 +194,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("{} (base reconstruite ; refus initial : {})", "{} (database rebuilt; first refusal: {})"),
     ("compte Zcash protégé d'un autre portefeuille : suppression impossible ({})", "shielded Zcash account of another wallet: cannot delete it ({})"),
     ("synchronisation Zcash protégée : {}", "shielded Zcash sync: {}"),
+    ("envoi Zcash protégé impossible ({})", "shielded Zcash transfer impossible ({})"),
     ("transaction Zcash protégée introuvable après sa construction", "shielded Zcash transaction not found after it was built"),
     ("{}. Les {} ZEC encore dans l'ancien pool Orchard ne peuvent pas aller vers un compte FROST de ce portefeuille (règle ZIP 326)", "{}. The {} ZEC still in the old Orchard pool cannot go to a FROST account of this wallet (ZIP 326)"),
     ("compte Zcash protégé sans clé de visualisation", "shielded Zcash account without a viewing key"),
@@ -742,6 +743,14 @@ mod tests {
             .as_deref(),
             Some("the transaction would fail if it were sent: node unreachable (DNS)")
         );
+        // Followed by a sentence of its own.
+        assert_eq!(
+            crate::to_english(
+                "envoi Zcash protégé impossible (x). Les 0.5 ZEC encore dans l'ancien pool Orchard ne peuvent pas aller vers un compte FROST de ce portefeuille (règle ZIP 326)"
+            )
+            .as_deref(),
+            Some("shielded Zcash transfer impossible (x). The 0.5 ZEC still in the old Orchard pool cannot go to a FROST account of this wallet (ZIP 326)")
+        );
         // With its causes, as `{:#}` writes them.
         assert_eq!(
             crate::to_english(
@@ -891,6 +900,12 @@ mod tests {
                         } else if let Some(text) = constants.get(name) {
                             messages.insert(text.clone());
                         }
+                    }
+                }
+                // What a `match` chooses; the app writes its own texts in both languages.
+                if dir == "../../core/src" {
+                    for (at, arrow) in code.match_indices("=> \"") {
+                        messages.extend(literal(&code[at + arrow.len() - 1..]));
                     }
                 }
             }

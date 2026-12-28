@@ -1135,6 +1135,7 @@ const LEDGER_PREFIX_TRANSLATIONS: &[(&str, &str)] = &[
         "transaction refused by the Ledger Bitcoin app: inconsistent data",
     ),
     ("le Ledger n'est pas sur le bon réseau : ouvrez l'application", "the Ledger is not on the right network: open the app"),
+    ("Ledger : longueur de commande incorrecte", "Ledger: wrong command length"),
     ("Ledger : mémoire insuffisante pour cette opération", "Ledger: not enough memory for this operation"),
     ("Ledger : paramètre de commande refusé (version d'application trop ancienne ?)", "Ledger: command parameter refused (app version too old?)"),
     ("le Ledger a renvoyé l'erreur", "the Ledger returned error"),
@@ -1989,9 +1990,6 @@ fn translate_dynamic_error(msg: &str) -> Option<String> {
     if let Some(rest) = msg.strip_prefix("rien à protéger pour l'instant (") {
         return Some(format!("nothing to shield for now ({rest}"));
     }
-    if let Some(rest) = msg.strip_prefix("envoi Zcash protégé impossible (") {
-        return Some(format!("shielded Zcash transfer impossible ({rest}"));
-    }
     if let Some(rest) = msg.strip_prefix("transaction Zcash protégée : construction impossible (")
     {
         return Some(format!(
@@ -2189,9 +2187,13 @@ fn translate_error(msg: &str) -> String {
     if !UI_LANG_IS_ENGLISH.load(Ordering::Relaxed) {
         return msg.to_string();
     }
-    // A message not in the tables (most likely a raw error from a third-party library,
-    // already in English/technical: reqwest, serde_json, io::Error...): left as is
-    // rather than risking a wrong translation.
+    in_english(msg)
+}
+
+/// `msg` in English. A message not in the tables (most likely a raw error from a
+/// third-party library, already in English/technical: reqwest, serde_json,
+/// io::Error...): left as is rather than risking a wrong translation.
+fn in_english(msg: &str) -> String {
     to_english(msg).unwrap_or_else(|| msg.to_string())
 }
 
@@ -12080,7 +12082,8 @@ async fn wc_prepare_request(
             Ok(p) => p,
             Err(e) => {
                 let message = format!("{e:#}");
-                let _ = client.respond(request_id, Err((5000, message.clone())));
+                // The site: always in English, whatever the language of the app.
+                let _ = client.respond(request_id, Err((5000, in_english(&message))));
                 return Err(translate_error(&message));
             }
         };
