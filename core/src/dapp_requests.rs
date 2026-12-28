@@ -13,7 +13,7 @@ use crate::evm_sign::{self, CallKind, TypedData, U256};
 use crate::{api, eth_rpc, jupiter_rpc, sol_rpc, sol_spl, wallet_flow};
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 // --- Supported networks and methods ---------------------------------------------
 
@@ -201,6 +201,18 @@ pub enum Prepared {
         send: bool,
         effects: Vec<AssetDelta>,
     },
+}
+
+impl Prepared {
+    /// What the site is told once the transaction `id` has left; `None` for a request that
+    /// is only signed, never sent from here.
+    pub fn sent(&self, id: &str) -> Option<Value> {
+        match self {
+            Self::EvmTransaction { .. } => Some(json!(id)),
+            Self::SolanaTransaction { send: true, .. } => Some(json!({ "signature": id })),
+            _ => None,
+        }
+    }
 }
 
 // --- Preparation ----------------------------------------------------------------
@@ -689,7 +701,6 @@ fn typed_risk(typed: &TypedData) -> TypedRisk {
 mod tests {
     use super::*;
     use crate::http_limit::Limited;
-    use serde_json::json;
 
     fn account() -> Account {
         Account {
@@ -717,6 +728,39 @@ mod tests {
             Ok(_) => panic!("v1 transaction accepted"),
         };
         assert!(error.contains("format v1"), "{error}");
+    }
+
+    /// A site is told of a transaction in the shape it asked for, and only of one sent from
+    /// here.
+    #[test]
+    fn a_site_is_told_the_transactions_sent_from_here() {
+        let solana = |send| Prepared::SolanaTransaction {
+            network: &wallet_flow::SOLANA_MAINNET,
+            tx: vec![],
+            send,
+            effects: vec![],
+        };
+        let evm = Prepared::EvmTransaction {
+            network: &wallet_flow::ETHEREUM_MAINNET,
+            to: [0; 20],
+            value: 0,
+            data: vec![],
+            gas_limit: 21_000,
+            gas_price: 1,
+            l1_fee: 0,
+            call: CallKind::PlainTransfer,
+            to_is_contract: false,
+            token: None,
+        };
+        let message = Prepared::SolanaMessage {
+            network: &wallet_flow::SOLANA_MAINNET,
+            message: vec![],
+            view: message_view(b"Hello"),
+        };
+        assert_eq!(evm.sent("0xab"), Some(json!("0xab")));
+        assert_eq!(solana(true).sent("ab"), Some(json!({"signature": "ab"})));
+        assert_eq!(solana(false).sent("ab"), None, "sent by the site itself");
+        assert_eq!(message.sent("ab"), None);
     }
 
     #[test]

@@ -741,6 +741,7 @@ const EXACT_ERROR_TRANSLATIONS: &[(&str, &str)] = &[
     ("proposition de connexion introuvable ou expirée", "connection proposal not found or expired"),
     ("demande introuvable ou expirée", "request not found or expired"),
     ("la demande a changé depuis son affichage — refusée", "the request changed since it was displayed — refused"),
+    (WC_SENT_TOO_LATE, "the transaction was sent, but the site's request has expired — check the history before starting again from the site"),
     ("connexion introuvable", "connection not found"),
     ("WalletConnect indisponible (démarrage impossible)", "WalletConnect unavailable (failed to start)"),
     (
@@ -12105,9 +12106,14 @@ async fn wc_prepare_request(
     .await
 }
 
+/// The site cannot be told that its transaction left: its request ran out of time while it
+/// was being sent.
+const WC_SENT_TOO_LATE: &str = "la transaction est partie, mais la demande du site a expiré — vérifiez l'historique avant de recommencer depuis le site";
+
 /// Signs a prepared request, after the password AND the native dialog. Declining in
 /// the dialog = refusal sent to the dApp. A signing failure (wrong password…): the
-/// request stays pending and the user can try again.
+/// request stays pending and the user can try again. Never a refusal, nor a second try, for
+/// a transaction that may have left: the site gets its identifier.
 #[tauri::command]
 async fn wc_approve_request(
     request_id: u64,
@@ -12201,6 +12207,11 @@ async fn wc_approve_request(
                 return Ok(false);
             }
         }
+        // The dialog and the countdown can outlast the request (five minutes by default):
+        // nothing is signed for a site that no longer waits.
+        if client.pending_request(request_id).is_none() {
+            return Err(translate_error("demande introuvable ou expirée"));
+        }
         match api::sign_dapp_request(
             &dir,
             &password,
@@ -12208,14 +12219,24 @@ async fn wc_approve_request(
             &session.account(),
             &prepared,
         ) {
-            Ok(result) => client.respond(request_id, Ok(result)).t_err().map(|_| true),
+            Ok(result) => match client.respond(request_id, Ok(result)) {
+                Err(_) if prepared.sent("").is_some() => Err(translate_error(WC_SENT_TOO_LATE)),
+                told => told.t_err().map(|_| true),
+            },
             Err(e) => {
+                let message = e.to_string();
+                if let Some(sent) =
+                    wallet_flow::maybe_sent_id(&message).and_then(|id| prepared.sent(id))
+                {
+                    let _ = client.respond(request_id, Ok(sent));
+                    return Err(translate_error(&message));
+                }
                 state
                     .prepared
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .insert(request_id, (prepared_topic, prepared));
-                Err(translate_error(&e.to_string()))
+                Err(translate_error(&message))
             }
         }
     })
