@@ -330,7 +330,7 @@ impl EthRpc {
     /// (Keccak-256 of the signed transaction, computed here). Without a clear answer,
     /// it is "maybe sent" (see `wallet_flow::maybe_sent`); if the node already knows
     /// it, it is the same transaction, already sent. A gateway that turns the request
-    /// away (429, 403, 503) hands nothing on, even when it says so in a page of text.
+    /// away (429, 403) hands nothing on, even when it says so in a page of text.
     pub fn send_raw_transaction(&self, raw_tx: &[u8]) -> Result<String> {
         use sha3::{Digest, Keccak256};
         let hash = format!("0x{}", hex::encode(Keccak256::digest(raw_tx)));
@@ -351,7 +351,7 @@ impl EthRpc {
         let resp: Value = match response.json_limited() {
             Ok(resp) => resp,
             Err(_)
-                if (status.is_client_error() || status.is_server_error())
+                if status.is_client_error()
                     && !crate::wallet_flow::server_error_may_have_sent(status) =>
             {
                 return Err(anyhow!("erreur RPC eth_sendRawTransaction : HTTP {status}"));
@@ -542,6 +542,7 @@ mod tests {
             "operation timed out",
             "Internal error",
             "524 : error code: 524",
+            "503 Service Unavailable: ",
             r#"Post "https://sequencer/": write tcp 10.0.0.1:1->10.0.0.2:443: write: broken pipe"#,
             "stream error: stream ID 1; INTERNAL_ERROR; received from peer",
             "invalid character '<' looking for beginning of value",
@@ -572,7 +573,6 @@ mod tests {
             "sequencer temporarily not available",
             "sequencer returned HTTP status 429",
             "429 Too Many Requests: slow down",
-            "503 Service Unavailable: ",
             // Erigon's code comes in front of ordinary refusals.
             "INTERNAL_ERROR: insufficient funds",
         ] {
@@ -593,17 +593,18 @@ mod tests {
                 .unwrap_err()
                 .to_string()
         };
-        for refused in [
-            "429 Too Many Requests",
-            "403 Forbidden",
-            "503 Service Unavailable",
-        ] {
+        for refused in ["429 Too Many Requests", "403 Forbidden"] {
             assert_eq!(
                 page(refused),
                 format!("erreur RPC eth_sendRawTransaction : HTTP {refused}")
             );
         }
-        for lost in ["200 OK", "408 Request Timeout", "502 Bad Gateway"] {
+        for lost in [
+            "200 OK",
+            "408 Request Timeout",
+            "502 Bad Gateway",
+            "503 Service Unavailable",
+        ] {
             let error = page(lost);
             assert!(error.contains("peut-être partie"), "{lost}: {error}");
         }

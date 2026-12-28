@@ -795,14 +795,20 @@ mod tests {
             error.starts_with("réseau NEAR lent") && error.contains("Hash1"),
             "{error}"
         );
-        // A 408 without the node's words, then a refusal or nothing usable: maybe sent.
-        for second in [
-            refusal,
-            ("408 Request Timeout", ""),
-            ("429 Too Many Requests", ""),
+        // A 408 without the node's words, or a gateway's 503, then a refusal or nothing usable:
+        // maybe sent.
+        for first in [
+            ("408 Request Timeout", "<html>"),
+            ("503 Service Unavailable", ""),
         ] {
-            let error = send(("408 Request Timeout", "<html>"), second);
-            assert!(error.contains("peut-être partie"), "{error}");
+            for second in [
+                refusal,
+                ("408 Request Timeout", ""),
+                ("429 Too Many Requests", ""),
+            ] {
+                let error = send(first, second);
+                assert!(error.contains("peut-être partie"), "{error}");
+            }
         }
         // An error of the node itself: the next one is asked, and tells if it can.
         for status in ["200 OK", "400 Bad Request"] {
@@ -816,13 +822,8 @@ mod tests {
             );
         }
         // What must not change: a refusal alone is a refusal, whatever the busy node before it.
-        for first in [
-            ("429 Too Many Requests", ""),
-            ("503 Service Unavailable", ""),
-        ] {
-            let error = send(first, refusal);
-            assert!(error.starts_with("transaction NEAR refusée"), "{error}");
-        }
+        let error = send(("429 Too Many Requests", ""), refusal);
+        assert!(error.starts_with("transaction NEAR refusée"), "{error}");
     }
 
     /// The index refuses to answer, or says something else: an error, not "no transaction".

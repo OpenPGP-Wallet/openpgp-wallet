@@ -58,12 +58,12 @@ pub fn broadcast_failure(error: reqwest::Error, context: &'static str, id: &str)
 }
 
 /// HTTP server error in response to a broadcast: the transaction may have been
-/// relayed before the error (gateway, timeout), except for 503, service closed. A 408
-/// counts too: it is what NEAR's nodes answer after routing a transaction that is slow
-/// to execute (seen on 2026-12-27).
+/// relayed before the error (gateway, timeout). A 503 too: Envoy, a common gateway, answers
+/// one when its connection to the server is cut after the request went through (flags `UC`
+/// and `UR` of its documentation, read on 2026-12-28). And a 408: it is what NEAR's nodes
+/// answer after routing a transaction that is slow to execute (seen on 2026-12-27).
 pub fn server_error_may_have_sent(status: reqwest::StatusCode) -> bool {
-    status == reqwest::StatusCode::REQUEST_TIMEOUT
-        || (status.is_server_error() && status != reqwest::StatusCode::SERVICE_UNAVAILABLE)
+    status == reqwest::StatusCode::REQUEST_TIMEOUT || status.is_server_error()
 }
 
 pub fn prompt(message: &str) -> Result<String> {

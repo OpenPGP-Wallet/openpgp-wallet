@@ -949,6 +949,7 @@ mod tests {
         // read: the second one may only refuse because it is already done.
         for unclear in [
             ("502 Bad Gateway", ""),
+            ("503 Service Unavailable", ""),
             ("408 Request Timeout", ""),
             ("200 OK", "<html>"),
             ("200 OK", ALONE),
@@ -962,7 +963,6 @@ mod tests {
         }
         // What must not change: a node that did not take the request leaves the refusal as is.
         for busy in [
-            ("503 Service Unavailable", ""),
             ("429 Too Many Requests", ""),
             ("200 OK", r#"{"Error":"rate exceeded"}"#),
             ("200 OK", BUSY),

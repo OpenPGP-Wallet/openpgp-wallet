@@ -826,6 +826,8 @@ mod tests {
         for (status, body) in [
             ("500 Internal Server Error", SERVER_ERROR),
             ("502 Bad Gateway", "<html>"),
+            // Horizon's own, which sends nothing on, is not told from a gateway's.
+            ("503 Service Unavailable", CLOSED),
             ("200 OK", "<html>"),
             ("200 OK", r#"{"hash":"cd","successful":true}"#),
         ] {
@@ -845,11 +847,6 @@ mod tests {
                 "400 Bad Request",
                 FAILED,
                 "transaction Stellar refusée : tx_failed op_underfunded",
-            ),
-            (
-                "503 Service Unavailable",
-                CLOSED,
-                "transaction Stellar refusée : Server Over Capacity",
             ),
             (
                 "429 Too Many Requests",

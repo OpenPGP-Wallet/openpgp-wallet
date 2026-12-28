@@ -992,7 +992,7 @@ mod tests {
             used_with(account, sequence, hash, validated, "tesSUCCESS")
         };
         // The first node could not be asked, or took the payment without a word.
-        for first in ["503 Service Unavailable", "502 Bad Gateway"] {
+        for first in ["429 Too Many Requests", "502 Bad Gateway"] {
             assert_eq!(send(first, &used("rUs", 7, "ab", true)).unwrap(), "AB");
             // Another payment took it, even one that failed.
             for code in ["tesSUCCESS", "tecUNFUNDED_PAYMENT"] {
@@ -1033,17 +1033,16 @@ mod tests {
             ]));
             submit(&Network { nodes }, &signed).unwrap_err().to_string()
         };
-        for unclear in ["502 Bad Gateway", "408 Request Timeout"] {
+        for unclear in [
+            "502 Bad Gateway",
+            "503 Service Unavailable",
+            "408 Request Timeout",
+        ] {
             let error = send(unclear, "");
             assert!(error.contains("peut-être partie"), "{unclear}: {error}");
         }
-        for busy in ["503 Service Unavailable", "429 Too Many Requests"] {
-            let error = send(busy, "");
-            assert!(
-                error.starts_with("transaction XRP refusée"),
-                "{busy}: {error}"
-            );
-        }
+        let error = send("429 Too Many Requests", "");
+        assert!(error.starts_with("transaction XRP refusée"), "{error}");
         // Clio, whose own node broke off after the payment went to it; a node behind Clio, not
         // always the first one it asked; a node that failed on the way; an answer that says
         // nothing.

@@ -526,7 +526,11 @@ pub(crate) mod tests {
             let client = EsploraClient::with_mirrors(vec![first, refusing]);
             client.broadcast(&raw).unwrap_err().to_string()
         };
-        for unclear in ["502 Bad Gateway", "408 Request Timeout"] {
+        for unclear in [
+            "502 Bad Gateway",
+            "503 Service Unavailable",
+            "408 Request Timeout",
+        ] {
             let error = send(unclear);
             assert_eq!(
                 error,
@@ -534,10 +538,8 @@ pub(crate) mod tests {
                 "{unclear}"
             );
         }
-        for busy in ["503 Service Unavailable", "429 Too Many Requests"] {
-            let error = send(busy);
-            assert!(error.contains("min relay fee not met"), "{busy}: {error}");
-        }
+        let error = send("429 Too Many Requests");
+        assert!(error.contains("min relay fee not met"), "{error}");
     }
 
     /// A real segwit transaction (block from 2026-10-05): txid recomputed here.

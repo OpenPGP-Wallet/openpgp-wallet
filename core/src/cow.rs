@@ -722,6 +722,7 @@ mod tests {
         let maybe = Err(wallet_flow::maybe_sent(&uid).to_string());
         for lost in [
             ("504 Gateway Timeout", ""),
+            ("503 Service Unavailable", ""),
             ("408 Request Timeout", ""),
             ("201 Created", "<html>"),
             (
@@ -748,7 +749,6 @@ mod tests {
                 ),
                 "ordre CoW refusé : InsufficientBalance not enough",
             ),
-            (("503 Service Unavailable", ""), "réponse de CoW illisible"),
             (("429 Too Many Requests", ""), "réponse de CoW illisible"),
         ] {
             assert_eq!(send(vec![answer]), (Err(said.to_string()), 1), "{answer:?}");
