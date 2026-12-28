@@ -766,6 +766,12 @@ button.link:hover {
   margin-top: 12px;
 }
 
+/* The identifier of a transaction can be longer than a line. */
+.error,
+#ledger-send-status {
+  overflow-wrap: break-word;
+}
+
 /* Reworded technical error: the raw detail in small print, underneath. */
 .error .error-detail {
   display: block;

@@ -3396,12 +3396,14 @@ thorAddressConfirmBtn.addEventListener("click", withBusyButton(thorAddressConfir
 // Locked: the windows close too, as their own button would do it. They show addresses and
 // amounts, and a password typed there would still send. Left open: what closing could lose
 // (a new backup kit, a drive being written, a shared account being set up) and what waits for
-// an answer. A payment that is leaving keeps its window open (see `withoutExit`).
+// an answer, or to be read. A question of the page is answered by no (see `showNotice`). A
+// payment that is leaving keeps its window open (see `withoutExit`).
 const OPEN_WHEN_LOCKED = ["regenerate-backup-result-modal", "usb-modal", "backup-check-modal", "frost-modal", "wc-proposal-modal", "wc-request-modal", "send-countdown-modal", "notice-modal"];
 
 function closeWindows() {
   for (const modal of document.querySelectorAll(".modal-overlay:not(.hidden)")) {
-    if (OPEN_WHEN_LOCKED.includes(modal.id)) continue;
+    const question = modal === noticeModal && !noticeAcceptBtn.classList.contains("hidden");
+    if (OPEN_WHEN_LOCKED.includes(modal.id) && !question) continue;
     modal.querySelector('[id$="-cancel"], [id$="-close"], [id$="-close-x"], [id$="-back"]')?.click();
   }
   // Every password field, shown in clear or not (see `enhancePasswordField`).
