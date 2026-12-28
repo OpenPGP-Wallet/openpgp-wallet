@@ -4921,6 +4921,7 @@ function forgetOldWallet() {
   document.getElementById("archived-profiles-list").replaceChildren();
   portfolioView.summaryEl.replaceChildren();
   portfolioView.chartEl.replaceChildren();
+  portfolioView.noteEl.textContent = "";
   document.querySelector('.nav-tab[data-tab="wallet"]').click();
 }
 
@@ -5052,6 +5053,7 @@ async function loadArchivedProfiles() {
           currentProfileIndex = profile.index;
           renderProfileSelect();
           renderCardAddresses();
+          refreshAllBalances();
           loadArchivedProfiles();
         } catch (e) {
           showNotice(t("common.error", { err: e }));
@@ -5174,6 +5176,19 @@ function stockBalance(coin, address) {
 }
 
 async function refreshBalance(card) {
+  const key = balanceKey(card);
+  const balanceEl = card.querySelector('[data-field="balance"]');
+  // Another network or profile than at the last read: what the card says no longer means
+  // anything. It goes at once, even while that read is still on its way.
+  if (card.dataset.readKey !== key) {
+    card.dataset.readKey = key;
+    card.dataset.balanceKey = "";
+    balanceEl.textContent = "…";
+    card.querySelector('[data-field="pending"]')?.classList.remove("visible");
+    const statusEl = card.querySelector('[data-field="coin-status"]');
+    if (statusEl) statusEl.textContent = "";
+    updateFiatValue(card);
+  }
   // Per-card lock, shared between the manual click ("Refresh" button) and the
   // automatic refresh (setInterval, every 60 s): without it, a network call taking
   // longer than 15 s (common with free public endpoints) would be overlapped by the
@@ -5187,17 +5202,14 @@ async function refreshBalance(card) {
   }
   card.dataset.refreshing = "1";
   card.dataset.refreshAgain = "";
-  const key = balanceKey(card);
   try {
     const coin = card.dataset.coin;
     const network = networkForCard(card);
     const address = addressForCoin(coin, network);
-    const balanceEl = card.querySelector('[data-field="balance"]');
     // A balance already shown for this network and this address: it stays during the
     // read, and after a transient failure. Replacing it with "…" on every periodic
     // refresh made every balance flicker and, in list view, moved every row (column
-    // fitted to "…"). Different network or profile: the old balance no longer means
-    // anything.
+    // fitted to "…").
     const shown = card.dataset.balanceKey === key;
     if (!shown) balanceEl.textContent = "…";
     // The balance and the "pending transaction" indicator are two independent calls
@@ -5572,11 +5584,8 @@ window.__TAURI__.event.listen("balance-changed", (event) => {
 // cards. Not a bug, a limit of the public network service used.
 async function checkPendingTx(card, address, network) {
   const badge = card.querySelector('[data-field="pending"]');
-  if (!badge) return;
-  // It said something of another address: nothing is said of this one before its answer.
+  if (!badge || !address) return;
   const key = balanceKey(card);
-  if (card._pendingIncoming?.key !== key) badge.classList.remove("visible");
-  if (!address) return;
   try {
     const pending = await invoke("has_pending_tx", { network, address });
     // Bitcoin: an unconfirmed receipt is NOT counted in the balance (its sender can
