@@ -135,6 +135,9 @@ links and SHA-256 hashes of each build are on the [releases page](https://github
   why. Had another program held that small file just then, the app would have looked for the shielded ZEC and Monero of
   the restored wallet from that date only, and older funds would have seemed missing until "Rescan from the beginning".
 - Restore on a new computer: the window that asks for your agreement no longer says that a wallet will be replaced.
+- Deleting or replacing a wallet: when the app was not closed in between, the next one could still see the THORChain
+  address and the last decrypted message of the old one, or its transactions and its certificate when that tab was open.
+  They now go with the old wallet.
 - A wallet created by 2.20.2 or older in the same folder, next to one already converted by a newer version, is no longer
   deleted at the next unlock. Windows Hello no longer opens it in place of the one the password opens.
 - FROST tab: each account is synced and shown on its own. An account that cannot be read used to hide the others and

@@ -3102,7 +3102,7 @@ resetWalletBtn.addEventListener("click", withBusyButton(resetWalletBtn, async ()
     await invoke("reset_wallet");
     profilesCache = [];
     currentProfileIndex = 0;
-    forgetSwaps();
+    forgetOldWallet();
     showView("onboarding");
   } catch (e) {
     showError(document.getElementById("unlock-error"), String(e));
@@ -3115,7 +3115,7 @@ resetWalletDashboardBtn.addEventListener("click", withBusyButton(resetWalletDash
     await invoke("reset_wallet");
     profilesCache = [];
     currentProfileIndex = 0;
-    forgetSwaps();
+    forgetOldWallet();
     stopBalanceAutoRefresh();
     stopBalanceWatch();
     showView("onboarding");
@@ -3707,7 +3707,7 @@ restoreSubmitBtn.addEventListener("click", withBusyButton(restoreSubmitBtn, asyn
 
     stopUsbRestore(true);
     clearRestoreFiles();
-    forgetSwaps();
+    forgetOldWallet();
     renderDashboardAddresses(singleProfileList(addresses));
     showView("dashboard");
     refreshAllBalances();
@@ -4036,7 +4036,7 @@ restoreUsbSubmitBtn.addEventListener("click", withBusyButton(restoreUsbSubmitBtn
     const addresses = await invoke("restore_wallet_from_usb", { newPassword, kit: usbRestoreChoice });
     markBackupChecked();
     stopUsbRestore(true);
-    forgetSwaps();
+    forgetOldWallet();
     renderDashboardAddresses(singleProfileList(addresses));
     showView("dashboard");
     refreshAllBalances();
@@ -4870,9 +4870,26 @@ function renderCardAddresses() {
   loadPortfolioChart();
 }
 
+// The wallet was deleted or replaced: what the page keeps of it, or still shows, goes with it.
+// The lists of the other tabs are read again when they are opened.
+function forgetOldWallet() {
+  writePendingSwaps([]);
+  savePendingRoute(null);
+  const thorAddress = document.getElementById("thor-address-display");
+  thorAddress.textContent = "";
+  thorAddress.classList.add("hidden");
+  document.getElementById("clear-encrypted").click();
+  document.getElementById("clear-decrypted").click();
+  document.querySelector('.nav-tab[data-tab="wallet"]').click();
+}
+
 function renderDashboardAddresses(profiles) {
   profilesCache = profiles;
   currentProfileIndex = profiles[0] ? profiles[0].index : 0;
+  // A swap in two steps awaited by another wallet: its deletion or its replacement ended with an
+  // error, once it was gone.
+  const owner = pendingRoute && profiles.find((p) => p.index === pendingRoute.profileIndex);
+  if (owner?.addresses && !Object.values(owner.addresses).includes(pendingRoute.address)) forgetOldWallet();
   renderProfileSelect();
   renderCardAddresses();
 }
@@ -7947,12 +7964,6 @@ function addPendingSwap(entry) {
 
 function removePendingSwap(id) {
   writePendingSwaps(readPendingSwaps().filter((e) => e.id !== id));
-}
-
-// The wallet was deleted or replaced: the swaps it was waiting for go with it.
-function forgetSwaps() {
-  writePendingSwaps([]);
-  savePendingRoute(null);
 }
 
 // Swaps in progress for too long: state reread from the provider; finished ones
