@@ -36,6 +36,14 @@ const TRONGRID: &str = "https://api.trongrid.io";
 static TRONGRID_TURNS: Turns = Turns::new(Duration::from_millis(1200), Duration::from_secs(6));
 /// TronGrid still refuses after that wait.
 pub const HISTORY_LIMITED: &str = crate::blockscout::BLOCKSCOUT_LIMITED;
+/// What a node says of itself, not of the transaction it is given (java-tron,
+/// `Wallet.broadcastTransaction`).
+const NODE_STATES: [&str; 4] = [
+    "SERVER_BUSY",
+    "NO_CONNECTION",
+    "NOT_ENOUGH_EFFECTIVE_CONNECTION",
+    "BLOCK_UNSOLIDIFIED",
+];
 pub const DECIMALS: u8 = 6;
 const ADDRESS_PREFIX: u8 = 0x41;
 /// Activating a non-existent account with a transfer: 1 TRX
@@ -756,7 +764,7 @@ pub fn send_trx(key: &SigningKey, to: &Address, amount: u64) -> Result<String> {
     broadcast(&signed)
 }
 
-/// Broadcasts (moving to the next node if one does not answer). Without a clear
+/// Broadcasts (moving to the next node if one does not answer or is busy). Without a clear
 /// answer from any of them, it is "maybe sent" (see `wallet_flow::maybe_sent`);
 /// already received (`DUP_TRANSACTION_ERROR`, by a previous node that never
 /// answered): the same transaction, already sent. Never "refused": a refusal that comes
@@ -806,10 +814,20 @@ fn broadcast_to(nodes: &[&str], signed: &Signed) -> Result<String> {
             );
             continue;
         }
-        match broadcast_outcome(&reply, &signed.txid) {
-            Err(_) if uncertain => break,
-            outcome => return outcome,
+        let refusal = match broadcast_outcome(&reply, &signed.txid) {
+            Ok(txid) => return Ok(txid),
+            Err(refusal) => refusal,
+        };
+        if NODE_STATES.iter().any(|state| reply["code"] == *state) {
+            // It kept the transaction and found nobody to pass it on to.
+            uncertain |= refusal.to_string().contains("P2P broadcast failed");
+            last = refusal;
+            continue;
         }
+        if uncertain {
+            break;
+        }
+        return Err(refusal);
     }
     Err(if uncertain {
         crate::wallet_flow::maybe_sent(&signed.txid)
@@ -914,6 +932,8 @@ mod tests {
     fn a_refusal_after_a_silent_node_is_uncertain() {
         use crate::btc_rpc::tests::local_server;
         const REFUSED: &str = r#"{"code":"CONTRACT_VALIDATE_ERROR","txid":"ab","message":"Validate TransferContract error, balance is not sufficient."}"#;
+        const BUSY: &str = r#"{"code":"SERVER_BUSY","txid":"ab","message":"Server busy."}"#;
+        const ALONE: &str = r#"{"code":"NOT_ENOUGH_EFFECTIVE_CONNECTION","txid":"ab","message":"P2P broadcast failed."}"#;
         let signed = Signed {
             bytes: vec![1],
             txid: "ab".into(),
@@ -931,6 +951,7 @@ mod tests {
             ("502 Bad Gateway", ""),
             ("408 Request Timeout", ""),
             ("200 OK", "<html>"),
+            ("200 OK", ALONE),
         ] {
             let error = send(unclear);
             assert_eq!(
@@ -944,6 +965,7 @@ mod tests {
             ("503 Service Unavailable", ""),
             ("429 Too Many Requests", ""),
             ("200 OK", r#"{"Error":"rate exceeded"}"#),
+            ("200 OK", BUSY),
         ] {
             let error = send(busy);
             assert!(
@@ -951,6 +973,21 @@ mod tests {
                 "{busy:?}: {error}"
             );
         }
+        // The busy node leaves the transaction to the next one; both busy: its words are shown.
+        let nodes = |second| {
+            [
+                local_server("200 OK", BUSY).0,
+                local_server("200 OK", second).0,
+            ]
+        };
+        assert_eq!(
+            broadcast_to(&nodes(r#"{"result":true,"txid":"ab"}"#), &signed).unwrap(),
+            "ab"
+        );
+        assert_eq!(
+            broadcast_to(&nodes(BUSY), &signed).unwrap_err().to_string(),
+            "transaction Tron refusée : SERVER_BUSY Server busy."
+        );
     }
 
     /// Requests made at the same time go one after the other, and wait after a refusal.

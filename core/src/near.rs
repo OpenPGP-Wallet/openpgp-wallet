@@ -521,7 +521,12 @@ pub fn submit(net: &Network, signed: &Signed) -> Result<String> {
                 continue;
             }
         };
-        return submit_outcome(reply(&value), signed, uncertain);
+        match reply(&value) {
+            // The node failed, maybe once the transaction was routed (nearcore, source read on
+            // 2026-12-28): the next one tells.
+            Err(e) if e.name == "INTERNAL_ERROR" => uncertain = true,
+            outcome => return submit_outcome(outcome, signed, uncertain),
+        }
     }
     Err(if uncertain {
         crate::wallet_flow::maybe_sent(&signed.hash)
@@ -764,11 +769,15 @@ mod tests {
         use crate::btc_rpc::tests::local_server;
         const TIMEOUT: &str = r#"{"jsonrpc":"2.0","error":{"name":"HANDLER_ERROR","cause":{"info":{"cause":"NOT_OBSERVED"},"name":"TIMEOUT_ERROR"},"code":-32000,"message":"Server error","data":"Timeout"},"id":"ow"}"#;
         const BAD_NONCE: &str = r#"{"jsonrpc":"2.0","error":{"name":"HANDLER_ERROR","cause":{"info":{},"name":"INVALID_TRANSACTION"},"code":-32000,"message":"Server error","data":{"TxExecutionError":{"InvalidTxError":{"InvalidNonce":{"ak_nonce":2,"tx_nonce":2}}}}},"id":"ow"}"#;
+        // As nearcore's source writes it.
+        const BROKEN: &str = r#"{"jsonrpc":"2.0","error":{"name":"HANDLER_ERROR","cause":{"info":{"debug_info":"block notification channel closed"},"name":"INTERNAL_ERROR"},"code":-32000,"message":"Server error","data":"The node reached its limits."},"id":"ow"}"#;
+        const DONE: &str = r#"{"jsonrpc":"2.0","result":{"status":{"SuccessValue":""},"transaction":{"hash":"Hash1"}},"id":"ow"}"#;
         let signed = Signed {
             bytes: vec![1],
             hash: "Hash1".into(),
         };
-        let send = |first: (&'static str, &'static str), second: (&'static str, &'static str)| {
+        let submitted = |first: (&'static str, &'static str),
+                         second: (&'static str, &'static str)| {
             let net = Network {
                 rpc: [
                     local_server(first.0, first.1).0,
@@ -776,8 +785,9 @@ mod tests {
                 ],
                 tx_index: "",
             };
-            submit(&net, &signed).unwrap_err().to_string()
+            submit(&net, &signed)
         };
+        let send = |first, second| submitted(first, second).unwrap_err().to_string();
         let slow = ("408 Request Timeout", TIMEOUT);
         let refusal = ("400 Bad Request", BAD_NONCE);
         let error = send(slow, refusal);
@@ -793,6 +803,17 @@ mod tests {
         ] {
             let error = send(("408 Request Timeout", "<html>"), second);
             assert!(error.contains("peut-être partie"), "{error}");
+        }
+        // An error of the node itself: the next one is asked, and tells if it can.
+        for status in ["200 OK", "400 Bad Request"] {
+            for second in [refusal, (status, BROKEN)] {
+                let error = send((status, BROKEN), second);
+                assert!(error.contains("peut-être partie"), "{error}");
+            }
+            assert_eq!(
+                submitted((status, BROKEN), ("200 OK", DONE)).unwrap(),
+                "Hash1"
+            );
         }
         // What must not change: a refusal alone is a refusal, whatever the busy node before it.
         for first in [

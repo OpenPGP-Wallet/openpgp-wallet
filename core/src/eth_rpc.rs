@@ -345,12 +345,16 @@ impl EthRpc {
                     &hash,
                 )
             })?;
+        let status = response.status();
         let resp: Value = response
             .json_limited()
             .map_err(|_| crate::wallet_flow::maybe_sent(&hash))?;
         if let Some(err) = resp.get("error") {
             if already_known(err) {
                 return Ok(hash);
+            }
+            if crate::wallet_flow::server_error_may_have_sent(status) || answer_lost(err) {
+                return Err(crate::wallet_flow::maybe_sent(&hash));
             }
             return Err(anyhow!("erreur RPC eth_sendRawTransaction : {err}"));
         }
@@ -366,6 +370,29 @@ impl EthRpc {
 fn already_known(error: &Value) -> bool {
     let error = error.to_string().to_ascii_lowercase();
     error.contains("already known") || error.contains("\"known transaction\"")
+}
+
+/// Error of a node that lost an answer of its own: on a rollup it hands the transaction over
+/// to the sequencer, which may have taken it (op-geth, op-reth and Nitro, sources read on
+/// 2026-12-28). Only the words tell: real refusals also come with the code of an "internal
+/// error", -32603.
+fn answer_lost(error: &Value) -> bool {
+    const WORDS: [&str; 12] = [
+        "timeout",
+        "timed out",
+        "deadline exceeded",
+        "connection",
+        "eof",
+        "http status 5",
+        "bad gateway",
+        "internal error",
+        "internal server error",
+        "error sending request",
+        "deserialization error",
+        "failed to publish transaction",
+    ];
+    let error = error.to_string().to_ascii_lowercase();
+    WORDS.iter().any(|words| error.contains(words))
 }
 
 #[cfg(test)]
@@ -396,6 +423,61 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    /// The node lost the sequencer's answer: maybe sent, never refused. The words are those
+    /// of the nodes' sources; what is refused is still said so, whatever its code.
+    #[test]
+    fn a_lost_answer_is_never_reported_as_a_refusal() {
+        let send = |status, message: &str| {
+            let answer = json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32603, "message": message } });
+            let answer: &'static str = Box::leak(answer.to_string().into_boxed_str());
+            let (node, _) = crate::btc_rpc::tests::local_server(status, answer);
+            EthRpc::new(node)
+                .send_raw_transaction(&[1])
+                .unwrap_err()
+                .to_string()
+        };
+        for lost in [
+            // op-geth: the error of Go's own client.
+            "context deadline exceeded",
+            r#"Post "https://sequencer/": read tcp 10.0.0.1:1->10.0.0.2:443: read: connection reset by peer"#,
+            r#"Post "https://sequencer/": EOF"#,
+            "502 Bad Gateway: <html>",
+            "500 Internal Server Error: ",
+            "504 Gateway Timeout: ",
+            // op-reth.
+            "error sending request",
+            "sequencer returned HTTP status 502",
+            "deserialization error: expected value at line 1 column 1",
+            // Nitro.
+            "failed to publish transaction to any of the forwarding targets",
+            "Transaction sequencing hit timeout, result for the submitted transaction is not yet available: context deadline exceeded",
+        ] {
+            let error = send("200 OK", lost);
+            assert!(error.contains("peut-être partie"), "{lost}: {error}");
+        }
+        for refused in [
+            "nonce too low: next nonce 5, tx nonce 4",
+            "insufficient funds for gas * price + value: balance 0, tx cost 1, overshot 1",
+            "replacement transaction underpriced",
+            "max fee per gas less than block base fee: address 0x00, maxFeePerGas: 1, baseFee: 2",
+            "intrinsic gas too low: gas 21000, minimum needed 21064",
+            "txpool is full",
+            "transaction type not supported",
+            "failed to decode signed transaction",
+            "sequencer temporarily not available",
+            "sequencer returned HTTP status 429",
+        ] {
+            let error = send("200 OK", refused);
+            assert!(
+                error.starts_with("erreur RPC eth_sendRawTransaction") && error.contains(refused),
+                "{refused}: {error}"
+            );
+        }
+        // The status of a gateway that gave up speaks for itself.
+        let error = send("504 Gateway Timeout", "upstream");
+        assert!(error.contains("peut-être partie"), "{error}");
     }
 
     const TOKEN: [u8; 20] = [0x11; 20];
