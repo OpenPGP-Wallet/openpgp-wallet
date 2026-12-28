@@ -868,7 +868,7 @@ fn hex_address(text: &str) -> Option<String> {
     Some(encode_address(&address))
 }
 
-/// TRX transfers of the address, newest first.
+/// TRX transfers of the address, newest first, and its contract calls that failed.
 pub fn history(address: &str, limit: usize) -> Result<Vec<history::TxEntry>> {
     parse_address(address)?;
     let path = format!(
@@ -876,50 +876,56 @@ pub fn history(address: &str, limit: usize) -> Result<Vec<history::TxEntry>> {
         address.trim(),
         limit.clamp(1, 50)
     );
-    let mut entries = Vec::new();
-    for tx in &listed(&TRONGRID_TURNS, TRONGRID, &path)? {
-        let contract = &tx["raw_data"]["contract"][0];
-        if contract["type"].as_str() != Some("TransferContract") {
-            continue;
-        }
-        let value = &contract["parameter"]["value"];
-        let (Some(id), Some(amount)) = (tx["txID"].as_str(), value["amount"].as_u64()) else {
-            continue;
-        };
-        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        let from = value["owner_address"].as_str().and_then(hex_address);
-        let to = value["to_address"].as_str().and_then(hex_address);
-        let fee = tx["ret"][0]["fee"].as_u64().unwrap_or(0);
-        let outgoing = from.as_deref() == Some(address.trim());
-        let incoming = to.as_deref() == Some(address.trim());
-        let net: i128 = match (outgoing, incoming) {
-            (true, false) => -(i128::from(amount) + i128::from(fee)),
-            (false, true) => i128::from(amount),
-            _ => -i128::from(fee),
-        };
-        let failed = tx["ret"][0]["contractRet"]
-            .as_str()
-            .is_some_and(|r| r != "SUCCESS");
-        entries.push(history::TxEntry {
-            id: id.to_string(),
-            timestamp_unix: tx["block_timestamp"].as_i64().map(|ms| ms / 1000),
-            status: if failed {
-                history::TxStatus::Failed
-            } else {
-                history::TxStatus::Confirmed
-            },
-            net_amount_minor: Some(net),
-            fee_minor: 0,
-            kind: if net > 0 {
-                history::TxKind::Received
-            } else {
-                history::TxKind::Sent
-            },
-        });
+    let list = listed(&TRONGRID_TURNS, TRONGRID, &path)?;
+    Ok(list
+        .iter()
+        .filter_map(|tx| history_entry(tx, address.trim()))
+        .collect())
+}
+
+fn history_entry(tx: &Value, address: &str) -> Option<history::TxEntry> {
+    use history::{TxKind, TxStatus};
+    let id = tx["txID"].as_str()?;
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
     }
-    Ok(entries)
+    let contract = &tx["raw_data"]["contract"][0];
+    let value = &contract["parameter"]["value"];
+    let is_ours = |field: &str| {
+        let party = value[field].as_str().and_then(hex_address);
+        party.as_deref() == Some(address)
+    };
+    let (outgoing, incoming) = (is_ours("owner_address"), is_ours("to_address"));
+    let fee = i128::from(tx["ret"][0]["fee"].as_u64().unwrap_or(0));
+    let failed = tx["ret"][0]["contractRet"]
+        .as_str()
+        .is_some_and(|r| r != "SUCCESS");
+    let (net, fee_on_top, kind) = match contract["type"].as_str()? {
+        "TransferContract" => {
+            let amount = i128::from(value["amount"].as_u64()?);
+            match (outgoing, incoming) {
+                (true, false) => (-(amount + fee), 0, TxKind::Sent),
+                (false, true) => (amount, 0, TxKind::Received),
+                _ => (-fee, 0, TxKind::Sent),
+            }
+        }
+        // Such as a token transfer that ran out of energy: nothing moved, its fee was paid in
+        // TRX, and the token's own list never has it.
+        "TriggerSmartContract" if failed && outgoing => (0, fee, TxKind::Other),
+        _ => return None,
+    };
+    Some(history::TxEntry {
+        id: id.to_string(),
+        timestamp_unix: tx["block_timestamp"].as_i64().map(|ms| ms / 1000),
+        status: if failed {
+            TxStatus::Failed
+        } else {
+            TxStatus::Confirmed
+        },
+        net_amount_minor: Some(net),
+        fee_minor: fee_on_top,
+        kind,
+    })
 }
 
 #[cfg(test)]
@@ -1071,6 +1077,69 @@ mod tests {
                 "{unreadable}"
             );
         }
+    }
+
+    /// The TRX list also has the calls that failed, as TronGrid gives them (shape read on
+    /// 2026-12-28): a token transfer that failed is in no other list, and cost its fee.
+    #[test]
+    fn a_failed_token_transfer_is_listed_with_the_trx() {
+        const ME: &str = "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH";
+        let (me, other) = (
+            "41c8599111f29c1e1e061265b4af93ea1f274ad78a",
+            "41a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+        );
+        let listed = |kind: &str, owner: &str, to: Option<&str>, result: &str, fee: u64| {
+            let mut value = json!({ "owner_address": owner });
+            match to {
+                Some(to) => value["to_address"] = json!(to),
+                None => value["contract_address"] = json!(other),
+            }
+            if kind == "TransferContract" {
+                value["amount"] = json!(5_000_000);
+            }
+            let tx = json!({
+                "txID": "ab".repeat(32),
+                "ret": [{ "contractRet": result, "fee": fee }],
+                "block_timestamp": 1_798_000_000_000i64,
+                "raw_data": { "contract": [{ "type": kind, "parameter": { "value": value } }] },
+            });
+            history_entry(&tx, ME).map(|e| {
+                let failed = matches!(e.status, history::TxStatus::Failed);
+                (e.kind, failed, e.net_amount_minor, e.fee_minor)
+            })
+        };
+        const CALL: &str = "TriggerSmartContract";
+        assert_eq!(
+            listed(CALL, me, None, "OUT_OF_ENERGY", 13_000_000),
+            Some((history::TxKind::Other, true, Some(0), 13_000_000))
+        );
+        assert_eq!(
+            listed(CALL, me, None, "SUCCESS", 13_000_000),
+            None,
+            "in the token's list"
+        );
+        assert_eq!(
+            listed(CALL, other, None, "OUT_OF_ENERGY", 13_000_000),
+            None,
+            "someone else's"
+        );
+        let coin = |owner, to| listed("TransferContract", owner, Some(to), "SUCCESS", 268_000);
+        assert_eq!(
+            coin(me, other),
+            Some((history::TxKind::Sent, false, Some(-5_268_000), 0))
+        );
+        assert_eq!(
+            coin(other, me),
+            Some((history::TxKind::Received, false, Some(5_000_000), 0))
+        );
+        assert_eq!(
+            coin(me, me),
+            Some((history::TxKind::Sent, false, Some(-268_000), 0))
+        );
+        assert_eq!(
+            listed("TransferAssetContract", other, Some(me), "SUCCESS", 0),
+            None
+        );
     }
 
     #[test]
