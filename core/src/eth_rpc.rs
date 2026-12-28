@@ -329,7 +329,8 @@ impl EthRpc {
     /// Broadcasts an already signed transaction (raw RLP) and returns its hash
     /// (Keccak-256 of the signed transaction, computed here). Without a clear answer,
     /// it is "maybe sent" (see `wallet_flow::maybe_sent`); if the node already knows
-    /// it, it is the same transaction, already sent.
+    /// it, it is the same transaction, already sent. A gateway that turns the request
+    /// away (429, 403, 503) hands nothing on, even when it says so in a page of text.
     pub fn send_raw_transaction(&self, raw_tx: &[u8]) -> Result<String> {
         use sha3::{Digest, Keccak256};
         let hash = format!("0x{}", hex::encode(Keccak256::digest(raw_tx)));
@@ -347,9 +348,16 @@ impl EthRpc {
                 )
             })?;
         let status = response.status();
-        let resp: Value = response
-            .json_limited()
-            .map_err(|_| crate::wallet_flow::maybe_sent(&hash))?;
+        let resp: Value = match response.json_limited() {
+            Ok(resp) => resp,
+            Err(_)
+                if (status.is_client_error() || status.is_server_error())
+                    && !crate::wallet_flow::server_error_may_have_sent(status) =>
+            {
+                return Err(anyhow!("erreur RPC eth_sendRawTransaction : HTTP {status}"));
+            }
+            Err(_) => return Err(crate::wallet_flow::maybe_sent(&hash)),
+        };
         if let Some(err) = resp.get("error") {
             if already_known(err) {
                 return Ok(hash);
@@ -577,6 +585,28 @@ mod tests {
         // The status of a gateway that gave up speaks for itself.
         let error = send("504 Gateway Timeout", "upstream");
         assert!(error.contains("peut-être partie"), "{error}");
+        // Its pages are not JSON either: turned away, or lost on the way.
+        let page = |status| {
+            let (node, _) = crate::btc_rpc::tests::local_server(status, "<html>");
+            EthRpc::new(node)
+                .send_raw_transaction(&[1])
+                .unwrap_err()
+                .to_string()
+        };
+        for refused in [
+            "429 Too Many Requests",
+            "403 Forbidden",
+            "503 Service Unavailable",
+        ] {
+            assert_eq!(
+                page(refused),
+                format!("erreur RPC eth_sendRawTransaction : HTTP {refused}")
+            );
+        }
+        for lost in ["200 OK", "408 Request Timeout", "502 Bad Gateway"] {
+            let error = page(lost);
+            assert!(error.contains("peut-être partie"), "{lost}: {error}");
+        }
     }
 
     const TOKEN: [u8; 20] = [0x11; 20];

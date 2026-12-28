@@ -3192,8 +3192,12 @@ pub fn swap_gas_caps(network: &wallet_flow::EvmNetwork) -> (u64, u64) {
         Some(_) => (EVM_APPROVE_MAX_GAS_LIMIT, EVM_SWAP_MAX_GAS_LIMIT),
     }
 }
-/// Maximum wait for an approval to be confirmed before the deposit.
-const APPROVE_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+/// Maximum wait for an approval to be confirmed before the deposit, and the pause between two
+/// looks.
+const APPROVE_WAIT: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 50 } else { 180_000 });
+const APPROVE_PAUSE: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 10 } else { 3000 });
 
 /// THORChain swap from an ERC-20 token (USDC, USDT, DAI, VVV…): the router pulls
 /// the token itself, which first requires an approval (`approve`) for the EXACT
@@ -3430,14 +3434,14 @@ fn send_approvals(
         };
         // The answer was lost: waited for like any other, rather than told as if it were the
         // swap itself that may have left.
-        let hash = rpc
-            .send_raw_transaction(&tx.sign(signing_key)?)
-            .or_else(|e| {
-                wallet_flow::maybe_sent_id(&e.to_string())
-                    .map(String::from)
-                    .ok_or(e)
-            })?;
-        wait_for_success(rpc, &hash)?;
+        let (hash, answered) = match rpc.send_raw_transaction(&tx.sign(signing_key)?) {
+            Ok(hash) => (hash, true),
+            Err(e) => match wallet_flow::maybe_sent_id(&e.to_string()) {
+                Some(hash) => (hash.to_string(), false),
+                None => return Err(e),
+            },
+        };
+        wait_for_success(rpc, &hash, answered)?;
         nonce += 1;
     }
     Ok(nonce)
@@ -3524,17 +3528,22 @@ pub fn evm_swap_fees(
 }
 
 /// Waits for a transaction to be mined and SUCCESSFUL (an approval before a
-/// deposit), for at most `APPROVE_WAIT`.
-fn wait_for_success(rpc: &eth_rpc::EthRpc, hash: &str) -> Result<()> {
+/// deposit), for at most `APPROVE_WAIT`. `answered`: the node took it; otherwise it may
+/// never have left.
+fn wait_for_success(rpc: &eth_rpc::EthRpc, hash: &str, answered: bool) -> Result<()> {
     let started = std::time::Instant::now();
     loop {
         match rpc.receipt_status(hash) {
             Ok(Some(true)) => return Ok(()),
             Ok(Some(false)) => anyhow::bail!("l'autorisation du jeton a échoué on-chain ({hash}) — échange interrompu, rien d'autre n'a été envoyé"),
-            _ if started.elapsed() > APPROVE_WAIT => anyhow::bail!(
-                "autorisation envoyée ({hash}) mais pas encore confirmée par le réseau — relancez l'échange dans un instant (l'autorisation restera acquise)"
-            ),
-            _ => std::thread::sleep(std::time::Duration::from_secs(3)),
+            _ if started.elapsed() > APPROVE_WAIT => {
+                anyhow::ensure!(
+                    answered,
+                    "l'autorisation du jeton n'est peut-être pas partie ({hash}) — rien d'autre n'a été envoyé, relancez l'échange"
+                );
+                anyhow::bail!("autorisation envoyée ({hash}) mais pas encore confirmée par le réseau — relancez l'échange dans un instant (l'autorisation restera acquise)")
+            }
+            _ => std::thread::sleep(APPROVE_PAUSE),
         }
     }
 }
@@ -10928,9 +10937,9 @@ mod tests {
         assert!(data[36..52].iter().all(|&b| b == 0));
     }
 
-    /// `approve(spender, amount)`: selector 0x095ea7b3, address then amount.
     /// An approval whose answer was lost is waited for like any other, never told as if it
-    /// were the swap; one that is refused stops everything.
+    /// were the swap; one that is refused stops everything. When the wait ends, only one that
+    /// the node took is said to have been sent.
     #[test]
     fn an_approval_whose_answer_was_lost_is_waited_for() {
         use std::sync::atomic::Ordering;
@@ -10938,6 +10947,8 @@ mod tests {
         const MINED: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"status":"0x1"}}"#;
         const REVERTED: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"status":"0x0"}}"#;
         const REFUSED: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"insufficient funds for gas"}}"#;
+        const TAKEN: &str = r#"{"jsonrpc":"2.0","id":1,"result":"0x01"}"#;
+        const PENDING: &str = r#"{"jsonrpc":"2.0","id":1,"result":null}"#;
         let key = k256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
         let approve = |then: Vec<(&'static str, &'static str)>| {
             let mut answers = vec![("200 OK", GAS)];
@@ -10960,6 +10971,17 @@ mod tests {
         };
         let lost = ("502 Bad Gateway", "upstream");
         assert_eq!(approve(vec![lost, ("200 OK", MINED)]), (Ok(5), 3));
+        assert_eq!(
+            approve(vec![lost, ("200 OK", PENDING), ("200 OK", MINED)]),
+            (Ok(5), 4)
+        );
+        for (answer, said) in [
+            (lost, "n'est peut-être pas partie"),
+            (("200 OK", TAKEN), "autorisation envoyée"),
+        ] {
+            let error = approve(vec![answer, ("200 OK", PENDING)]).0.unwrap_err();
+            assert!(error.contains(said), "{error}");
+        }
         let (error, asked) = approve(vec![lost, ("200 OK", REVERTED)]);
         let error = error.unwrap_err();
         assert!(error.contains("a échoué on-chain"), "{error}");
@@ -10970,6 +10992,7 @@ mod tests {
         assert_eq!(asked, 2);
     }
 
+    /// `approve(spender, amount)`: selector 0x095ea7b3, address then amount.
     #[test]
     fn erc20_approve_data_is_abi_encoded() {
         let spender = [0x22u8; 20];

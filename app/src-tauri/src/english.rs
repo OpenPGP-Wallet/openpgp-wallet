@@ -208,6 +208,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("états de comptes désalignés", "misaligned account states"),
     ("échec de simulation de l'échange ({}) :\n{}", "the simulation of the swap failed ({}):\n{}"),
     ("l'autorisation du jeton a échoué on-chain ({}) — échange interrompu, rien d'autre n'a été envoyé", "the token approval failed on-chain ({}) — swap stopped, nothing else was sent"),
+    ("l'autorisation du jeton n'est peut-être pas partie ({}) — rien d'autre n'a été envoyé, relancez l'échange", "the token approval may not have been sent ({}) — nothing else was sent, start the swap again"),
     ("autorisation envoyée ({}) mais pas encore confirmée par le réseau — relancez l'échange dans un instant (l'autorisation restera acquise)", "approval sent ({}) but not confirmed by the network yet — start the swap again in a moment (the approval still holds)"),
     ("échange d'une crypto vers elle-même", "swap of a crypto into itself"),
     ("actif non pris en charge pour le swap : {}", "asset not supported for swaps: {}"),
